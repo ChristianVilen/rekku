@@ -1,0 +1,150 @@
+package push
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
+	"time"
+
+	"rekku/internal/atomicfile"
+)
+
+const (
+	panelRecordFile = "panel.json"
+	// The files of an older server. loadPanelRecord moves them into
+	// panel.json.
+	oldPanelChannelsFile = "panel-channels.json"
+	oldPanelRunningFile  = "panel-running.json"
+)
+
+// panelRecord is the content of panel.json in the state directory. The
+// server keeps it over a restart, because a second start makes a second
+// panel on the phone, and a panel takes its updates only from the channel
+// that its start named.
+type panelRecord struct {
+	// Channels maps an APNs environment, "production" or "sandbox", to the
+	// ID of its broadcast channel. A channel works only in the environment
+	// that created it. The next panel uses the same channel.
+	Channels map[string]string `json:"channels"`
+	// Running is the panel that runs, or nil.
+	Running *panelRun `json:"running,omitempty"`
+}
+
+// panelRun is the running panel.
+type panelRun struct {
+	Started time.Time `json:"started"`
+	// Devices maps the ID of each device that shows the panel to the APNs
+	// environment of the channel that its panel listens to. It is empty
+	// while the panel runs but each device lost its panel and waits for a
+	// new start.
+	Devices map[string]string `json:"devices"`
+}
+
+// shown reports whether a device shows the panel.
+func (r panelRecord) shown() bool {
+	return r.Running != nil && len(r.Running.Devices) > 0
+}
+
+func (r panelRecord) clone() panelRecord {
+	c := panelRecord{Channels: maps.Clone(r.Channels)}
+	if r.Running != nil {
+		c.Running = &panelRun{Started: r.Running.Started, Devices: maps.Clone(r.Running.Devices)}
+	}
+	return c
+}
+
+// normalized returns a copy of r with its maps made, and without a panel
+// that listens to a channel that r does not have, because no push can reach
+// that panel.
+func (r panelRecord) normalized() panelRecord {
+	r = r.clone()
+	if r.Channels == nil {
+		r.Channels = map[string]string{}
+	}
+	if r.Running != nil {
+		if r.Running.Devices == nil {
+			r.Running.Devices = map[string]string{}
+		}
+		maps.DeleteFunc(r.Running.Devices, func(_, env string) bool { return r.Channels[env] == "" })
+	}
+	return r
+}
+
+// loadPanelRecord reads panel.json in dir. If the file does not exist, it
+// moves the files of an older server into it.
+func loadPanelRecord(dir string) (panelRecord, error) {
+	data, err := os.ReadFile(filepath.Join(dir, panelRecordFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return migratePanelRecord(dir)
+	}
+	if err != nil {
+		return panelRecord{}, err
+	}
+	var r panelRecord
+	if err := json.Unmarshal(data, &r); err != nil {
+		return panelRecord{}, fmt.Errorf("%s is corrupt: %w", panelRecordFile, err)
+	}
+	return r, nil
+}
+
+// migratePanelRecord builds the record from panel-channels.json and
+// panel-running.json, the files of an older server, writes it to panel.json,
+// and removes the old files. A corrupt old file counts as empty. If the
+// record cannot be written, the old files stay, and the error comes with the
+// record.
+func migratePanelRecord(dir string) (panelRecord, error) {
+	var r panelRecord
+	hasChannels, err := readOldPanelFile(dir, oldPanelChannelsFile, &r.Channels)
+	if err != nil {
+		return panelRecord{}, err
+	}
+	hasRunning, err := readOldPanelFile(dir, oldPanelRunningFile, &r.Running)
+	if err != nil {
+		return panelRecord{}, err
+	}
+	if !hasChannels && !hasRunning {
+		return r, nil
+	}
+	if err := savePanelRecord(filepath.Join(dir, panelRecordFile), r); err != nil {
+		return r, err
+	}
+	for _, name := range []string{oldPanelChannelsFile, oldPanelRunningFile} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("cannot remove the panel file of an older server", "file", name, "err", err)
+		}
+	}
+	slog.Info("the panel files of an older server moved into "+panelRecordFile, "channels", len(r.Channels), "running", r.Running != nil)
+	return r, nil
+}
+
+// readOldPanelFile decodes the file name in dir into v, and reports whether
+// the file exists. A corrupt file leaves v as it was.
+func readOldPanelFile[T any](dir, name string, v *T) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var decoded T
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		slog.Warn("the panel file of an older server is corrupt; the server does not use it", "file", name, "err", err)
+		return true, nil
+	}
+	*v = decoded
+	return true, nil
+}
+
+func savePanelRecord(path string, r panelRecord) error {
+	data, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(path, append(data, '\n'))
+}

@@ -1,0 +1,23 @@
+{
+  "type": "chatUpdate",
+  "agent": "agent-orchard-1",
+  "items": [
+    {
+      "id": "item-110",
+      "pos": 191,
+      "at": 1796886020,
+      "kind": "prompt",
+      "state": "complete",
+      "text": "Make it look like this.",
+      "images": [
+        {
+          "image": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+          "type": "image/webp",
+          "width": 1176,
+          "height": 1568,
+          "bytes": 412803
+        }
+      ]
+    }
+  ]
+}

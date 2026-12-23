@@ -1,0 +1,260 @@
+package chasm
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"rekku/internal/protocol"
+)
+
+const (
+	testAction = "01REKKVTEST000000000000101"
+	testPrompt = "01REKKVTEST000000000000102"
+
+	// testAttachment is testImage in Chasm's form.
+	testAttachment = `{"Image":{"blob":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb","media_type":"image/jpeg","width":1176,"height":1568,"bytes":412803}}`
+)
+
+var testImage = protocol.Image{
+	Image: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+	Type:  "image/jpeg", Width: 1176, Height: 1568, Bytes: 412803,
+}
+
+func liveState(t *testing.T, data string) *live {
+	t.Helper()
+	l := liveOf(parse(t, `{"Snapshot":{"body":{"Live":{"live":`+data+`}}}}`), newOnceLog())
+	if l == nil {
+		t.Fatal("no live state")
+	}
+	return l
+}
+
+func TestActionPayloads(t *testing.T) {
+	const session = `"session":"` + testAgent + `"`
+	until := int64(1786003200)
+	state := liveState(t, `{
+		"state":{"open_requests":[{"id":{"run":2,"provider":"req:1"},"req":{"Question":{"questions":[
+			{"question":"Which?","options":[{"label":"A"}]},{"question":"Where?","options":[]}]}}}]},
+		"outbox":[{"intent_id":"dispatch:x:2:`+testPrompt+`","kind":"user","status":"Uncertain","text":"hi","action":"`+testPrompt+`"}]}`)
+	tests := []struct {
+		name string
+		msg  protocol.ClientMessage
+		want string
+	}{
+		{"steer", protocol.Prompt{Action: testAction, Agent: testAgent, Text: "a <b>", Mode: "steer"}, `{"Send":{` + session + `,"text":"a <b>","mode":"Steer"}}`},
+		{"queue", protocol.Prompt{Action: testAction, Agent: testAgent, Text: "x", Mode: "queue"}, `{"Send":{` + session + `,"text":"x","mode":"Queue"}}`},
+		{
+			"images", protocol.Prompt{Action: testAction, Agent: testAgent, Mode: "steer", Images: []protocol.Image{testImage, {Image: strings.Repeat("0", 64), Type: "image/png", Width: 1, Height: 1, Bytes: 70}}},
+			`{"Send":{` + session + `,"text":"","attachments":[` + testAttachment + `,{"Image":{"blob":"` + strings.Repeat("0", 64) + `","media_type":"image/png","width":1,"height":1,"bytes":70}}],"mode":"Steer"}}`,
+		},
+		{"no images", protocol.Prompt{Action: testAction, Agent: testAgent, Text: "x", Mode: "steer", Images: []protocol.Image{}}, `{"Send":{` + session + `,"text":"x","mode":"Steer"}}`},
+		{"approve", protocol.Approve{Action: testAction, Agent: testAgent, Request: "2:req:1"}, `{"Approve":{` + session + `,"request":{"run":2,"provider":"req:1"}}}`},
+		{"always", protocol.Approve{Action: testAction, Agent: testAgent, Request: "2:a", Always: true}, `{"ApproveAlways":{` + session + `,"request":{"run":2,"provider":"a"}}}`},
+		{"deny", protocol.Deny{Action: testAction, Agent: testAgent, Request: "2:a"}, `{"Deny":{` + session + `,"request":{"run":2,"provider":"a"}}}`},
+		{"deny with a reason", protocol.Deny{Action: testAction, Agent: testAgent, Request: "2:a", Reason: "no"}, `{"Deny":{` + session + `,"request":{"run":2,"provider":"a"},"message":"no"}}`},
+		{"interrupt", protocol.Interrupt{Action: testAction, Agent: testAgent, Turn: "2:7"}, `{"Interrupt":{` + session + `,"turn":{"run":2,"n":7}}}`},
+		{"mark seen", protocol.MarkSeen{Action: testAction, Agent: testAgent, Turn: "2:7"}, `{"MarkSeen":{` + session + `,"turn":{"run":2,"n":7}}}`},
+		{"snooze", protocol.Snooze{Action: testAction, Agent: testAgent, Until: &until}, `{"Snooze":{` + session + `,"until":{"Deadline":{"at_ms":1786003200000}}}}`},
+		{"snooze until needed", protocol.Snooze{Action: testAction, Agent: testAgent}, `{"Snooze":{` + session + `,"until":{"UntilNeeded":{}}}}`},
+		{"wake", protocol.Wake{Action: testAction, Agent: testAgent}, `{"Wake":{` + session + `}}`},
+		{"archive", protocol.Archive{Action: testAction, Agent: testAgent}, `{"Archive":{` + session + `}}`},
+		{"unarchive", protocol.Unarchive{Action: testAction, Agent: testAgent, Archive: testPrompt}, `{"UndoArchive":{` + session + `,"archive":"` + testPrompt + `"}}`},
+		{"rename", protocol.Rename{Action: testAction, Agent: testAgent, Title: strings.Repeat("é", 200)}, `{"RenameSession":{` + session + `,"title":"` + strings.Repeat("é", 200) + `"}}`},
+		{"rename to nothing", protocol.Rename{Action: testAction, Agent: testAgent, Title: " "}, `{"RenameSession":{` + session + `,"title":" "}}`},
+		{"model", protocol.SetModel{Action: testAction, Agent: testAgent, Model: "sonnet"}, `{"SetModel":{` + session + `,"model":"sonnet"}}`},
+		{"effort", protocol.SetEffort{Action: testAction, Agent: testAgent, Effort: "xhigh"}, `{"SetEffort":{` + session + `,"effort":"xhigh"}}`},
+		{"default mode", protocol.SetMode{Action: testAction, Agent: testAgent, Mode: "default"}, `{"SetMode":{` + session + `,"mode":"Default"}}`},
+		{"accept edits", protocol.SetMode{Action: testAction, Agent: testAgent, Mode: "acceptEdits"}, `{"SetMode":{` + session + `,"mode":"AcceptEdits"}}`},
+		{"plan mode", protocol.SetMode{Action: testAction, Agent: testAgent, Mode: "plan"}, `{"SetMode":{` + session + `,"mode":"Plan"}}`},
+		{"auto mode", protocol.SetMode{Action: testAction, Agent: testAgent, Mode: "auto"}, `{"SetMode":{` + session + `,"mode":"Auto"}}`},
+		{"bypass", protocol.SetMode{Action: testAction, Agent: testAgent, Mode: "bypass"}, `{"SetMode":{` + session + `,"mode":"Bypass"}}`},
+		{"stop a task", protocol.StopTask{Action: testAction, Agent: testAgent, Task: "2:child:toolu_1"}, `{"StopTask":{` + session + `,"run":2,"task":"child:toolu_1"}}`},
+		{"send now", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "sendNow"}, `{"SendQueuedNow":{` + session + `,"prompt":"` + testPrompt + `"}}`},
+		{"remove", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "remove"}, `{"RemoveQueued":{` + session + `,"prompt":"` + testPrompt + `"}}`},
+		{"resend", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "resend"}, `{"Resend":{` + session + `,"intent_id":"dispatch:x:2:` + testPrompt + `"}}`},
+		{"discard", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "discard"}, `{"Discard":{` + session + `,"intent_id":"dispatch:x:2:` + testPrompt + `"}}`},
+		{
+			"answer", protocol.Answer{Action: testAction, Agent: testAgent, Request: "2:req:1", Answers: []protocol.QuestionAnswer{{Labels: []string{"A"}}, {Text: "here"}}},
+			`{"Answer":{` + session + `,"request":{"run":2,"provider":"req:1"},"answers":[{"question":"Which?","labels":["A"]},{"question":"Where?","labels":[],"text":"here"}]}}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := newPending(tt.msg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.agent != testAgent || p.id != testAction {
+				t.Errorf("agent %q, action %q", p.agent, p.id)
+			}
+			if p.fromLive != nil {
+				if p.payload, err = p.fromLive(state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if string(p.payload) != tt.want {
+				t.Errorf("payload:\n%s\nwant:\n%s", p.payload, tt.want)
+			}
+		})
+	}
+}
+
+func TestOutdatedAnswers(t *testing.T) {
+	state := liveState(t, `{"state":{"open_requests":[]},"outbox":[]}`)
+	for _, msg := range []protocol.ClientMessage{
+		protocol.Answer{Action: testAction, Agent: testAgent, Request: "2:a", Answers: []protocol.QuestionAnswer{{}}},
+		protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "resend"},
+	} {
+		p, err := newPending(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.fromLive(state)
+		wantCode(t, err, protocol.ErrorOutdated)
+	}
+}
+
+func TestWrongNumberOfAnswers(t *testing.T) {
+	state := liveState(t, `{"state":{"open_requests":[{"id":{"run":2,"provider":"a"},"req":{"Question":{"questions":[{"question":"Which?"},{"question":"Where?"}]}}}]}}`)
+	p, err := newPending(protocol.Answer{Action: testAction, Agent: testAgent, Request: "2:a", Answers: []protocol.QuestionAnswer{{Text: "x"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.fromLive(state)
+	wantCode(t, err, protocol.ErrorBadMessage)
+}
+
+func TestBadActions(t *testing.T) {
+	zero := int64(0)
+	for _, msg := range []protocol.ClientMessage{
+		protocol.Prompt{Action: "x", Agent: testAgent, Text: "x", Mode: "steer"},
+		protocol.Prompt{Action: "01rekkvtest000000000000101", Agent: testAgent, Text: "x", Mode: "steer"},
+		protocol.Prompt{Action: testAction, Agent: testAgent, Text: "x", Mode: "later"},
+		protocol.Approve{Action: testAction, Agent: testAgent, Request: "a"},
+		protocol.Interrupt{Action: testAction, Agent: testAgent, Turn: "1"},
+		protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "paint"},
+		protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: "x", Do: "remove"},
+		protocol.Snooze{Action: testAction, Agent: testAgent, Until: &zero},
+		protocol.Archive{Action: "x", Agent: testAgent},
+		protocol.Unarchive{Action: testAction, Agent: testAgent, Archive: "x"},
+		protocol.Rename{Action: testAction, Agent: testAgent, Title: strings.Repeat("é", 201)},
+		protocol.SetModel{Action: testAction, Agent: testAgent},
+		protocol.SetEffort{Action: testAction, Agent: testAgent, Effort: " "},
+		protocol.SetMode{Action: testAction, Agent: testAgent},
+		protocol.SetMode{Action: testAction, Agent: testAgent, Mode: "bypassPermissions"},
+		protocol.StopTask{Action: testAction, Agent: testAgent, Task: "b12000003"},
+		protocol.StopTask{Action: testAction, Agent: testAgent, Task: "1:"},
+		protocol.StopTask{Action: testAction, Agent: testAgent, Task: "x:b12000003"},
+		protocol.OpenChat{},
+	} {
+		_, err := newPending(msg)
+		wantCode(t, err, protocol.ErrorBadMessage)
+	}
+}
+
+func TestBadImagesOfAPrompt(t *testing.T) {
+	with := func(change func(*protocol.Image)) []protocol.Image {
+		image := testImage
+		change(&image)
+		return []protocol.Image{testImage, image}
+	}
+	eleven := make([]protocol.Image, 11)
+	for i := range eleven {
+		eleven[i] = testImage
+	}
+	send := func(images []protocol.Image) error {
+		_, err := newPending(protocol.Prompt{Action: testAction, Agent: testAgent, Text: "x", Mode: "steer", Images: images})
+		return err
+	}
+	for name, images := range map[string][]protocol.Image{
+		"too many": eleven,
+		"path":     with(func(i *protocol.Image) { i.Image = "../" + i.Image[3:] }),
+		"no ID":    with(func(i *protocol.Image) { i.Image = "" }),
+		"type":     with(func(i *protocol.Image) { i.Type = "image/tiff" }),
+		"width":    with(func(i *protocol.Image) { i.Width = 0 }),
+		"height":   with(func(i *protocol.Image) { i.Height = -1 }),
+		"bytes":    with(func(i *protocol.Image) { i.Bytes = 0 }),
+	} {
+		t.Run(name, func(t *testing.T) { wantCode(t, send(images), protocol.ErrorBadMessage) })
+	}
+	if err := send(eleven[:10]); err != nil {
+		t.Errorf("10 images: %v", err)
+	}
+}
+
+func TestRejections(t *testing.T) {
+	tests := map[string]protocol.ErrorCode{
+		`{"NotReady":{}}`:                           protocol.ErrorChasmUnavailable,
+		`{"DaemonFailed":{}}`:                       protocol.ErrorChasmUnavailable,
+		`{"InProgress":{}}`:                         protocol.ErrorChasmUnavailable,
+		`{"StopPending":{}}`:                        protocol.ErrorChasmUnavailable,
+		`{"NotFound":{}}`:                           protocol.ErrorOutdated,
+		`{"AlreadyResolved":{}}`:                    protocol.ErrorOutdated,
+		`{"Expired":{}}`:                            protocol.ErrorOutdated,
+		`{"NotCurrentTurn":{}}`:                     protocol.ErrorOutdated,
+		`{"Archived":{}}`:                           protocol.ErrorUnknownAgent,
+		`{"PayloadMismatch":{}}`:                    protocol.ErrorRejected,
+		`{"RunUnavailable":{}}`:                     protocol.ErrorRejected,
+		`{"BadAttachment":{"reason":"too big"}}`:    protocol.ErrorRejected,
+		`{"Busy":{"reason":{"Turn":{}}}}`:           protocol.ErrorRejected,
+		`{"Internal":{"message":"disk full"}}`:      protocol.ErrorRejected,
+		`{"Invented":{"reason":{"a":1},"other":2}}`: protocol.ErrorRejected,
+	}
+	for data, code := range tests {
+		err := rejection(parse(t, data))
+		if err.Code != code || err.Message == "" {
+			t.Errorf("%s gives %s %q, want %s", data, err.Code, err.Message, code)
+		}
+	}
+	if err := rejection(parse(t, `{"BadAttachment":{"reason":"too big"}}`)); err.Message != "Chasm refused this: too big" {
+		t.Errorf("message = %q", err.Message)
+	}
+}
+
+func TestRejectionsOfASetting(t *testing.T) {
+	const unsupported, stopped = `{"Unsupported":{}}`, `{"TaskNotRunning":{}}`
+	for _, tt := range []struct {
+		msg    protocol.ClientMessage
+		reason string
+		want   Error
+	}{
+		{protocol.SetModel{Action: testAction, Model: "m"}, unsupported, Error{protocol.ErrorRejected, "The agent does not offer this model."}},
+		{protocol.SetEffort{Action: testAction, Effort: "e"}, unsupported, Error{protocol.ErrorRejected, "The model of the agent does not offer this effort."}},
+		{protocol.SetMode{Action: testAction, Mode: "auto"}, unsupported, Error{protocol.ErrorRejected, "This agent does not have this mode."}},
+		{protocol.StopTask{Action: testAction, Task: "1:a"}, unsupported, Error{protocol.ErrorRejected, "This agent cannot stop one task."}},
+		{protocol.StopTask{Action: testAction, Task: "1:a"}, stopped, Error{protocol.ErrorOutdated, "This task does not run any more."}},
+		{protocol.Wake{Action: testAction}, unsupported, Error{protocol.ErrorRejected, "This agent cannot do this."}},
+	} {
+		p, err := newPending(tt.msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.rejection(parse(t, tt.reason)); *got != tt.want {
+			t.Errorf("%T: %s gives %+v, want %+v", tt.msg, tt.reason, *got, tt.want)
+		}
+	}
+}
+
+func TestRecentIsBounded(t *testing.T) {
+	s := newRecent[json.RawMessage](2)
+	s.put("a", json.RawMessage(`1`))
+	s.put("b", json.RawMessage(`2`))
+	s.put("a", json.RawMessage(`9`))
+	s.put("c", json.RawMessage(`3`))
+	if _, ok := s.get("a"); ok {
+		t.Error("the oldest payload is still there")
+	}
+	if p, ok := s.get("b"); !ok || string(p) != "2" {
+		t.Errorf("payload b = %s", p)
+	}
+}
+
+func wantCode(t *testing.T, err error, code protocol.ErrorCode) {
+	t.Helper()
+	var e *Error
+	if !errors.As(err, &e) || e.Code != code || e.Message == "" {
+		t.Errorf("error = %v, want %s", err, code)
+	}
+}

@@ -1,0 +1,427 @@
+package chasm
+
+import (
+	"cmp"
+	"path/filepath"
+	"reflect"
+
+	"rekku/internal/protocol"
+)
+
+// index holds the rows of Chasm's Index topic that make the agent list.
+type index struct {
+	log       *onceLog
+	sessions  map[string]session
+	projects  map[string]project
+	worktrees map[worktreeKey]worktree
+	// phase says whether chasmd takes actions. The Welcome of a connection
+	// gives the first value, and the Daemon row each change.
+	phase variant
+	// loaded is true after the first snapshot.
+	loaded bool
+	// workspace gives the order of the agents. It is empty until its topic
+	// arrives.
+	workspace *workspace
+	// jobs gives the previews of the agents. It is empty until its topic
+	// arrives.
+	jobs *jobs
+	// ops are the operations on worktrees that run or stopped, by ID.
+	ops map[string]worktreeOp
+	// phoneActions are the actions of the newAgent messages, and startedBy
+	// gives the action of each agent that they started. Chasm does not mark
+	// such an agent, so both stay when the rows go.
+	phoneActions *recent[struct{}]
+	startedBy    *recent[string]
+}
+
+type session struct {
+	choices
+	ID  string `json:"id"`
+	Cwd string `json:"cwd"`
+	// Parent is the ID of the agent that started this one.
+	Parent     string       `json:"parent"`
+	SideChatOf *string      `json:"side_chat_of"`
+	Project    string       `json:"project"`
+	Worktree   *worktreeKey `json:"worktree"`
+	Title      string       `json:"title"`
+	Status     variant      `json:"status"`
+	Clock      variant      `json:"clock"`
+	Attention  *attention   `json:"effective_attention"`
+	// Unseen means that the last turn has something that the owner has not
+	// read.
+	Unseen bool `json:"unseen"`
+	// Disposition is Snoozed or Archived.
+	Disposition    variant    `json:"disposition"`
+	Subagents      []subagent `json:"subagents"`
+	CreatedMs      int64      `json:"created_ms"`
+	LastActivityMs int64      `json:"last_activity_ms"`
+}
+
+type subagent struct {
+	Title         string `json:"title"`
+	StartedMs     int64  `json:"started_ms"`
+	NeedsApproval bool   `json:"needs_approval"`
+}
+
+type attention struct {
+	Rank    variant `json:"rank"`
+	Reason  variant `json:"reason"`
+	CauseMs int64   `json:"cause_ms"`
+}
+
+type project struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Renamed string `json:"renamed"`
+	// Root is the main checkout, or the folder of a project without git.
+	Root         string `json:"root"`
+	CommonGitDir string `json:"common_git_dir"`
+	LastHarness  string `json:"last_harness"`
+	// Former are the worktrees that are gone.
+	Former []struct {
+		Path     string   `json:"path"`
+		Sessions []string `json:"sessions"`
+	} `json:"former"`
+}
+
+func (p project) displayName() string { return cmp.Or(p.Renamed, p.Name) }
+
+func (p project) isRepository() bool { return p.CommonGitDir != "" }
+
+type worktreeKey struct {
+	Project string `json:"project"`
+	Path    string `json:"path"`
+}
+
+type worktree struct {
+	worktreeKey
+	Branch string `json:"branch"`
+	Main   bool   `json:"main"`
+	Diff   struct {
+		Added   int `json:"added"`
+		Deleted int `json:"deleted"`
+	} `json:"diff"`
+	Uncommitted struct {
+		Files int `json:"files"`
+	} `json:"uncommitted"`
+	Commits int `json:"commits"`
+}
+
+func newIndex(log *onceLog) *index {
+	x := &index{
+		log: log, workspace: newWorkspace(log), jobs: newJobs(log),
+		phoneActions: newRecent[struct{}](keptActions), startedBy: newRecent[string](keptActions),
+	}
+	x.clear()
+	return x
+}
+
+func (x *index) clear() {
+	x.sessions = map[string]session{}
+	x.projects = map[string]project{}
+	x.worktrees = map[worktreeKey]worktree{}
+	x.ops = map[string]worktreeOp{}
+}
+
+// apply takes a message of the Index topic, and reports whether it can have
+// changed the lists for the phone.
+func (x *index) apply(msg variant) bool {
+	var m topicMsg
+	if err := decode(msg.body, &m); err != nil {
+		x.log.skip("index message", msg.name)
+		return false
+	}
+	switch msg.name {
+	case "Snapshot":
+		if m.Body.name != "Index" {
+			return false
+		}
+		var body struct {
+			Rows []variant `json:"rows"`
+		}
+		if err := decode(m.Body.body, &body); err != nil {
+			x.log.skip("index message", "rows")
+			return false
+		}
+		x.clear()
+		x.loaded = true
+		for _, row := range body.Rows {
+			x.upsert(row)
+		}
+		return true
+	case "Delta":
+		return m.applyOps(x.log, "index op", x.upsert, x.remove)
+	}
+	return false
+}
+
+// applyOps gives each row of a Delta to upsert and each key to remove, and
+// reports whether one of them made a change.
+func (m topicMsg) applyOps(log *onceLog, what string, upsert, remove func(variant) bool) bool {
+	changed := false
+	for _, op := range m.Ops {
+		var v variant
+		_ = decode(op.body, &v)
+		switch op.name {
+		case "Upsert":
+			changed = upsert(v) || changed
+		case "Remove":
+			changed = remove(v) || changed
+		default:
+			log.skip(what, op.name)
+		}
+	}
+	return changed
+}
+
+func (x *index) upsert(row variant) bool {
+	switch row.name {
+	case "Session":
+		var s session
+		if decode(row.body, &s) != nil || s.ID == "" {
+			x.log.skip("index row", row.name)
+			return false
+		}
+		x.sessions[s.ID] = s
+	case "Project":
+		var p project
+		if decode(row.body, &p) != nil || p.ID == "" {
+			x.log.skip("index row", row.name)
+			return false
+		}
+		x.projects[p.ID] = p
+	case "Worktree":
+		var w worktree
+		if decode(row.body, &w) != nil || w.Path == "" {
+			x.log.skip("index row", row.name)
+			return false
+		}
+		x.worktrees[w.worktreeKey] = w
+	case "Daemon":
+		var d struct {
+			Phase variant `json:"phase"`
+		}
+		if decode(row.body, &d) != nil || d.Phase.name == "" {
+			x.log.skip("index row", row.name)
+			return false
+		}
+		x.phase = d.Phase
+		return false // The phase is not a part of the lists.
+	case "WorktreeOp":
+		var o worktreeOp
+		if decode(row.body, &o) != nil || o.ID == "" {
+			x.log.skip("index row", row.name)
+			return false
+		}
+		if !o.stopped() {
+			o.Log = nil
+		}
+		changed := !reflect.DeepEqual(x.ops[o.ID], o)
+		x.ops[o.ID] = o
+		return changed
+	case "Terminal", "WorktreeMerge":
+		return false
+	default:
+		x.log.skip("index row", row.name)
+		return false
+	}
+	return true
+}
+
+func (x *index) remove(key variant) bool {
+	var id struct {
+		ID string `json:"id"`
+		worktreeKey
+	}
+	if decode(key.body, &id) != nil {
+		x.log.skip("index key", key.name)
+		return false
+	}
+	switch key.name {
+	case "Session":
+		delete(x.sessions, id.ID)
+	case "Project":
+		delete(x.projects, id.ID)
+	case "Worktree":
+		delete(x.worktrees, id.worktreeKey)
+	case "WorktreeOp":
+		delete(x.ops, id.ID)
+	default:
+		return false
+	}
+	return true
+}
+
+var harnessKinds = map[string]protocol.AgentKind{
+	"Claude": protocol.KindClaude,
+	"Agy":    protocol.KindAgy,
+}
+
+// forPhone reports whether s is an agent that the phone can show, archived or
+// not.
+func (s session) forPhone() bool {
+	_, known := harnessKinds[s.Harness]
+	return known && s.SideChatOf == nil
+}
+
+// shown reports whether s belongs in the agent list.
+func (s session) shown() bool {
+	return s.forPhone() && s.Disposition.name != "Archived"
+}
+
+// snooze reports whether the owner snoozed s, and until when. The time is nil
+// for a snooze until the agent needs the owner.
+func (s session) snooze() (bool, *int64) {
+	if s.Disposition.name != "Snoozed" {
+		return false, nil
+	}
+	var snoozed struct {
+		Until variant `json:"until"`
+	}
+	_ = decode(s.Disposition.body, &snoozed)
+	if snoozed.Until.name != "Deadline" {
+		return true, nil
+	}
+	var deadline struct {
+		AtMs int64 `json:"at_ms"`
+	}
+	_ = decode(snoozed.Until.body, &deadline)
+	return true, optionalSeconds(deadline.AtMs)
+}
+
+// hasOrArchived is has, but also for an archived agent.
+func (x *index) hasOrArchived(agent string) bool {
+	return x.sessions[agent].forPhone()
+}
+
+func (x *index) has(agent string) bool {
+	s, ok := x.sessions[agent]
+	return ok && s.shown()
+}
+
+// agents returns the agent list, in the order of Chasm's sidebar.
+func (x *index) agents() []protocol.Agent {
+	list := []protocol.Agent{}
+	for _, c := range x.cards() {
+		for _, s := range c.agents {
+			if s.shown() {
+				list = append(list, x.agent(s, c))
+			}
+		}
+	}
+	return list
+}
+
+func (x *index) agent(s session, c *card) protocol.Agent {
+	w := x.worktrees[c.key]
+	a := protocol.Agent{
+		Agent:       s.ID,
+		Project:     c.name,
+		Worktree:    baseName(c.key.Path),
+		Branch:      w.Branch,
+		Title:       s.Title,
+		Kind:        harnessKinds[s.Harness],
+		Model:       s.Model,
+		Uncommitted: w.Uncommitted.Files > 0,
+		Commits:     w.Commits,
+		Main:        w.Main,
+		Added:       w.Diff.Added,
+		Deleted:     w.Diff.Deleted,
+	}
+	for _, sub := range s.Subagents {
+		a.Subagents = append(a.Subagents, protocol.Subagent{
+			Title: sub.Title, Since: optionalSeconds(sub.StartedMs), Approval: sub.NeedsApproval,
+		})
+	}
+	var sinceMs int64
+	a.Status, a.Reason, sinceMs = s.status()
+	a.Since = optionalSeconds(sinceMs)
+	a.Snoozed, a.SnoozedUntil = s.snooze()
+	a.Previews = x.jobs.previews(s.ID, c.key)
+	a.StartedBy, _ = x.startedBy.get(s.ID)
+	return a
+}
+
+// optionalSeconds converts Chasm's milliseconds, and returns nil for 0.
+func optionalSeconds(ms int64) *int64 {
+	if ms <= 0 {
+		return nil
+	}
+	s := seconds(ms)
+	return &s
+}
+
+func baseName(path string) string {
+	if path == "" {
+		return ""
+	}
+	return filepath.Base(path)
+}
+
+// status returns the first status of the table in PROTOCOL.md that fits, and
+// its time in milliseconds, or 0.
+func (s session) status() (protocol.AgentStatus, protocol.AgentReason, int64) {
+	var clock struct {
+		SinceMs int64 `json:"since_ms"`
+	}
+	_ = decode(s.Clock.body, &clock)
+
+	finished := s.Attention != nil &&
+		(s.Attention.Rank.name == "FinishedUnread" || s.Attention.Reason.name == "TurnCompleted")
+	if s.Attention != nil && !finished {
+		return protocol.AgentWaiting, reasonOf(s.Attention.Reason.name), cmp.Or(s.Attention.CauseMs, clock.SinceMs)
+	}
+	if s.working() {
+		return protocol.AgentWorking, "", clock.SinceMs
+	}
+	if finished {
+		return protocol.AgentDone, "", s.Attention.CauseMs
+	}
+	if s.Status.name == "New" {
+		// The agent did nothing yet, and Chasm shows no time.
+		return protocol.AgentIdle, "", 0
+	}
+	return protocol.AgentIdle, "", s.LastActivityMs
+}
+
+func (s session) working() bool {
+	switch s.Status.name {
+	case "Working":
+		return true
+	case "Blocked":
+		// A turn waits on a request, and no attention means that the owner
+		// snoozed the agent.
+		return true
+	case "Ended":
+		var ended struct {
+			Starting bool `json:"starting"`
+		}
+		_ = decode(s.Status.body, &ended)
+		return ended.Starting
+	}
+	return false
+}
+
+func reasonOf(reason string) protocol.AgentReason {
+	switch reason {
+	case "Approval":
+		return protocol.ReasonApproval
+	case "Question":
+		return protocol.ReasonQuestion
+	case "TurnFailed":
+		return protocol.ReasonTurnFailed
+	case "RunLost", "SpawnFailed":
+		return protocol.ReasonRunLost
+	case "RateLimited":
+		return protocol.ReasonRateLimited
+	case "SignedOut":
+		return protocol.ReasonSignedOut
+	case "SetupStopped":
+		return protocol.ReasonSetupStopped
+	}
+	return protocol.ReasonOther
+}
+
+func (x *index) title(id string) string {
+	return x.sessions[id].Title
+}

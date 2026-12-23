@@ -1,0 +1,8 @@
+{
+  "type": "prompt",
+  "id": 7,
+  "action": "01JZ8Q5B2C4D6E8F0G1H3J5K7M",
+  "agent": "agent-orchard-1",
+  "text": "Then update the readme.",
+  "mode": "queue"
+}

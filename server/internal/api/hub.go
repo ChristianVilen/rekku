@@ -1,0 +1,378 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"rekku/internal/chasm"
+	"rekku/internal/power"
+	"rekku/internal/protocol"
+	"rekku/internal/push"
+)
+
+// busyInterval is the shortest time between two agent lists for the phones
+// when only the counts of changes, the subagents, or the last activity of
+// idle agents changed.
+const busyInterval = time.Second
+
+// Hub holds what the WebSocket connections share: the state of the connection
+// to Chasm, the latest agent list, and the open connections. It sends each
+// change to each connection. It is safe for concurrent use.
+type Hub struct {
+	power *power.Manager
+	// chasm does the requests of the phones. SetClient sets it before the
+	// server starts.
+	chasm *chasm.Client
+
+	mu        sync.Mutex
+	notifier  *push.Notifier
+	panel     *push.PanelScheduler
+	connected bool   // to Chasm
+	state     []byte // the encoded chasm message
+	agents    []byte // the encoded agents message, nil before the first list
+	list      []protocol.Agent
+	projects  []byte // the encoded projects message, nil before the first list
+	setups    []byte // the encoded setups message, nil before the first list
+	setupList []protocol.Setup
+	// agentsSentAt is when the connections last got an agent list, and
+	// agentsTimer sends the changes that wait, or is nil.
+	agentsSentAt time.Time
+	agentsTimer  *time.Timer
+	awake        []byte // the encoded awake message
+	conns        map[*conn]struct{}
+	closed       bool
+	// wg counts the connections in conns. Shutdown waits for it.
+	wg sync.WaitGroup
+}
+
+// NewHub returns a hub without a connection to Chasm.
+func NewHub(pm *power.Manager) *Hub {
+	awake := protocol.Awake{}
+	if pm != nil {
+		awake = awakeMessage(pm.State())
+	}
+	return &Hub{
+		power: pm,
+		state: mustEncode(protocol.Chasm{State: protocol.ChasmConnecting}),
+		awake: mustEncode(awake),
+		conns: map[*conn]struct{}{},
+	}
+}
+
+// SetClient registers the client that does the requests of the phones.
+func (h *Hub) SetClient(c *chasm.Client) {
+	h.chasm = c
+}
+
+// SetNotifier registers a push notifier that receives every agent list and
+// the appState of each device.
+func (h *Hub) SetNotifier(n *push.Notifier) {
+	h.mu.Lock()
+	h.notifier = n
+	h.mu.Unlock()
+}
+
+// SetPanel registers the Live Activity panel scheduler that receives every
+// agent list.
+func (h *Hub) SetPanel(p *push.PanelScheduler) {
+	h.mu.Lock()
+	h.panel = p
+	h.mu.Unlock()
+}
+
+func (h *Hub) liveActivityConfigChanged() {
+	h.mu.Lock()
+	panel := h.panel
+	h.mu.Unlock()
+	panel.LiveActivityConfigChanged()
+}
+
+func (h *Hub) setDeviceActive(deviceID string, active bool) {
+	h.mu.Lock()
+	notifier := h.notifier
+	h.mu.Unlock()
+	notifier.SetDeviceActive(deviceID, active)
+}
+
+// noteInteraction cancels the pushes of an agent that are not out yet and
+// ends its cooldowns, after the owner did something with it from Rekku.
+func (h *Hub) noteInteraction(agent string) {
+	h.mu.Lock()
+	notifier := h.notifier
+	h.mu.Unlock()
+	notifier.ResetAgent(agent)
+}
+
+// SetChasm takes a new state of the connection to Chasm and gives it to each
+// connection and the panel.
+func (h *Hub) SetChasm(st protocol.Chasm) {
+	connected := st.State == protocol.ChasmConnected
+	h.mu.Lock()
+	panel := h.panel
+	back := connected && !h.connected
+	h.connected = connected
+	h.state = mustEncode(st)
+	for c := range h.conns {
+		c.queue.setChasm(h.state)
+		// A phone that connected in the meantime has no list yet, and a
+		// list that did not change does not come again.
+		if back {
+			h.sendListsLocked(c)
+		}
+	}
+	h.mu.Unlock()
+	panel.SetConnected(connected)
+}
+
+// sendListsLocked gives c the lists that came from Chasm so far.
+func (h *Hub) sendListsLocked(c *conn) {
+	if h.agents != nil {
+		c.queue.setAgents(h.agents)
+	}
+	if h.projects != nil {
+		c.queue.setProjects(h.projects)
+	}
+	if h.setups != nil {
+		c.queue.setSetups(h.setups)
+	}
+}
+
+// SetProjects takes a new project list and gives it to each connection.
+func (h *Hub) SetProjects(list []protocol.Project) {
+	data := mustEncode(protocol.Projects{Projects: list})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.projects = data
+	for c := range h.conns {
+		c.queue.setProjects(data)
+	}
+}
+
+// SetSetups takes a new list of setups and gives it to each connection. The
+// hub keeps list, so the caller must not change it.
+func (h *Hub) SetSetups(list []protocol.Setup) {
+	data := mustEncode(protocol.Setups{Setups: list})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.setups, h.setupList = data, list
+	for c := range h.conns {
+		c.queue.setSetups(data)
+	}
+}
+
+// setupAgent returns the agent of a setup, or an empty string.
+func (h *Hub) setupAgent(setup string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, s := range h.setupList {
+		if s.Setup == setup {
+			return s.Agent
+		}
+	}
+	return ""
+}
+
+// SetAgents takes a new agent list and gives it to each connection, the
+// notifier, the panel, and the keep-awake state. A connection can get a list
+// with only busy changes up to busyInterval later. The hub keeps list, so the
+// caller must not change it.
+func (h *Hub) SetAgents(list []protocol.Agent) {
+	data := mustEncode(protocol.Agents{Agents: list})
+	h.mu.Lock()
+	wait := time.Until(h.agentsSentAt.Add(busyInterval))
+	busy := slices.EqualFunc(h.list, list, onlyBusyChange)
+	h.agents, h.list = data, list
+	notifier := h.notifier
+	panel := h.panel
+	switch {
+	case !busy || wait <= 0:
+		h.sendAgentsLocked()
+	case h.agentsTimer == nil:
+		h.agentsTimer = time.AfterFunc(wait, h.sendLateAgents)
+	}
+	h.mu.Unlock()
+
+	if h.power != nil {
+		h.power.SetActiveAgents(activeAgents(list))
+	}
+	notifier.HandleAgents(list)
+	panel.HandleAgents(list)
+}
+
+// sendLateAgents sends the changes that SetAgents held back.
+func (h *Hub) sendLateAgents() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.agentsTimer != nil {
+		h.sendAgentsLocked()
+	}
+}
+
+func (h *Hub) sendAgentsLocked() {
+	if h.agentsTimer != nil {
+		h.agentsTimer.Stop()
+		h.agentsTimer = nil
+	}
+	h.agentsSentAt = time.Now()
+	for c := range h.conns {
+		c.queue.setAgents(h.agents)
+	}
+}
+
+// onlyBusyChange reports whether a and b are the same but for the fields that
+// change again and again while an agent works.
+func onlyBusyChange(a, b protocol.Agent) bool {
+	for _, agent := range []*protocol.Agent{&a, &b} {
+		agent.Uncommitted, agent.Commits, agent.Added, agent.Deleted = false, 0, 0, 0
+		agent.Subagents = nil
+		if agent.Status == protocol.AgentIdle {
+			// This is the last activity, not the time of a new status.
+			agent.Since = nil
+		}
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// activeAgents counts the agents for the keep-awake state.
+func activeAgents(list []protocol.Agent) int {
+	n := 0
+	for _, a := range list {
+		if a.Status == protocol.AgentWorking || a.Status == protocol.AgentWaiting {
+			n++
+		}
+	}
+	return n
+}
+
+// SetAwake takes a new keep-awake state and sends it to each connection.
+func (h *Hub) SetAwake(st power.State) {
+	data := mustEncode(awakeMessage(st))
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if bytes.Equal(data, h.awake) {
+		return
+	}
+	h.awake = data
+	for c := range h.conns {
+		c.queue.setAwake(data)
+	}
+}
+
+func awakeMessage(st power.State) protocol.Awake {
+	msg := protocol.Awake{
+		Active:       st.Active,
+		ActiveAgents: st.ActiveAgents,
+	}
+	if !st.ManualUntil.IsZero() {
+		until := st.ManualUntil.Unix()
+		msg.ManualUntil = &until
+	}
+	return msg
+}
+
+// CloseDevice closes each connection of the device. It does not wait until
+// the connections end.
+func (h *Hub) CloseDevice(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for c := range h.conns {
+		if c.device == id {
+			go c.ws.Close(websocket.StatusPolicyViolation, "device removed")
+		}
+	}
+}
+
+// Shutdown closes each connection with the going-away status, and waits
+// until the connections have ended or ctx ends. After Shutdown, the hub
+// refuses new connections.
+func (h *Hub) Shutdown(ctx context.Context) error {
+	h.mu.Lock()
+	h.closed = true
+	for c := range h.conns {
+		go c.ws.Close(websocket.StatusGoingAway, "server stopping")
+	}
+	h.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		h.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return errors.New("some WebSocket connections did not close in time")
+	}
+}
+
+// add registers c and gives it the current state. It reports false when the
+// hub is shut down. A device can have more than one connection: an iPad opens
+// a second one for a second chat, and after a network change the old one stays
+// until its ping fails.
+func (h *Hub) add(c *conn) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closed {
+		return false
+	}
+	h.conns[c] = struct{}{}
+	h.wg.Add(1)
+	c.queue.setChasm(h.state)
+	if h.connected {
+		h.sendListsLocked(c)
+	}
+	c.queue.setAwake(h.awake)
+	return true
+}
+
+// remove unregisters c. When c was the last connection of its device, the
+// notifier forgets the device's appState. If the app was still active on the
+// screen, the connection died under it, so the notifier sends the pushes
+// that it held back. It reports whether c was the last one.
+func (h *Hub) remove(c *conn) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.conns[c]; !ok {
+		return false
+	}
+	delete(h.conns, c)
+	h.wg.Done()
+	if h.hasDeviceLocked(c.device) {
+		return false
+	}
+	// While the server stops, each app reconnects to the next server, so no
+	// push is due.
+	if !h.closed {
+		// Under the lock, so that the appState of a new connection comes
+		// after this.
+		h.notifier.DeviceDisconnected(c.device)
+	}
+	return true
+}
+
+func (h *Hub) hasDeviceLocked(deviceID string) bool {
+	for c := range h.conns {
+		if c.device == deviceID {
+			return true
+		}
+	}
+	return false
+}
+
+// mustEncode encodes a server message. The protocol types always encode, so
+// an error is a bug.
+func mustEncode(msg protocol.ServerMessage) []byte {
+	data, err := protocol.Encode(msg)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}

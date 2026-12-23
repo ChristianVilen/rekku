@@ -1,0 +1,235 @@
+package api
+
+import (
+	"encoding/json"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"rekku/internal/protocol"
+)
+
+// hubPhone is the queue of one connection to a hub.
+type hubPhone struct {
+	t *testing.T
+	q *writeQueue
+}
+
+func newHubPhone(t *testing.T, h *Hub) *hubPhone {
+	t.Helper()
+	c := &conn{device: "phone", queue: newWriteQueue(8, 8)}
+	if !h.add(c) {
+		t.Fatal("the hub refused the connection")
+	}
+	p := &hubPhone{t: t, q: c.queue}
+	p.agents()
+	return p
+}
+
+// agents returns the agent list that waits for the phone, or nil.
+func (p *hubPhone) agents() []protocol.Agent {
+	p.t.Helper()
+	var list []protocol.Agent
+	for {
+		data, ok := p.q.takeState()
+		if !ok {
+			return list
+		}
+		var msg struct {
+			Type string `json:"type"`
+			protocol.Agents
+		}
+		if err := json.Unmarshal(data, &msg); err != nil {
+			p.t.Fatal(err)
+		}
+		if msg.Type == "agents" {
+			list = msg.Agents.Agents
+		}
+	}
+}
+
+func (p *hubPhone) wantAdded(when string, added int) {
+	p.t.Helper()
+	if list := p.agents(); len(list) == 0 || list[0].Added != added {
+		p.t.Errorf("%s: agents = %+v, want %d added lines", when, list, added)
+	}
+}
+
+func (p *hubPhone) wantNothing(when string) {
+	p.t.Helper()
+	if list := p.agents(); list != nil {
+		p.t.Errorf("%s: the phone got %+v", when, list)
+	}
+}
+
+func connectedHub() *Hub {
+	h := NewHub(nil)
+	h.SetChasm(protocol.Chasm{State: protocol.ChasmConnected})
+	return h
+}
+
+func TestHubSendsBusyChangesOncePerSecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := connectedHub()
+		p := newHubPhone(t, h)
+		set := func(added int) {
+			since := time.Now().Unix()
+			h.SetAgents([]protocol.Agent{
+				{
+					Agent: "a", Status: protocol.AgentWorking, Added: added, Deleted: added, Commits: added,
+					Uncommitted: added%2 == 0, Subagents: make([]protocol.Subagent, added%3),
+				},
+				{Agent: "b", Status: protocol.AgentIdle, Since: &since},
+			})
+		}
+		set(1)
+		p.wantAdded("first list", 1)
+
+		sent := 0
+		for i := 2; i <= 100; i++ {
+			time.Sleep(100 * time.Millisecond)
+			set(i)
+			if p.agents() != nil {
+				sent++
+			}
+		}
+		if sent < 8 || sent > 10 {
+			t.Errorf("the phone got %d lists in 10 seconds", sent)
+		}
+		time.Sleep(time.Second)
+		p.wantAdded("after the last change", 100)
+		time.Sleep(time.Hour)
+		p.wantNothing("without a change")
+		set(101)
+		p.wantAdded("a change after a quiet time", 101)
+		time.Sleep(time.Minute)
+	})
+}
+
+func TestHubSendsStatusChangeAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := connectedHub()
+		p := newHubPhone(t, h)
+		agent := protocol.Agent{Agent: "a", Status: protocol.AgentWorking}
+		set := func(added int) {
+			agent.Added = added
+			h.SetAgents([]protocol.Agent{agent})
+		}
+		set(1)
+		p.wantAdded("first list", 1)
+		set(2)
+		p.wantNothing("a busy change at once")
+		agent.Status = protocol.AgentWaiting
+		set(3)
+		p.wantAdded("a status change", 3)
+		time.Sleep(time.Minute)
+		p.wantNothing("the change that the status change replaced")
+	})
+}
+
+// An iPad with two chats side by side has two connections.
+func TestHubKeepsEachConnectionOfADevice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := connectedHub()
+		conns := []*conn{
+			{device: "ipad", queue: newWriteQueue(8, 8)},
+			{device: "ipad", queue: newWriteQueue(8, 8)},
+		}
+		for _, c := range conns {
+			if !h.add(c) {
+				t.Fatal("the hub refused a connection")
+			}
+		}
+		synctest.Wait()
+		h.SetAgents([]protocol.Agent{{Agent: "a", Added: 1}})
+		for _, c := range conns {
+			(&hubPhone{t: t, q: c.queue}).wantAdded("two connections", 1)
+		}
+
+		if h.remove(conns[0]) {
+			t.Error("the device counts as gone while its second connection is open")
+		}
+		h.SetAgents([]protocol.Agent{{Agent: "a", Added: 2, Status: protocol.AgentWaiting}})
+		(&hubPhone{t: t, q: conns[1].queue}).wantAdded("one connection left", 2)
+		if !h.remove(conns[1]) {
+			t.Error("the device does not count as gone after its last connection ended")
+		}
+	})
+}
+
+func TestHubSendsAgentsAgainWhenChasmIsBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := connectedHub()
+		h.SetAgents([]protocol.Agent{{Agent: "a", Added: 1}})
+		h.SetChasm(protocol.Chasm{State: protocol.ChasmConnecting})
+		c := &conn{device: "phone", queue: newWriteQueue(8, 8)}
+		h.add(c)
+		p := &hubPhone{t: t, q: c.queue}
+		p.wantNothing("a new connection while Chasm is away")
+		h.SetChasm(protocol.Chasm{State: protocol.ChasmConnected})
+		p.wantAdded("Chasm is back", 1)
+	})
+}
+
+func TestHubFirstMessages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := connectedHub()
+		types := func(q *writeQueue) []string {
+			var list []string
+			for {
+				data, ok := q.takeState()
+				if !ok {
+					return list
+				}
+				var msg struct{ Type string }
+				if err := json.Unmarshal(data, &msg); err != nil {
+					t.Fatal(err)
+				}
+				list = append(list, msg.Type)
+			}
+		}
+		want := func(when string, q *writeQueue, want ...string) {
+			t.Helper()
+			if got := types(q); !slices.Equal(got, want) {
+				t.Errorf("%s: messages = %v, want %v", when, got, want)
+			}
+		}
+		connect := func() *writeQueue {
+			c := &conn{device: "phone", queue: newWriteQueue(8, 8)}
+			h.add(c)
+			return c.queue
+		}
+		early := connect()
+		want("before the first data", early, "chasm", "awake")
+		h.SetAgents(nil)
+		h.SetProjects(nil)
+		h.SetSetups([]protocol.Setup{{Setup: "s", Agent: "a"}})
+		want("the first data", early, "agents", "projects", "setups")
+		want("a later connection", connect(), "chasm", "agents", "projects", "setups", "awake")
+
+		h.SetChasm(protocol.Chasm{State: protocol.ChasmConnecting})
+		away := connect()
+		want("Chasm is away", away, "chasm", "awake")
+		h.SetChasm(protocol.Chasm{State: protocol.ChasmConnected})
+		want("Chasm is back", away, "chasm", "agents", "projects", "setups")
+
+		if got := h.setupAgent("s"); got != "a" {
+			t.Errorf("agent of the setup = %q", got)
+		}
+		time.Sleep(time.Minute)
+	})
+}
+
+func TestHubGivesNewConnectionLatestAgents(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := connectedHub()
+		for added := 1; added <= 2; added++ {
+			h.SetAgents([]protocol.Agent{{Agent: "a", Added: added}})
+		}
+		c := &conn{device: "phone", queue: newWriteQueue(8, 8)}
+		h.add(c)
+		(&hubPhone{t: t, q: c.queue}).wantAdded("new connection", 2)
+		time.Sleep(time.Minute)
+	})
+}

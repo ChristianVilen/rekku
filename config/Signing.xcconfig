@@ -1,0 +1,5 @@
+// To build Rekku, copy Local.xcconfig.example to Local.xcconfig and set your own values there.
+// Git ignores Local.xcconfig.
+#include? "Local.xcconfig"
+
+DEVELOPMENT_TEAM = $(REKKU_TEAM_ID)

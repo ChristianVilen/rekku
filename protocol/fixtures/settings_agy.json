@@ -1,0 +1,28 @@
+{
+  "type": "settings",
+  "agent": "agent-lighthouse-5",
+  "model": {
+    "now": "gemini-4-neon"
+  },
+  "effort": {},
+  "mode": {
+    "now": "bypass",
+    "next": "default",
+    "when": "turnEnd"
+  },
+  "models": [],
+  "modes": [
+    {
+      "mode": "default"
+    },
+    {
+      "mode": "acceptEdits"
+    },
+    {
+      "mode": "plan"
+    },
+    {
+      "mode": "bypass"
+    }
+  ]
+}

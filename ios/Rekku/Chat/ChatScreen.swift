@@ -1,0 +1,243 @@
+import RekkuProtocol
+import SwiftUI
+
+/// Toolbar control for opening or closing the second chat on iPad.
+enum SplitChatAction {
+  case openPicker(onSelect: (AgentID) -> Void)
+  case close(onClose: () -> Void)
+}
+
+/// The live chat of one agent. Give it a new identity for another agent: it opens its chat when
+/// it appears and closes it when it goes away.
+struct ChatScreen: View {
+  let connection: ServerConnection
+  let actions: ActionOutbox
+  let visibleAgents: Set<AgentID>
+  let showsWaitingToast: Bool
+  let onSelect: (AgentID) -> Void
+  let onOpenPreview: (PreviewTarget) -> Void
+  let onOpenChanges: (AgentID) -> Void
+  let onDismiss: (() -> Void)?
+  let onToggleSidebar: (() -> Void)?
+  let splitAction: SplitChatAction?
+  let startsDictation: Bool
+  let onDictationStarted: () -> Void
+
+  @State private var chat: ChatModel
+  @State private var dictator = SpeechDictator()
+  /// A chat opens at its end, and `onScrollGeometryChange` reports only changes after that.
+  @State private var isEndVisible = true
+  @State private var interruptCount = 0
+  @State private var dictationTrigger = 0
+  @State private var showsSettings = false
+  /// The height between the navigation bar and the keyboard.
+  @State private var height: CGFloat = 600
+  /// The height of the banners that float over the chat.
+  @State private var topOverlayHeight: CGFloat = 0
+  @Environment(\.scenePhase) private var scenePhase
+
+  init(
+    agent: AgentID,
+    connection: ServerConnection,
+    actions: ActionOutbox,
+    drafts: DraftStore,
+    otherVisibleAgent: AgentID? = nil,
+    showsWaitingToast: Bool = true,
+    onSelect: @escaping (AgentID) -> Void,
+    onOpenPreview: @escaping (PreviewTarget) -> Void = { _ in },
+    onOpenChanges: @escaping (AgentID) -> Void = { _ in },
+    onDismiss: (() -> Void)? = nil,
+    onToggleSidebar: (() -> Void)? = nil,
+    splitAction: SplitChatAction? = nil,
+    startsDictation: Bool = false,
+    onDictationStarted: @escaping () -> Void = {}
+  ) {
+    self.connection = connection
+    self.actions = actions
+    visibleAgents = Set([agent, otherVisibleAgent].compactMap(\.self))
+    self.showsWaitingToast = showsWaitingToast
+    self.onSelect = onSelect
+    self.onOpenPreview = onOpenPreview
+    self.onOpenChanges = onOpenChanges
+    self.onDismiss = onDismiss
+    self.onToggleSidebar = onToggleSidebar
+    self.splitAction = splitAction
+    self.startsDictation = startsDictation
+    self.onDictationStarted = onDictationStarted
+    _chat = State(
+      initialValue: ChatModel(
+        agent: agent, connection: connection, actions: actions, draft: drafts.draft(for: agent)))
+  }
+
+  var body: some View {
+    let agent = connection.agent(for: chat.agent)
+    // Without the stack, SwiftUI makes new insets when `content` changes its branch. The old
+    // compose box then disappears and stops the dictation that the new one started.
+    ZStack { content }
+      .overlay(alignment: .top) {
+        VStack(spacing: 0) {
+          Rectangle()
+            .fill(Theme.border)
+            .frame(height: 1)
+          ChasmBanner(chasm: connection.chasm)
+          if showsWaitingToast {
+            WaitingAgentToast(
+              connection: connection, visibleAgents: visibleAgents, onJump: onSelect)
+          }
+        }
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { topOverlayHeight = $0 }
+      }
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        if chat.problem == nil {
+          ChatControls(
+            chat: chat,
+            agent: agent,
+            setup: connection.setup(of: chat.agent),
+            outbox: actions,
+            connectionState: connection.displayState,
+            siblings: siblings(of: agent),
+            dictator: dictator,
+            dictationTrigger: dictationTrigger,
+            isOnlyChat: visibleAgents.count == 1,
+            availableHeight: height - topOverlayHeight,
+            onInterrupt: { interruptCount += 1 },
+            onSelect: onSelect
+          )
+          .background { ControlsBackdrop() }
+        }
+      }
+      .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+      .overlay { InterruptFlashOverlay(trigger: interruptCount) }
+      .background(Theme.background, ignoresSafeAreaEdges: .all)
+      .foregroundStyle(Theme.text)
+      // Only for the back button menu and VoiceOver. `ChatHeader` takes its place on the screen.
+      .navigationTitle(agent?.chatTitle ?? "")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbarBackground(Theme.background, for: .navigationBar)
+      .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+      .toolbar { toolbar(agent: agent) }
+      .fullScreenCover(item: $chat.openImage) { ImageViewer(image: $0) }
+      .sheet(isPresented: $showsSettings) {
+        AgentSettingsSheet(
+          settings: chat.settings, agentTitle: agent?.chatTitle ?? "", kind: agent?.kind,
+          canAct: chat.canAct)
+      }
+      .onAppear { chat.open() }
+      .onDisappear {
+        dictator.finish()
+        chat.close()
+      }
+      .onChange(of: isEndVisible, initial: true) { reportVisibility() }
+      .onChange(of: scenePhase) { reportVisibility() }
+      .onChange(of: startsDictation, initial: true) { _, starts in
+        guard starts else { return }
+        dictationTrigger += 1
+        onDictationStarted()
+      }
+      .onChange(of: agent?.status) { previous, current in
+        if previous == .working, current == .waiting {
+          AgentHaptics.shared.playWaitingAttention()
+        }
+      }
+      .sensoryFeedback(.success, trigger: agent?.status) { previous, current in
+        previous == .working && current == .done
+      }
+  }
+
+  @ViewBuilder
+  private var content: some View {
+    if let problem = chat.problem {
+      ContentUnavailableView {
+        Label("Cannot open the chat", systemImage: "bubble.left.and.exclamationmark.bubble.right")
+      } description: {
+        Text(problem)
+      } actions: {
+        if let onDismiss {
+          Button("Close", action: onDismiss)
+            .buttonStyle(CardButtonStyle(look: .prominent))
+        }
+      }
+    } else if chat.hasLoaded {
+      ChatTranscript(
+        chat: chat, topOverlayHeight: topOverlayHeight, isEndVisible: $isEndVisible)
+    } else {
+      ProgressView("Loading the chat")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
+  @ToolbarContentBuilder
+  private func toolbar(agent: Agent?) -> some ToolbarContent {
+    if let onToggleSidebar {
+      ToolbarItem(placement: .topBarLeading) {
+        Button("Toggle sidebar", systemImage: "sidebar.left", action: onToggleSidebar)
+          .keyboardShortcut("\\", modifiers: .command)
+      }
+    }
+    if let agent {
+      ToolbarItem(placement: .principal) {
+        ChatHeader(agent: agent, isBypassing: chat.settings.isBypassing) { showsSettings = true }
+          .disabled(chat.problem != nil)
+      }
+    }
+    if connection.displayState != .connected, connection.displayState != .idle {
+      ToolbarItem(placement: .topBarTrailing) {
+        ConnectionStatusView(connection: connection)
+      }
+    }
+    if let agent, agent.hasChanges || agent.previews?.isEmpty == false {
+      ToolbarItem(placement: .topBarTrailing) {
+        WorktreeToolbarButton(
+          agent: agent, onOpenChanges: onOpenChanges, onOpenPreview: onOpenPreview
+        )
+        .disabled(!connection.isReady)
+      }
+    }
+    if let splitAction {
+      ToolbarItem(placement: .topBarTrailing) {
+        switch splitAction {
+        case .openPicker(let onSelect):
+          AgentPickerMenu(
+            title: "Open side by side", systemImage: "rectangle.split.2x1",
+            projects: connection.agentProjects ?? [], excluded: visibleAgents,
+            onSelect: onSelect)
+        case .close(let onClose):
+          Button("Close this chat", systemImage: "xmark", action: onClose)
+        }
+      }
+    }
+  }
+
+  private func reportVisibility() {
+    chat.setVisibility(isEndVisible: isEndVisible, isAppActive: scenePhase == .active)
+  }
+
+  /// The agents of the same project, in the order of the list. A snoozed agent has no place there.
+  private func siblings(of agent: Agent?) -> [SiblingAgent] {
+    guard let agent, !agent.snoozed,
+      let project = connection.agentProjects?.first(where: { $0.name == agent.project })
+    else { return [] }
+    return project.agents.map {
+      SiblingAgent(
+        agent: $0.agent, title: $0.chatTitle, status: $0.status, isCurrent: $0.id == agent.id)
+    }
+  }
+}
+
+#if DEBUG
+  #Preview("Working") {
+    DemoChatPreview(agent: DemoMac.workingAgent)
+  }
+
+  #Preview("Approval") {
+    DemoChatPreview(agent: DemoMac.approvalAgent)
+  }
+
+  #Preview("Question") {
+    DemoChatPreview(agent: DemoMac.questionAgent)
+  }
+
+  #Preview("Several questions") {
+    DemoChatPreview(agent: DemoMac.questionsAgent)
+  }
+#endif

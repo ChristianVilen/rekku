@@ -1,0 +1,21 @@
+{
+  "type": "projects",
+  "projects": [
+    {
+      "project": "project-orchard",
+      "name": "orchard",
+      "kind": "claude",
+      "worktrees": true
+    },
+    {
+      "project": "project-lighthouse",
+      "name": "lighthouse",
+      "kind": "agy",
+      "worktrees": true
+    },
+    {
+      "project": "project-notes",
+      "name": "notes"
+    }
+  ]
+}

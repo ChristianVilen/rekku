@@ -1,0 +1,11 @@
+{
+  "type": "newAgent",
+  "id": 33,
+  "action": "01KD5D4E8S1W6Z03V1FAKNYR7G",
+  "project": "project-orchard",
+  "kind": "claude",
+  "place": "worktree",
+  "text": "Fix the harvest chart.",
+  "model": "opus",
+  "effort": "high"
+}

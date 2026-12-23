@@ -1,0 +1,7 @@
+{
+  "type": "loadDiff",
+  "id": 42,
+  "agent": "agent-orchard-1",
+  "scope": "uncommitted",
+  "path": "src/harvest.go"
+}

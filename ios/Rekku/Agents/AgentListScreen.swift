@@ -1,0 +1,123 @@
+import RekkuProtocol
+import SwiftUI
+
+/// The home screen on iPhone: the agents of the Mac.
+struct AgentListScreen: View {
+  let connection: ServerConnection
+  let actions: ActionOutbox
+  let newAgent: NewAgentModel
+  var tailnet: Tailnet? = nil
+  var onSignInToTailscale: (() -> Void)? = nil
+  let onPairAgain: () -> Void
+  let onOpenSettings: () -> Void
+  var onNewAgent: (String?) -> Void = { _ in }
+  var onOpen: (AgentID) -> Void = { _ in }
+  var onDictate: (AgentID) -> Void = { _ in }
+  var onOpenPreview: (PreviewTarget) -> Void = { _ in }
+  var onOpenChanges: (AgentID) -> Void = { _ in }
+
+  var body: some View {
+    AgentListContent(
+      connection: connection,
+      actions: actions,
+      newAgent: newAgent,
+      tailnet: tailnet,
+      onSignInToTailscale: onSignInToTailscale,
+      onOpen: onOpen,
+      onDictate: onDictate,
+      onOpenPreview: onOpenPreview,
+      onOpenChanges: onOpenChanges,
+      onNewAgent: onNewAgent,
+      onPairAgain: onPairAgain
+    )
+    .navigationTitle(connection.hostname ?? "Rekku")
+    .connectionToolbar(
+      connection: connection, onNewAgent: { onNewAgent(nil) }, onOpenSettings: onOpenSettings)
+  }
+}
+
+/// The agent list, or why there is none.
+struct AgentListContent: View {
+  let connection: ServerConnection
+  let actions: ActionOutbox
+  let newAgent: NewAgentModel
+  var tailnet: Tailnet? = nil
+  var onSignInToTailscale: (() -> Void)? = nil
+  /// The open chat in the iPad sidebar.
+  var selection: Binding<AgentID?>?
+  let onOpen: (AgentID) -> Void
+  var onOpenSecondary: ((AgentID) -> Void)?
+  let onDictate: (AgentID) -> Void
+  let onOpenPreview: (PreviewTarget) -> Void
+  let onOpenChanges: (AgentID) -> Void
+  /// Opens the sheet **New agent**, with a project or with what it had before.
+  let onNewAgent: (String?) -> Void
+  let onPairAgain: () -> Void
+
+  var body: some View {
+    let displayState = connection.displayState
+    ZStack {
+      if let tailnet, tailnet.state.blocksConnection {
+        TailscaleRequiredView(
+          state: tailnet.state,
+          hostname: tailnet.hostname,
+          onSignIn: onSignInToTailscale)
+      } else if connection.state == .unauthorized {
+        NotPairedView(onPairAgain: onPairAgain)
+      } else if let projects = connection.agentProjects {
+        AgentTree(
+          projects: projects,
+          snoozed: connection.snoozedAgents,
+          setups: connection.setupsWithoutAgent,
+          startableProjects: Set(connection.projects.map(\.name)),
+          outbox: actions,
+          canAct: connection.isReady,
+          selection: selection,
+          onOpen: onOpen,
+          onOpenSecondary: onOpenSecondary,
+          onDictate: onDictate,
+          onOpenPreview: onOpenPreview,
+          onOpenChanges: onOpenChanges,
+          onNewAgent: onNewAgent
+        )
+        .overlay(alignment: .bottom) {
+          ConnectionProblemOverlay(message: displayState.failureMessage)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+          ChasmBanner(chasm: connection.chasm)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+          AgentListNotices(
+            connection: connection, actions: actions, newAgent: newAgent,
+            onOpenNewAgent: { onNewAgent(nil) })
+        }
+      } else if connection.state == .connected, let message = connection.chasm?.ownerMessage {
+        ContentUnavailableView {
+          Label("No connection to Chasm", systemImage: "exclamationmark.triangle")
+        } description: {
+          Text(message)
+        }
+      } else {
+        ConnectingListView(problem: displayState.failureMessage)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Theme.panel, ignoresSafeAreaEdges: .all)
+  }
+}
+
+#if DEBUG
+  #Preview("Demo agents") {
+    DemoAppPreview { model in
+      if let connection = model.connection, let actions = model.actions,
+        let newAgent = model.newAgent
+      {
+        NavigationStack {
+          AgentListScreen(
+            connection: connection, actions: actions, newAgent: newAgent, onPairAgain: {},
+            onOpenSettings: {})
+        }
+      }
+    }
+  }
+#endif

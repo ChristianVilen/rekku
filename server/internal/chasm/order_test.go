@@ -1,0 +1,264 @@
+package chasm
+
+// The JSON in this file is written by hand from Chasm's Rust types, for
+// layouts that the fake agents do not make.
+
+import (
+	"bytes"
+	"cmp"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// The projects and worktrees of the order tests. The projects "a" and "b"
+// have the names Apple and bread.
+var orderRows = []string{
+	`{"Project":{"id":"b","name":"bread"}}`,
+	`{"Project":{"id":"a","name":"Apple"}}`,
+	`{"Worktree":{"project":"a","path":"/a","branch":"main","main":true}}`,
+	`{"Worktree":{"project":"a","path":"/wt/3","branch":"Core"}}`,
+	`{"Worktree":{"project":"a","path":"/wt/1","branch":"skin"}}`,
+	`{"Worktree":{"project":"a","path":"/wt/2","branch":"pips"}}`,
+	`{"Worktree":{"project":"b","path":"/b","branch":"main","main":true}}`,
+}
+
+// chat returns the row of a session in a worktree, created at the given
+// time. extra holds more fields, each with a comma before it.
+func chat(id, project, path string, created int, extra string) string {
+	return fmt.Sprintf(`{"Session":{"id":%q,"harness":"Claude","cwd":%q,"project":%q,"worktree":{"project":%q,"path":%q},"status":{"Idle":{}},"created_ms":%d%s}}`,
+		id, path, project, project, path, created, extra)
+}
+
+func layout(project, path string, windows ...string) string {
+	return fmt.Sprintf(`{"WorktreeLayout":{"worktree":{"project":%q,"path":%q},"rev":1,"windows":[%s]}}`, project, path, strings.Join(windows, ","))
+}
+
+func window(root string) string { return `{"id":"w","root":` + root + `}` }
+
+func split(first, second string) string {
+	return `{"Split":{"divider":"d","axis":"LeftRight","ratio":500,"first":` + first + `,"second":` + second + `}}`
+}
+
+func pane(agent string) string {
+	return `{"Leaf":{"pane":"p","binding":{"Agent":{"session":"` + agent + `"}}}}`
+}
+
+const terminalPane = `{"Leaf":{"pane":"p","binding":{"Terminal":{"terminal":"t"}}}}`
+
+type sidebar struct {
+	projects string // a JSON array
+	uiState  string
+	rows     []string
+}
+
+func (s sidebar) snapshot() string {
+	ui := ""
+	if s.uiState != "" {
+		ui = `"ui_state":` + strconv.Quote(s.uiState) + `,`
+	}
+	return `{"Snapshot":{"body":{"Workspace":{` + ui + `"sidebar_projects":` + cmp.Or(s.projects, "[]") +
+		`,"rows":[` + strings.Join(s.rows, ",") + `]}}}}`
+}
+
+func arranged(project string, paths ...string) string {
+	for i, p := range paths {
+		paths[i] = strconv.Quote(p)
+	}
+	return `{"v":3,"focus":{"folded":["a"],"worktree_order":{"` + project + `":[` + strings.Join(paths, ",") + `]}}}`
+}
+
+func order(x *index) string {
+	var ids []string
+	for _, a := range x.agents() {
+		ids = append(ids, a.Agent)
+	}
+	return strings.Join(ids, " ")
+}
+
+func TestOrder(t *testing.T) {
+	inEach := []string{
+		chat("b1", "b", "/b", 1, ""),
+		chat("skin", "a", "/wt/1", 2, ""),
+		chat("pips", "a", "/wt/2", 3, ""),
+		chat("core", "a", "/wt/3", 4, ""),
+		chat("main", "a", "/a", 5, ""),
+	}
+	three := []string{chat("c1", "a", "/a", 1, ""), chat("c2", "a", "/a", 2, ""), chat("c3", "a", "/a", 3, "")}
+	started := func(id, path string, created int, by string) string {
+		return chat(id, "a", path, created, `,"parent":"`+by+`"`)
+	}
+	tests := []struct {
+		name     string
+		sessions []string
+		sidebar  *sidebar
+		want     string
+	}{
+		{"no workspace yet", inEach, nil, "main core pips skin b1"},
+		{"projects in the order of the Mac", inEach, &sidebar{projects: `["b","a"]`}, "b1 main core pips skin"},
+		{"a project that is not listed goes last", inEach, &sidebar{projects: `["b"]`}, "b1 main core pips skin"},
+		{
+			"dragged worktrees follow the main checkout, and new ones follow them", inEach,
+			&sidebar{uiState: arranged("a", "/wt/1", "/a", "/gone", "/wt/3")}, "main skin core pips b1",
+		},
+		{"unreadable ui_state", inEach, &sidebar{projects: `["b","a"]`, uiState: "not JSON"}, "b1 main core pips skin"},
+		{"ui_state without an order", inEach, &sidebar{uiState: `{"focus":{"worktree_order":[1]}}`}, "main core pips skin b1"},
+		{"agents by age without a layout", []string{three[2], three[0], three[1]}, nil, "c1 c2 c3"},
+		{
+			"tabs, then panes, then agents in no tab", append([]string{chat("c4", "a", "/a", 0, "")}, three...),
+			&sidebar{rows: []string{layout("a", "/a", window(split(pane("c3"), split(terminalPane, pane("c1")))), window(pane("c2")))}},
+			"c3 c1 c2 c4",
+		},
+		{
+			"an unreadable pane leaves the others", three,
+			&sidebar{rows: []string{`{"Invented":{}}`, `17`, layout("a", "/a", window(split(`{"Invented":{}}`, pane("c3"))), `{"id":"w"}`, window(pane("c2")))}},
+			"c3 c2 c1",
+		},
+		{
+			"status and snooze move nothing", []string{
+				chat("c1", "a", "/a", 1, ""),
+				chat("c2", "a", "/a", 2, `,"disposition":{"Snoozed":{"since_ms":1}}`),
+				chat("c3", "a", "/a", 3, `,"last_activity_ms":99,"effective_attention":{"rank":"NeedsYou","reason":{"Question":{}},"cause_ms":9}`),
+			}, nil, "c1 c2 c3",
+		},
+		{
+			"agents of removed worktrees stay together after the others", []string{
+				chat("r1", "a", "/gone/y", 1, ""), chat("r2", "a", "/gone/x", 2, ""), chat("r3", "a", "/gone/y", 3, ""),
+				chat("skin", "a", "/wt/1", 4, ""),
+			}, nil, "skin r2 r1 r3",
+		},
+		{
+			"agents outside the projects go last", []string{
+				`{"Session":{"id":"o1","harness":"Claude","cwd":"/x/aaa","status":{"Idle":{}},"created_ms":1}}`,
+				`{"Session":{"id":"o2","harness":"Claude","cwd":"/x/Aab","status":{"Idle":{}},"created_ms":2}}`,
+				`{"Session":{"id":"o3","harness":"Claude","cwd":"/x/aaa","status":{"Idle":{}},"created_ms":3}}`,
+				chat("b1", "b", "/b", 4, ""),
+			}, nil, "b1 o1 o3 o2",
+		},
+		{
+			"the worktree of a worker follows the worktree of its lead", []string{
+				chat("pips", "a", "/wt/2", 1, ""), started("skin", "/wt/1", 2, "core"), chat("core", "a", "/wt/3", 3, ""),
+				chat("main", "a", "/a", 4, ""),
+			}, nil, "main core skin pips",
+		},
+		{
+			"an agent of the main checkout leads no worker", []string{
+				chat("pips", "a", "/wt/2", 1, ""), started("skin", "/wt/1", 2, "main"), chat("main", "a", "/a", 4, ""),
+			}, nil, "main pips skin",
+		},
+		{
+			"a worker of a worker keeps its place", []string{
+				started("pips", "/wt/2", 1, "skin"), started("skin", "/wt/1", 2, "core"), chat("core", "a", "/wt/3", 3, ""),
+				chat("main", "a", "/a", 4, ""),
+			}, nil, "main core skin pips",
+		},
+		{
+			"a lead in another project leads no worker", []string{
+				chat("fix", "b", "/wt/4", 1, ""), started("skin", "/wt/1", 2, "fix"), chat("pips", "a", "/wt/2", 3, ""),
+				`{"Worktree":{"project":"b","path":"/wt/4","branch":"fix"}}`,
+			}, nil, "pips skin fix",
+		},
+		{
+			"a worker beside a terminal tab keeps its place", []string{
+				chat("pips", "a", "/wt/2", 1, ""), started("skin", "/wt/1", 2, "core"), chat("core", "a", "/wt/3", 3, ""),
+			}, &sidebar{rows: []string{layout("a", "/wt/1", window(pane("skin")), window(terminalPane))}}, "core pips skin",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := indexOf(t, append(append([]string{}, orderRows...), tt.sessions...)...)
+			if tt.sidebar != nil {
+				x.workspace.apply(parse(t, tt.sidebar.snapshot()))
+			}
+			if got := order(x); got != tt.want {
+				t.Errorf("order = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestProjectsWithOneNameStayApart(t *testing.T) {
+	x := indexOf(t,
+		`{"Project":{"id":"1","name":"app"}}`, `{"Project":{"id":"2","name":"App"}}`,
+		chat("p1", "1", "/one", 1, ""), chat("q1", "2", "/two", 2, ""), chat("p2", "1", "/one", 3, ""), chat("q2", "2", "/two", 4, ""))
+	if got := order(x); got != "p1 p2 q1 q2" {
+		t.Errorf("order = %s", got)
+	}
+}
+
+// The tab of an agent decides its place in Chasm's sidebar, also when its
+// directory is somewhere else.
+func TestTabDecidesWorktree(t *testing.T) {
+	x := indexOf(t, append([]string{chat("c1", "b", "/b", 1, "")}, orderRows...)...)
+	x.workspace.apply(parse(t, sidebar{rows: []string{layout("a", "/wt/1", window(pane("c1")))}}.snapshot()))
+	if a := x.agents()[0]; a.Project != "Apple" || a.Worktree != "1" || a.Branch != "skin" {
+		t.Errorf("agent = %+v", a)
+	}
+}
+
+func TestFormerCheckoutGivesProject(t *testing.T) {
+	x := indexOf(t,
+		`{"Project":{"id":"a","name":"Apple","former":[{"path":"/gone/fix","branch":"fix","sessions":["c1"]}]}}`,
+		`{"Session":{"id":"c1","harness":"Claude","cwd":"/gone/fix/sub","status":{"Idle":{}}}}`)
+	if a := x.agents()[0]; a.Project != "Apple" || a.Worktree != "fix" {
+		t.Errorf("agent = %+v", a)
+	}
+}
+
+func TestWorkspaceDeltas(t *testing.T) {
+	x := indexOf(t, append([]string{chat("c1", "a", "/a", 1, ""), chat("c2", "a", "/a", 2, "")}, orderRows...)...)
+	ws := x.workspace
+	if ws.apply(parse(t, `{"Snapshot":{"body":{"Building":{}}}}`)) {
+		t.Error("a snapshot without content is a change")
+	}
+	ws.apply(parse(t, sidebar{}.snapshot()))
+	delta := func(op string) bool { return ws.apply(parse(t, `{"Delta":{"ops":[`+op+`]}}`)) }
+
+	if !delta(`{"Upsert":`+layout("a", "/a", window(pane("c2")), window(pane("c1")))+`}`) || order(x) != "c2 c1" {
+		t.Errorf("order after the upsert = %s", order(x))
+	}
+	if delta(`{"Upsert":{"WorkspaceSelection":{"rev":2}}}`) {
+		t.Error("a new selection on the Mac is a change")
+	}
+	if !delta(`{"Remove":{"WorktreeLayout":{"worktree":{"project":"a","path":"/a"}}}}`) || order(x) != "c1 c2" {
+		t.Errorf("order after the removal = %s", order(x))
+	}
+}
+
+func TestRecordedSidebar(t *testing.T) {
+	e := play(t, "sidebar")
+	if len(e.subagents) != 1 || e.subagents[0].Title != "Survey the callers" || e.subagents[0].Since == nil {
+		t.Errorf("subagents = %+v", e.subagents)
+	}
+	ws := e.client.index.workspace
+	if len(ws.projects) == 0 {
+		t.Error("the sidebar lists no project")
+	}
+	for _, name := range []string{"skin", "pips"} {
+		if !slices.ContainsFunc(slices.Collect(maps.Keys(ws.layouts)), func(k worktreeKey) bool { return baseName(k.Path) == name }) {
+			t.Errorf("the worktree %s has no layout", name)
+		}
+	}
+	// The main checkout also has the agents of the other examples.
+	var worktrees []string
+	for _, a := range e.client.agents {
+		worktrees = append(worktrees, fmt.Sprintf("%s main=%t +%d", a.Worktree, a.Main, a.Added))
+	}
+	wantLines(t, "worktrees", slices.Compact(worktrees), []string{"proj main=true +0", "skin main=false +0", "pips main=false +3"})
+}
+
+func TestWorkspaceLogsNoContent(t *testing.T) {
+	var out bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(old)
+	newIndex(newOnceLog()).workspace.apply(parse(t,
+		`{"Snapshot":{"body":{"Workspace":{"ui_state":"private {","display":"private","config":{"path":"private"},"sidebar_projects":["private"],"rows":[]}}}}`))
+	if out.Len() == 0 || strings.Contains(out.String(), "private") {
+		t.Errorf("log = %q", out.String())
+	}
+}

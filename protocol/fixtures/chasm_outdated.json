@@ -1,0 +1,5 @@
+{
+  "type": "chasm",
+  "state": "outdated",
+  "message": "Chasm was updated, run `just chasm-bridge`"
+}

@@ -1,0 +1,184 @@
+import RekkuProtocol
+import SwiftUI
+
+/// A tool call, reasoning, a subagent, or a notice: one line. A tap shows the start of its
+/// content, and "Show all" shows the rest on its own screen.
+struct ActivityRow: View {
+  let model: ChatItemModel
+  let onToggle: () -> Void
+  let onLoadDetail: () -> Void
+
+  @State private var isOpen = false
+
+  var body: some View {
+    let item = model.item
+    VStack(alignment: .leading, spacing: 8) {
+      if item.canOpen {
+        Button {
+          onToggle()
+          isOpen.toggle()
+        } label: {
+          HStack(spacing: 8) {
+            ActivityLine(kind: item.kind, state: item.state, text: item.lineText)
+            Image(systemName: "chevron.right")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(Theme.faint)
+              .rotationEffect(.degrees(isOpen ? 90 : 0))
+          }
+          .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(isOpen ? "Hides the content" : "Shows the content")
+      } else {
+        ActivityLine(kind: item.kind, state: item.state, text: item.lineText)
+      }
+      if isOpen, item.canOpen {
+        if item.loadsDetail {
+          ActivityDetail(model: model, detail: model.detail, onLoadDetail: onLoadDetail)
+            // The model forgets the content when the item changes.
+            .onChange(of: model.detail == nil, initial: true) { _, isMissing in
+              if isMissing { onLoadDetail() }
+            }
+        } else {
+          ActivityDetail(
+            model: model,
+            detail: .loaded(
+              sections: [DetailSection(format: .markdown, text: item.text)], isCut: false),
+            onLoadDetail: onLoadDetail)
+        }
+      }
+    }
+  }
+}
+
+extension ChatItem {
+  /// `true` when `openItem` has more than `text`.
+  fileprivate var loadsDetail: Bool { detail || cut }
+
+  /// The server sends the text of the reasoning in `text`, without `detail`.
+  fileprivate var canOpen: Bool {
+    loadsDetail || (kind == .reasoning && !text.isEmpty)
+  }
+
+  fileprivate var lineText: String {
+    guard kind == .reasoning else { return text }
+    return state == .running ? String(localized: "Thinking") : String(localized: "Reasoning")
+  }
+}
+
+private struct ActivityLine: View {
+  let kind: ItemKind
+  let state: ItemState
+  let text: String
+
+  @ScaledMetric(relativeTo: .subheadline) private var iconWidth = 24.0
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      icon
+        .frame(width: iconWidth)
+      Text(verbatim: text)
+        .lineLimit(kind == .notice ? nil : 2)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .font(.subheadline)
+    .foregroundStyle(Theme.muted)
+    .frame(minHeight: 30)
+    .accessibilityElement(children: .combine)
+  }
+
+  @ViewBuilder
+  private var icon: some View {
+    switch state {
+    case .running:
+      WorkingRing()
+        .frame(width: iconWidth * 0.55, height: iconWidth * 0.55)
+        // A shape has no text baseline. This puts its middle at the middle of the letters.
+        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+        .accessibilityElement()
+        .accessibilityLabel("Running")
+    case .failed:
+      Image(systemName: "xmark.circle.fill")
+        .foregroundStyle(Theme.failure)
+        .accessibilityLabel("Failed")
+    case .interrupted:
+      Image(systemName: "stop.circle")
+        .accessibilityLabel("Interrupted")
+    case .complete, .unknown:
+      Image(systemName: ActivitySymbol.name(kind: kind, text: text))
+        .accessibilityHidden(true)
+    }
+  }
+}
+
+/// The symbol for an activity. The protocol gives a tool call only its line, so this looks at the
+/// first words. Keep them in sync with `summary` in `server/internal/chasm/tools.go`. The first
+/// match counts.
+enum ActivitySymbol {
+  private static let toolSymbols: [(start: String, symbol: String)] = [
+    ("Searched the web", "globe"),
+    ("Fetched", "globe"),
+    ("Searched", "magnifyingglass"),
+    ("Read ", "doc.text"),
+    ("Edited", "pencil"),
+    ("Wrote", "square.and.pencil"),
+    ("Ran ", "terminal"),
+    ("Used the skill", "sparkles"),
+    ("Asked a question", "questionmark.bubble"),
+    ("Proposed a plan", "list.clipboard"),
+    ("Managed", "person.2"),
+    ("Called", "puzzlepiece.extension"),
+  ]
+
+  static func name(kind: ItemKind, text: String) -> String {
+    switch kind {
+    case .tool:
+      toolSymbols.first { text.hasPrefix($0.start) }?.symbol ?? "wrench.and.screwdriver"
+    case .reasoning: "brain"
+    case .subagent: "person.2"
+    default: "info.circle"
+    }
+  }
+}
+
+/// The start of the content of an opened activity.
+private struct ActivityDetail: View {
+  let model: ChatItemModel
+  let detail: ChatItemModel.Detail?
+  let onLoadDetail: () -> Void
+
+  @State private var showsAll = false
+
+  var body: some View {
+    switch detail {
+    case .loading, nil:
+      ProgressView()
+        .frame(maxWidth: .infinity)
+    case .failed(let message):
+      HStack {
+        Text(message)
+          .foregroundStyle(Theme.muted)
+        Spacer()
+        Button("Try again", action: onLoadDetail)
+          .buttonStyle(CardTextButtonStyle())
+      }
+      .font(.footnote)
+    case .loaded(let sections, let isCut):
+      let preview = sections.preview()
+      VStack(alignment: .leading, spacing: 4) {
+        DetailSectionsView(sections: preview.sections)
+        if preview.isShort {
+          ShowAllButton { showsAll = true }
+        } else if isCut {
+          CutNotice()
+        }
+      }
+      .sheet(isPresented: $showsAll) {
+        DetailScreen(
+          title: model.item.kind == .reasoning ? String(localized: "Reasoning") : model.item.text,
+          detail: detail)
+      }
+    }
+  }
+}

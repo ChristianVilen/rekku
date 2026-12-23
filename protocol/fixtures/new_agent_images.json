@@ -1,0 +1,17 @@
+{
+  "type": "newAgent",
+  "id": 31,
+  "action": "01KD5B4R2X9E6HM0VC8ZTBQ3FA",
+  "project": "project-lighthouse",
+  "kind": "agy",
+  "place": "worktree",
+  "images": [
+    {
+      "image": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "type": "image/jpeg",
+      "width": 1568,
+      "height": 1045,
+      "bytes": 412345
+    }
+  ]
+}

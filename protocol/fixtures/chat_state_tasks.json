@@ -1,0 +1,28 @@
+{
+  "type": "chatState",
+  "agent": "agent-orchard-1",
+  "lastTurn": "turn-8",
+  "requests": [],
+  "queued": [],
+  "tasks": [
+    {
+      "task": "task-1",
+      "kind": "command",
+      "title": "npm run dev",
+      "since": 1796886000,
+      "canStop": true
+    },
+    {
+      "task": "task-2",
+      "kind": "subagent",
+      "title": "Survey the callers",
+      "since": 1796886030,
+      "canStop": true
+    },
+    {
+      "task": "task-3",
+      "kind": "other",
+      "title": "Watch the harvest log"
+    }
+  ]
+}

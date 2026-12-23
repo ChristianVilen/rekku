@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# For the maintainer of the fork. Rebases the fork's own commits in chasm/ onto
+# the release of the installed Chasm, then builds, checks, and installs the
+# bridge. It never pushes. scripts/chasm-bridge is the command for all others.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$root/scripts/chasm-common.sh"
+
+fork="${CHASM_FORK_DIR:-$root/chasm}"
+# Without its own .git, git would act on the repo around the directory.
+[ -e "$fork/.git" ] || die "No Chasm fork at $fork. Set CHASM_FORK_DIR."
+read_installed_version
+
+cd "$fork"
+branch="$(git symbolic-ref -q --short HEAD || true)"
+[ "$branch" = main ] || die "The fork must be on main. It is on: ${branch:-a detached HEAD}."
+changes="$(git status --porcelain --untracked-files=normal)"
+[ -z "$changes" ] || die "The fork has uncommitted changes. Commit or remove them first:" "$changes"
+
+# Upstream sometimes moves a release tag, and git replaces a tag only with --force.
+git fetch upstream --tags --force || die "Could not fetch upstream."
+before="$(git rev-parse main)"
+rebase_onto_tag ||
+    die "The rebase onto $tag failed. Conflicting files:" "${conflicts:-(none)}" \
+        "main is unchanged. The installed bridge is kept."
+
+unset_chasm_variables
+
+build_and_test_bridge ||
+    die "The build or the bridge tests failed." \
+        "The rebased main stays, so you can fix it. Before this run, main was $before." \
+        "The installed bridge is kept."
+
+CHASM_FORK_DIR="$fork" "$root/scripts/chasm-examples" ||
+    die "The examples for the tests of server/internal/chasm could not be recorded." \
+        "Chasm's commands or its fake agents may have changed." \
+        "The installed bridge is kept."
+if ! (cd "$root/server" && go test -count=1 ./internal/chasm/); then
+    die "Chasm's format changed: server/internal/chasm does not read the new examples." \
+        "To see the change: git -C '$root' diff server/internal/chasm/testdata" \
+        "The installed bridge is kept."
+fi
+
+check_and_install_bridge
+echo "Own commits on $tag: $(git rev-list --count "$tag..main")"
+if [ "$(git rev-parse main)" != "$(git rev-parse -q --verify origin/main || true)" ]; then
+    echo "main differs from origin/main. To push it: git -C chasm push --force-with-lease"
+fi

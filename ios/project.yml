@@ -1,0 +1,113 @@
+name: Rekku
+
+options:
+  deploymentTarget:
+    iOS: "26.0"
+
+# Sets DEVELOPMENT_TEAM and the REKKU_ settings.
+configFiles:
+  Debug: ../config/Signing.xcconfig
+  Release: ../config/Signing.xcconfig
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGN_STYLE: Automatic
+    # The app and its widget extension must have the same versions.
+    MARKETING_VERSION: "0.1"
+    # `just testflight` bumps this line.
+    CURRENT_PROJECT_VERSION: "21"
+
+packages:
+  RekkuProtocol:
+    path: RekkuProtocol
+
+targets:
+  Rekku:
+    type: application
+    platform: iOS
+    sources:
+      - Rekku
+      - Shared
+    dependencies:
+      - package: RekkuProtocol
+      - framework: Vendor/TailscaleKit.xcframework
+        embed: true
+        codeSign: true
+      - target: RekkuWidgets
+        embed: true
+        codeSign: true
+    scheme: {}
+    # XcodeGen writes this file. It holds what the INFOPLIST_KEY_ settings cannot: the
+    # `rekku` URL scheme of the pairing link and the Live Activity links. The versions point at
+    # the project settings at the top.
+    info:
+      path: Rekku/App/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER).pair
+            CFBundleURLSchemes: [rekku]
+    entitlements:
+      path: Rekku/App/Rekku.entitlements
+      properties:
+        aps-environment: development
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(REKKU_IOS_BUNDLE_ID)
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Rekku
+        INFOPLIST_KEY_NSCameraUsageDescription: >-
+          Rekku uses the camera to scan the pairing QR code on your Mac, and to take photos for
+          your agents.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: >-
+          Rekku uses the microphone to dictate prompts to your agents.
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: >-
+          Rekku transcribes your voice into prompts for your agents.
+        INFOPLIST_KEY_NSSupportsLiveActivities: YES
+        INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIUserInterfaceStyle: Dark
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: >-
+          UIInterfaceOrientationPortrait
+          UIInterfaceOrientationLandscapeLeft
+          UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: >-
+          UIInterfaceOrientationPortrait
+          UIInterfaceOrientationPortraitUpsideDown
+          UIInterfaceOrientationLandscapeLeft
+          UIInterfaceOrientationLandscapeRight
+
+  # The Live Activity panel. It must not link TailscaleKit.
+  RekkuWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - RekkuWidgets
+      - Shared
+    dependencies:
+      - package: RekkuProtocol
+    # XcodeGen writes this file. It holds what the INFOPLIST_KEY_ settings cannot: the
+    # extension point.
+    info:
+      path: RekkuWidgets/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(REKKU_IOS_BUNDLE_ID).widgets
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Rekku
+        SKIP_INSTALL: YES

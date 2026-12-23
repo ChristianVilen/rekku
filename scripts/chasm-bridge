@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Gets the published fork of Chasm, then builds, checks, and installs the bridge
+# for the installed Chasm. It uses a disposable clone of its own, and never the
+# maintainer's clone in chasm/, which scripts/chasm-sync uses.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$root/scripts/chasm-common.sh"
+
+fork_url=https://github.com/ChristianVilen/chasm.git
+upstream_url=https://github.com/raine/chasm.git
+issues_url=https://github.com/ChristianVilen/rekku/issues
+clone="$HOME/Library/Caches/Rekku/chasm-bridge"
+
+# A Mac without the command line tools has a git that only fails.
+git --version >/dev/null 2>&1 ||
+    die "git does not work. To install it, run: xcode-select --install"
+cargo --version >/dev/null 2>&1 ||
+    die "cargo does not work. The bridge is built with Rust. Install Rust from https://rustup.rs."
+read_installed_version
+unset_chasm_variables
+
+echo "Getting the source of the bridge for Chasm $version."
+mkdir -p "$clone"
+git init -q "$clone"
+cd "$clone"
+git fetch -q --no-tags "$fork_url" +refs/heads/main:refs/remotes/origin/main ||
+    die "Could not fetch $fork_url. The installed bridge is kept."
+git fetch -q --force --tags "$upstream_url" +refs/heads/main:refs/remotes/upstream/main ||
+    die "Could not fetch $upstream_url. The installed bridge is kept."
+
+(
+    # The user's git settings can sign commits, run hooks, or have no identity.
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    export GIT_COMMITTER_NAME=rekku GIT_COMMITTER_EMAIL=rekku@localhost
+
+    # An interrupted run can leave a rebase and changed files.
+    git rebase --quit 2>/dev/null || true
+    if ! { git checkout -q --force --detach refs/remotes/origin/main && git clean -fdq; }; then
+        die "Could not check out the fork. Delete $clone, then run this command again." \
+            "The installed bridge is kept."
+    fi
+    if ! rebase_onto_tag; then
+        [ -n "$conflicts" ] ||
+            die "git could not rebase the fork onto $tag. The installed bridge is kept."
+        die "The fork with the bridge does not support Chasm $version yet. Conflicting files:" \
+            "$conflicts" \
+            "Check $issues_url." \
+            "The installed bridge is kept."
+    fi
+)
+
+echo "Building the bridge. The first build takes several minutes and about 7 GB in $clone."
+export CARGO_TARGET_DIR="$clone/target"
+build_and_test_bridge ||
+    die "The build or the bridge tests failed. The installed bridge is kept." \
+        "The fork may not support Chasm $version yet. Check $issues_url."
+
+check_and_install_bridge

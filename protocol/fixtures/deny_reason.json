@@ -1,0 +1,8 @@
+{
+  "type": "deny",
+  "id": 15,
+  "action": "01JZ8QDK0M2N4P6Q8R9S1T3V5W",
+  "agent": "agent-orchard-1",
+  "request": "request-2",
+  "reason": "Do not push yet. Run the tests first."
+}

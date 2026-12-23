@@ -1,0 +1,21 @@
+{
+  "type": "itemDetail",
+  "re": 4,
+  "item": "item-103",
+  "sections": [
+    {
+      "title": "Command",
+      "format": "code",
+      "text": "go test ./..."
+    },
+    {
+      "format": "markdown",
+      "text": "All tests **passed**."
+    },
+    {
+      "title": "Change",
+      "format": "diff",
+      "text": "-rows := 1\n+rows := 2"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+// Copy this file to config/Local.xcconfig and replace all three values.
+
+// The ID of your Apple developer team: 10 letters and digits, from
+// https://developer.apple.com/account under "Membership details".
+REKKU_TEAM_ID = ABCDE12345
+
+// The bundle ID of the iPhone and iPad app. The widget adds ".widgets" to it.
+// The Mac server also uses it as the topic of the push notifications.
+REKKU_IOS_BUNDLE_ID = com.example.rekku
+
+// The bundle ID of the Mac menu-bar app. It must be different from the iOS one.
+REKKU_MAC_BUNDLE_ID = com.example.rekku.mac

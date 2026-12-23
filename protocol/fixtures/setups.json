@@ -1,0 +1,33 @@
+{
+  "type": "setups",
+  "setups": [
+    {
+      "setup": "01KD5B0Z8QH3M7V2T9XW4RCEJN",
+      "attempt": "01KD5B3F6T0A8YJ5N1PSGQ7KDW",
+      "project": "orchard",
+      "branch": "ripeness",
+      "agent": "agent-orchard-5",
+      "state": "stopped",
+      "step": "npm install",
+      "message": "The command failed with the exit code 1.",
+      "output": "npm error code ENOTFOUND\nnpm error network request failed",
+      "canSkip": true,
+      "since": 1796886800
+    },
+    {
+      "setup": "01KD5B4R2X9E6HM0VC8ZTBQ3FA",
+      "attempt": "01KD5B4R2X9E6HM0VC8ZTBQ3FA",
+      "project": "lighthouse",
+      "branch": "fog-horn",
+      "state": "running",
+      "step": "Create the worktree",
+      "since": 1796886830
+    },
+    {
+      "setup": "01KD5B5W7N4S1GD9KJ2YHXM6PR",
+      "attempt": "01KD5B5W7N4S1GD9KJ2YHXM6PR",
+      "project": "lighthouse",
+      "state": "stopping"
+    }
+  ]
+}

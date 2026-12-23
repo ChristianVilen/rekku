@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "re": 13,
+  "code": "chasm_unavailable",
+  "message": "The Mac has no connection to Chasm now."
+}

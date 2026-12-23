@@ -1,0 +1,91 @@
+{
+  "type": "chat",
+  "agent": "agent-orchard-1",
+  "items": [
+    {
+      "id": "item-100",
+      "pos": 100,
+      "at": 1796886000,
+      "kind": "prompt",
+      "state": "complete",
+      "text": "Add the harvest report."
+    },
+    {
+      "id": "item-101",
+      "pos": 110,
+      "at": 1796886001,
+      "kind": "prompt",
+      "state": "complete",
+      "text": "The dates are ready.",
+      "from": "Pick dates"
+    },
+    {
+      "id": "item-102",
+      "pos": 120,
+      "at": 1796886002,
+      "kind": "reasoning",
+      "state": "complete",
+      "text": "The report needs one row for each tree.",
+      "cut": true,
+      "detail": true
+    },
+    {
+      "id": "item-103",
+      "pos": 130,
+      "at": 1796886003,
+      "kind": "tool",
+      "state": "complete",
+      "text": "Edited report.go",
+      "detail": true
+    },
+    {
+      "id": "item-104",
+      "pos": 140,
+      "at": 1796886004,
+      "kind": "tool",
+      "state": "failed",
+      "text": "Ran go test ./..."
+    },
+    {
+      "id": "item-105",
+      "pos": 150,
+      "at": 1796886005,
+      "kind": "subagent",
+      "state": "interrupted",
+      "text": "Check the old reports"
+    },
+    {
+      "id": "item-106",
+      "pos": 160,
+      "at": 1796886006,
+      "kind": "plan",
+      "state": "complete",
+      "text": "1. Read the data.\n2. Write the report."
+    },
+    {
+      "id": "item-107",
+      "pos": 170,
+      "at": 1796886007,
+      "kind": "todos",
+      "state": "complete",
+      "text": "- [x] Read the data\n- [ ] Write the report"
+    },
+    {
+      "id": "item-108",
+      "pos": 180,
+      "at": 1796886008,
+      "kind": "notice",
+      "state": "complete",
+      "text": "The context was compacted."
+    },
+    {
+      "id": "item-109",
+      "pos": 190,
+      "at": 1796886009,
+      "kind": "reply",
+      "state": "running",
+      "text": "I am writing the **report** now."
+    }
+  ],
+  "older": true
+}

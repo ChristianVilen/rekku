@@ -1,0 +1,28 @@
+{
+  "waiting": 1,
+  "working": 3,
+  "done": 1,
+  "rows": [
+    {
+      "agent": "agent-orchard-1",
+      "project": "orchard",
+      "branch": "main",
+      "status": "waiting",
+      "since": 1796886808
+    },
+    {
+      "agent": "agent-lighthouse-4",
+      "project": "lighthouse",
+      "branch": "feat/stairs",
+      "status": "working",
+      "since": 1796886700
+    },
+    {
+      "agent": "agent-lighthouse-5",
+      "project": "lighthouse",
+      "branch": "roof",
+      "status": "done"
+    }
+  ],
+  "more": 2
+}

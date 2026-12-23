@@ -1,0 +1,7 @@
+{
+  "type": "diff",
+  "re": 42,
+  "state": "text",
+  "text": "@@ -3,3 +3,4 @@\n import \"fmt\"\n \n-func report() {}\n+// report prints the harvest.\n+func report() { fmt.Println(\"apples\") }\n",
+  "cut": true
+}

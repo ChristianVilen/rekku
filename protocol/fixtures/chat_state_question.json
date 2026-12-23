@@ -1,0 +1,36 @@
+{
+  "type": "chatState",
+  "agent": "agent-orchard-1",
+  "turn": "turn-9",
+  "lastTurn": "turn-9",
+  "requests": [
+    {
+      "request": "request-3",
+      "kind": "question",
+      "title": "The agent has two questions",
+      "takesReason": true,
+      "questions": [
+        {
+          "question": "Which store do you want?",
+          "header": "Store",
+          "options": [
+            {
+              "label": "SQLite",
+              "description": "One file on disk."
+            },
+            {
+              "label": "Plain files"
+            }
+          ],
+          "multiple": true,
+          "ownAnswer": true
+        },
+        {
+          "question": "What must I keep?",
+          "options": []
+        }
+      ]
+    }
+  ],
+  "queued": []
+}

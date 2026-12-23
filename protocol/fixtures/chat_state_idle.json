@@ -1,0 +1,8 @@
+{
+  "type": "chatState",
+  "agent": "agent-lighthouse-5",
+  "lastTurn": "turn-4",
+  "unread": true,
+  "requests": [],
+  "queued": []
+}

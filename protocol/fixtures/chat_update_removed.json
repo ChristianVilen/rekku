@@ -1,0 +1,6 @@
+{
+  "type": "chatUpdate",
+  "agent": "agent-orchard-1",
+  "items": [],
+  "removed": ["item-108", "item-109"]
+}

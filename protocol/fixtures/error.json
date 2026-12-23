@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "re": 12,
+  "code": "outdated",
+  "message": "The request is not open any more."
+}

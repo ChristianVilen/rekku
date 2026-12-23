@@ -1,0 +1,116 @@
+import Foundation
+import Observation
+import RekkuProtocol
+import UIKit
+import os
+
+private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "images")
+
+/// An image in the compose box. It prepares and uploads itself, also while its chat is closed.
+@MainActor
+@Observable
+final class DraftImage: Identifiable {
+  enum State: Equatable {
+    case preparing
+    case uploading
+    case ready(ChatImage)
+    case failed(String)
+  }
+
+  private(set) var state: State
+  /// The image for the screen. `nil` until it is prepared, and for an image that came back from a
+  /// prompt.
+  private(set) var preview: UIImage?
+
+  @ObservationIgnored private let load: @Sendable () async throws -> PickedImage
+  @ObservationIgnored private let store: ImageStore?
+  @ObservationIgnored private var prepared: PreparedImage?
+  @ObservationIgnored private var task: Task<Void, Never>?
+  @ObservationIgnored private var reconnects = 0
+  /// `false` when another try of the upload would give the same answer.
+  @ObservationIgnored private var canRetryAlone = false
+
+  init(store: ImageStore?, load: @escaping @Sendable () async throws -> PickedImage) {
+    self.store = store
+    self.load = load
+    state = .preparing
+    start()
+  }
+
+  /// An image of a prompt that was not sent.
+  init(uploaded image: ChatImage) {
+    store = nil
+    load = { throw ImagePreparer.Failure.unreadable }
+    state = .ready(image)
+  }
+
+  var uploaded: ChatImage? {
+    if case .ready(let image) = state { image } else { nil }
+  }
+
+  var hasFailed: Bool {
+    if case .failed = state { true } else { false }
+  }
+
+  func retry() {
+    guard hasFailed else { return }
+    start()
+  }
+
+  /// The old upload can hang on a dead connection, so it gets one more try after its failure.
+  func connectionDidReturn() {
+    reconnects += 1
+    if hasFailed, canRetryAlone { start() }
+  }
+
+  func cancel() {
+    task?.cancel()
+  }
+
+  private func start() {
+    guard let store else { return }
+    canRetryAlone = false
+    state = prepared == nil ? .preparing : .uploading
+    task = Task {
+      do {
+        let prepared = try await prepare()
+        try Task.checkCancellation()
+        state = .uploading
+        state = .ready(try await upload(prepared, to: store))
+        self.prepared = nil
+      } catch {
+        guard !Task.isCancelled else { return }
+        logger.error("An image failed: \(error.localizedDescription, privacy: .public)")
+        state = .failed(error.localizedDescription)
+      }
+    }
+  }
+
+  private func prepare() async throws -> PreparedImage {
+    if let prepared { return prepared }
+    let picked = try await load()
+    let result = try await ImagePreparer.shared.prepare(picked)
+    if case .file(let url) = picked { try? FileManager.default.removeItem(at: url) }
+    prepared = result
+    preview = result.preview
+    return result
+  }
+
+  private func upload(_ prepared: PreparedImage, to store: ImageStore) async throws -> ChatImage {
+    while true {
+      let reconnectsAtStart = reconnects
+      do {
+        return try await store.upload(prepared)
+      } catch {
+        try Task.checkCancellation()
+        canRetryAlone = !Self.isRefusal(error)
+        guard canRetryAlone, reconnects != reconnectsAtStart else { throw error }
+      }
+    }
+  }
+
+  private static func isRefusal(_ error: any Error) -> Bool {
+    if case ImageRequestFailure.refused(let error) = error { return error.code == .badMessage }
+    return false
+  }
+}

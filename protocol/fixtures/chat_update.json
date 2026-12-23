@@ -1,0 +1,14 @@
+{
+  "type": "chatUpdate",
+  "agent": "agent-orchard-1",
+  "items": [
+    {
+      "id": "item-109",
+      "pos": 190,
+      "at": 1796886009,
+      "kind": "reply",
+      "state": "complete",
+      "text": "I wrote the report."
+    }
+  ]
+}

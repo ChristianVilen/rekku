@@ -1,0 +1,9 @@
+{
+  "type": "loadDiff",
+  "id": 43,
+  "agent": "agent-orchard-1",
+  "scope": "turn",
+  "turn": "01KD5C1M4T8Q2ZV7NB6XHRJ0WY",
+  "path": "docs/picking.md",
+  "oldPath": "docs/pick.md"
+}

@@ -1,0 +1,82 @@
+{
+  "type": "chatState",
+  "agent": "agent-orchard-1",
+  "turn": "turn-8",
+  "turnSince": 1796886000,
+  "lastTurn": "turn-8",
+  "requests": [
+    {
+      "request": "request-1",
+      "kind": "approval",
+      "title": "Run a command",
+      "sections": [
+        {
+          "title": "Command",
+          "format": "code",
+          "text": "git push origin main"
+        }
+      ],
+      "always": "git push *",
+      "takesReason": true
+    },
+    {
+      "request": "request-2",
+      "kind": "approval",
+      "title": "Edit a file"
+    },
+    {
+      "request": "request-3",
+      "kind": "approval",
+      "title": "Write a file",
+      "sections": [
+        {
+          "title": "/Users/dev/orchard/trees.csv",
+          "format": "code",
+          "text": "name,row\napple,1\n",
+          "cut": true
+        }
+      ]
+    }
+  ],
+  "queued": [
+    {
+      "prompt": "01JZ8Q5B2C4D6E8F0G1H3J5K7M",
+      "text": "Then update the readme.",
+      "mode": "queue",
+      "state": "queued"
+    },
+    {
+      "prompt": "01JZ8Q4M7N2K5R9T3V6W8X0YAB",
+      "text": "Run the tests.",
+      "mode": "steer",
+      "state": "sending"
+    },
+    {
+      "prompt": "01JZ8QHQ4R6S8T0V2W3X5Y7Z9A",
+      "text": "Check the spelling.",
+      "mode": "steer",
+      "state": "unsure"
+    },
+    {
+      "prompt": "01JZ8QJR5S7T9V1W3X4Y6Z8A0B",
+      "text": "Add a chart.",
+      "mode": "queue",
+      "state": "failed"
+    },
+    {
+      "prompt": "01JZ8QJR5S7T9V1W3X4Y6Z8A0C",
+      "text": "",
+      "mode": "queue",
+      "state": "queued",
+      "images": [
+        {
+          "image": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+          "type": "image/jpeg",
+          "width": 1176,
+          "height": 1568,
+          "bytes": 412803
+        }
+      ]
+    }
+  ]
+}

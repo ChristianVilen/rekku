@@ -1,0 +1,18 @@
+{
+  "type": "commands",
+  "agent": "agent-orchard-1",
+  "commands": [
+    {
+      "name": "compact",
+      "description": "Make the context smaller."
+    },
+    {
+      "name": "review",
+      "description": "Review one file.",
+      "arguments": "<file>"
+    },
+    {
+      "name": "clear"
+    }
+  ]
+}

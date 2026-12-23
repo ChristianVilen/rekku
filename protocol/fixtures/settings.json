@@ -1,0 +1,67 @@
+{
+  "type": "settings",
+  "agent": "agent-orchard-1",
+  "model": {
+    "now": "opus",
+    "next": "sonnet",
+    "when": "nextTurn"
+  },
+  "effort": {
+    "now": "medium",
+    "next": "xhigh",
+    "when": "nextTurn"
+  },
+  "mode": {
+    "now": "default",
+    "next": "plan",
+    "when": "soon"
+  },
+  "models": [
+    {
+      "model": "opus",
+      "name": "Opus 5.6",
+      "description": "For complex work and everyday tasks",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultEffort": "medium",
+      "default": true
+    },
+    {
+      "model": "sonnet",
+      "name": "Sonnet 5.6",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "model": "haiku",
+      "name": "Haiku 5.5"
+    }
+  ],
+  "modes": [
+    {
+      "mode": "default"
+    },
+    {
+      "mode": "acceptEdits"
+    },
+    {
+      "mode": "plan"
+    },
+    {
+      "mode": "auto",
+      "off": "Unavailable for this model"
+    },
+    {
+      "mode": "bypass"
+    }
+  ]
+}

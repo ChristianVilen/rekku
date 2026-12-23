@@ -1,0 +1,9 @@
+{
+  "type": "newAgent",
+  "id": 30,
+  "action": "01KD5B0Z8QH3M7V2T9XW4RCEJN",
+  "project": "project-orchard",
+  "kind": "claude",
+  "place": "worktree",
+  "text": "Show how ripe each apple is.\nUse the harvest data."
+}

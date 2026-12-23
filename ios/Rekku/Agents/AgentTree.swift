@@ -1,0 +1,394 @@
+import RekkuProtocol
+import SwiftUI
+
+/// The agents as a tree with the levels of Chasm's sidebar: project, branch, chat, subagents.
+struct AgentTree: View {
+  let projects: [AgentProject]
+  let snoozed: [Agent]
+  /// The setups of new worktrees that have no agent yet. The chat of an agent shows its own setup.
+  let setups: [Setup]
+  /// The names of the projects in which the owner can start an agent.
+  let startableProjects: Set<String>
+  let outbox: ActionOutbox
+  /// `false` without a connection to the server and to Chasm.
+  let canAct: Bool
+  /// The open chat in the iPad sidebar. `nil` on iPhone, where the list and a chat are never on the
+  /// screen together.
+  let selection: Binding<AgentID?>?
+  let onOpen: (AgentID) -> Void
+  let onOpenSecondary: ((AgentID) -> Void)?
+  let onDictate: (AgentID) -> Void
+  let onOpenPreview: (PreviewTarget) -> Void
+  let onOpenChanges: (AgentID) -> Void
+  /// Opens the sheet **New agent** with this project.
+  let onNewAgent: (String) -> Void
+
+  @State private var openSetup: SetupID?
+  @State private var folded = FoldedProjects.shared
+  // Not in `FoldedProjects`: this group is folded at first, and a project can have its name.
+  @AppStorage("rekku.isSnoozedOpen") private var isSnoozedOpen = false
+  @State private var renamedAgent: Agent?
+
+  var body: some View {
+    let selected = selection?.wrappedValue
+    let actions = AgentListActions(
+      outbox: outbox, canAct: canAct, onRename: { renamedAgent = $0 },
+      onOpenPreview: onOpenPreview, onOpenChanges: onOpenChanges)
+    List(selection: selection) {
+      AgentSummary(projects: projects, current: selected, onOpen: onOpen)
+      ForEach(projects + setups.projects(without: projects)) { project in
+        let projectSetups = setups.filter { $0.project == project.name }
+        ProjectRow(
+          name: project.name,
+          agentCount: project.agents.count,
+          waitingCount: project.agents.count { $0.status == .waiting }
+            + projectSetups.count { $0.state == .stopped },
+          isFolded: folded.contains(project.name)
+        ) {
+          withAnimation(.spring(duration: 0.25, bounce: 0)) { folded.toggle(project.name) }
+        }
+        .contextMenu {
+          Button("New agent", systemImage: "plus") { onNewAgent(project.name) }
+            .disabled(!canAct || !startableProjects.contains(project.name))
+        }
+        .modifier(PlainListRow())
+        .selectionDisabled()
+        if !folded.contains(project.name) {
+          ForEach(project.worktrees) { worktree in
+            WorktreeRows(
+              worktree: worktree, selected: selected, actions: actions, onOpen: onOpen,
+              onOpenSecondary: onOpenSecondary, onDictate: onDictate)
+          }
+          ForEach(projectSetups) { setup in
+            SetupRow(setup: setup) { openSetup = setup.setup }
+              .selectionDisabled()
+          }
+        }
+      }
+      if !snoozed.isEmpty {
+        ProjectRow(
+          name: String(localized: "Snoozed"), symbolName: "moon.zzz", agentCount: snoozed.count,
+          waitingCount: 0, isFolded: !isSnoozedOpen
+        ) {
+          withAnimation(.spring(duration: 0.25, bounce: 0)) { isSnoozedOpen.toggle() }
+        }
+        .modifier(PlainListRow())
+        .selectionDisabled()
+        if isSnoozedOpen {
+          ForEach(snoozed) { agent in
+            SnoozedAgentRow(
+              agent: agent, isSelected: agent.agent == selected, actions: actions, onOpen: onOpen,
+              onOpenSecondary: onOpenSecondary
+            )
+            .tag(agent.agent)
+          }
+        }
+      }
+    }
+    .listStyle(.plain)
+    .environment(\.defaultMinListRowHeight, 0)
+    .scrollContentBackground(.hidden)
+    .renameAlert(agent: $renamedAgent, outbox: outbox)
+    .sheet(item: openSetupItem(in: setups)) { setup in
+      SetupScreen(setup: setup, outbox: outbox, canAct: canAct)
+    }
+    .overlay {
+      if projects.isEmpty, snoozed.isEmpty, setups.isEmpty {
+        ContentUnavailableView {
+          VStack(spacing: 10) {
+            RekkuMark(lineWidth: 2.6)
+              .frame(width: 52, height: 52)
+              .foregroundStyle(Theme.accent)
+            Text("All quiet")
+          }
+        } description: {
+          Text("The Claude Code and Antigravity agents of Chasm show up here.")
+        }
+      }
+    }
+  }
+
+  /// The sheet closes when the setup ends or gets its agent.
+  private func openSetupItem(in setups: [Setup]) -> Binding<Setup?> {
+    Binding(
+      get: { setups.first { $0.setup == openSetup } },
+      set: { if $0 == nil { openSetup = nil } })
+  }
+}
+
+extension [Setup] {
+  /// The projects of these setups that have no row in the list yet.
+  fileprivate func projects(without others: [AgentProject]) -> [AgentProject] {
+    var names = Set(others.map(\.name))
+    return compactMap { setup in
+      names.insert(setup.project).inserted ? AgentProject(name: setup.project) : nil
+    }
+  }
+}
+
+/// How many agents need the owner and how many are done. A tap opens the next one of them.
+private struct AgentSummary: View {
+  let projects: [AgentProject]
+  let current: AgentID?
+  let onOpen: (AgentID) -> Void
+
+  /// The agent that the last tap opened. On iPhone no chat is selected while the list shows.
+  @State private var lastOpened: AgentID?
+
+  var body: some View {
+    let agents = projects.agents
+    let waitingCount = agents.count { $0.status == .waiting }
+    let doneCount = agents.count { $0.status == .done }
+    if waitingCount + doneCount > 0 {
+      HStack(spacing: 20) {
+        if waitingCount > 0 {
+          SummaryButton(
+            title: waitingCount.needYouText, symbolName: "circle.fill", symbolScale: 0.6,
+            color: Theme.waiting
+          ) { openNext(.waiting) }
+        }
+        if doneCount > 0 {
+          SummaryButton(
+            title: "\(doneCount) done", symbolName: "checkmark", symbolScale: 0.85,
+            color: Theme.done
+          ) { openNext(.done) }
+        }
+      }
+      .padding(.horizontal, 17)
+      .modifier(PlainListRow())
+      .selectionDisabled()
+    }
+  }
+
+  private func openNext(_ status: AgentStatus) {
+    guard let next = projects.next(status, after: current ?? lastOpened) else { return }
+    lastOpened = next
+    onOpen(next)
+  }
+}
+
+private struct SummaryButton: View {
+  let title: String
+  let symbolName: String
+  let symbolScale: CGFloat
+  let color: Color
+  let action: () -> Void
+
+  @ScaledMetric(relativeTo: .subheadline) private var symbolSize = 14.0
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 5) {
+        Image(systemName: symbolName)
+          .font(.system(size: symbolSize * symbolScale, weight: .bold))
+        Text(title)
+          .monospacedDigit()
+          .contentTransition(.numericText())
+      }
+      .font(.subheadline)
+      .foregroundStyle(color)
+      .frame(minHeight: 44)
+      .contentShape(.rect)
+    }
+    // A list row runs all of its plain buttons with one tap. A borderless button runs alone.
+    .buttonStyle(.borderless)
+    .accessibilityHint("Opens the next one")
+  }
+}
+
+extension Int {
+  /// For example "2 need you".
+  fileprivate var needYouText: String {
+    self == 1 ? "1 needs you" : "\(self) need you"
+  }
+}
+
+private struct ProjectRow: View {
+  let name: String
+  var symbolName: String? = nil
+  let agentCount: Int
+  let waitingCount: Int
+  let isFolded: Bool
+  let onToggle: () -> Void
+
+  var body: some View {
+    Button(action: onToggle) {
+      HStack(spacing: 9) {
+        Image(systemName: "chevron.down")
+          .font(.caption2.weight(.bold))
+          .foregroundStyle(Theme.faint)
+          .rotationEffect(.degrees(isFolded ? -90 : 0))
+          .frame(width: 12)
+          .accessibilityHidden(true)
+        if let symbolName {
+          Image(systemName: symbolName)
+            .font(.subheadline)
+            .foregroundStyle(Theme.faint)
+            .accessibilityHidden(true)
+        }
+        Text(name)
+          .font(.headline)
+          .foregroundStyle(Theme.strong)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        if isFolded {
+          FoldedCounts(agentCount: agentCount, waitingCount: waitingCount)
+        }
+      }
+      .padding(.horizontal, 16)
+      .frame(minHeight: 44)
+      .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits([.isHeader, .isButton])
+    .accessibilityValue(isFolded ? "Folded" : "Open")
+  }
+}
+
+private struct FoldedCounts: View {
+  let agentCount: Int
+  let waitingCount: Int
+
+  var body: some View {
+    // One line when it fits, else two.
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 10) { counts }
+      VStack(alignment: .trailing, spacing: 1) { counts }
+    }
+    .font(.footnote)
+    .monospacedDigit()
+  }
+
+  @ViewBuilder private var counts: some View {
+    if waitingCount > 0 {
+      Text(waitingCount.needYouText)
+        .foregroundStyle(Theme.waiting)
+    }
+    Text(agentCount == 1 ? "1 agent" : "\(agentCount) agents")
+      .foregroundStyle(Theme.faint)
+  }
+}
+
+private struct WorktreeRows: View {
+  let worktree: AgentWorktree
+  let selected: AgentID?
+  let actions: AgentListActions
+  let onOpen: (AgentID) -> Void
+  let onOpenSecondary: ((AgentID) -> Void)?
+  let onDictate: (AgentID) -> Void
+
+  var body: some View {
+    let isFramed = selected != nil && worktree.agents.contains { $0.agent == selected }
+    if let first = worktree.agents.first {
+      BranchHeading(name: first.branchTitle, added: first.added, deleted: first.deleted)
+        .modifier(AgentTreeRow(part: .top, isFramed: isFramed, minHeight: 32))
+        .selectionDisabled()
+    }
+    ForEach(worktree.agents) { agent in
+      let subagents = agent.subagents ?? []
+      let isLast = agent.agent == worktree.agents.last?.agent
+      AgentListRow(
+        agent: agent, part: isLast && subagents.isEmpty ? .bottom : .middle, isFramed: isFramed,
+        isSelected: agent.agent == selected, actions: actions, onOpen: onOpen,
+        onOpenSecondary: onOpenSecondary, onDictate: onDictate
+      )
+      .tag(agent.agent)
+      // The protocol gives a subagent no ID.
+      ForEach(subagents.enumerated(), id: \.offset) { index, subagent in
+        SubagentRow(subagent: subagent)
+          .modifier(
+            AgentTreeRow(
+              part: isLast && index == subagents.count - 1 ? .bottom : .middle,
+              isFramed: isFramed, minHeight: 32, isNested: true)
+          )
+          .selectionDisabled()
+      }
+    }
+  }
+}
+
+private struct BranchHeading: View {
+  let name: String
+  let added: Int?
+  let deleted: Int?
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Image(systemName: "arrow.triangle.branch")
+        .imageScale(.small)
+        .foregroundStyle(Theme.faint)
+        .accessibilityHidden(true)
+      Text(verbatim: name)
+        .foregroundStyle(Theme.soft)
+        .truncationMode(.middle)
+      if let added {
+        Text(verbatim: "+\(added)")
+          .foregroundStyle(Theme.added)
+          .layoutPriority(1)
+          .accessibilityLabel("\(added) lines added")
+      }
+      if let deleted {
+        Text(verbatim: "−\(deleted)")
+          .foregroundStyle(Theme.removed)
+          .layoutPriority(1)
+          .accessibilityLabel("\(deleted) lines deleted")
+      }
+    }
+    .font(.footnote.monospaced())
+    .lineLimit(1)
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(.isHeader)
+  }
+}
+
+private struct AgentListRow: View {
+  let agent: Agent
+  let part: WorktreeFramePart
+  let isFramed: Bool
+  let isSelected: Bool
+  let actions: AgentListActions
+  let onOpen: (AgentID) -> Void
+  let onOpenSecondary: ((AgentID) -> Void)?
+  let onDictate: (AgentID) -> Void
+
+  @State private var snoozeChoices: [SnoozeChoice]?
+
+  var body: some View {
+    Button {
+      onOpen(agent.agent)
+    } label: {
+      AgentRow(agent: agent, isSelected: isSelected)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    .modifier(AgentTreeRow(part: part, isFramed: isFramed, isSelected: isSelected))
+    // The label of a swipe button is always white, so the accent colour is too light behind it.
+    .swipeActions(edge: .leading, allowsFullSwipe: true) {
+      Button("Dictate", systemImage: "mic.fill") { onDictate(agent.agent) }
+        .tint(Theme.border)
+    }
+    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+      let canArchive = actions.canArchive(agent)
+      Button("Archive", systemImage: "archivebox.fill") { actions.archive(agent) }
+        // A disabled swipe button looks like an enabled one.
+        .tint(canArchive ? Theme.archiveAction : Theme.raised)
+        .disabled(!canArchive)
+      Button("Snooze", systemImage: "moon.zzz.fill") {
+        snoozeChoices = SnoozeChoice.choices(now: .now, calendar: .current)
+      }
+      .tint(Theme.snoozeAction)
+      .disabled(!actions.canAct)
+      if let onOpenSecondary {
+        Button("Split", systemImage: "rectangle.split.2x1") { onOpenSecondary(agent.agent) }
+          .tint(Theme.border)
+      }
+    }
+    .contextMenu {
+      AgentMenu(agent: agent, actions: actions, onOpenSecondary: onOpenSecondary)
+    }
+    .snoozeDialog(choices: $snoozeChoices, agent: agent, actions: actions)
+  }
+}

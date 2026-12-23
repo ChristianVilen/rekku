@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Records the bridge's output for the tests of server/internal/chasm. It uses
+# a Chasm of its own, with fake agents, on a throwaway channel. It never
+# touches the owner's Chasm. To record only one example, use "-only <name>".
+set -euo pipefail
+
+die() {
+    printf '%s\n' "$@" >&2
+    exit 1
+}
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+fork="${CHASM_FORK_DIR:-$root/chasm}"
+out="$root/server/internal/chasm/testdata"
+target="${CARGO_TARGET_DIR:-$fork/target}/debug"
+
+# Inside Chasm these point at the live channel.
+for name in $(compgen -v CHASM_); do
+    unset "$name"
+done
+unset XDG_DATA_HOME XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME
+# These point at the owner's settings of the agents, which chasmd puts into its
+# data.
+unset CLAUDE_CONFIG_DIR CODEX_HOME PI_CODING_AGENT_DIR PI_CODING_AGENT_SESSION_DIR \
+    OPENCODE_CONFIG_DIR OPENCODE_CONFIG_CONTENT GH_CONFIG_DIR
+
+(cd "$fork" && cargo build --locked -p chasm -p chasm-daemon -p chasm-shim &&
+    cargo build --locked -p chasm-fake --bin fake-claude --bin fake-agy) ||
+    die "The build of Chasm or its fake agents failed."
+recorder_dir="$(mktemp -d "${TMPDIR:-/tmp}/rekku-recorder.XXXXXX")"
+(cd "$root/server" && go build -o "$recorder_dir/chasm-examples" ./cmd/chasm-examples)
+
+work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/rekku-examples.XXXXXX")" && pwd -P)"
+mkdir -p "$work/home/proj" "$work/fake/agy" "$out"
+printf '### respond\n' >"$work/fake/script-default"
+cp "$fork/crates/chasm-agy/fixtures/tool-run-allow.ndjson" "$work/fake/agy/script-0"
+
+cat >"$work/home/claude" <<EOF
+#!/bin/sh
+FAKE_CLAUDE_DIR='$work/fake' exec '$target/fake-claude' "\$@"
+EOF
+cat >"$work/home/agy" <<EOF
+#!/bin/sh
+FAKE_AGY_DIR='$work/fake/agy' exec '$target/fake-agy' "\$@"
+EOF
+# Chasm asks this one for the name of a new branch.
+cat >"$work/home/namer" <<EOF
+#!/bin/sh
+echo add-greeting
+EOF
+chmod 755 "$work/home/claude" "$work/home/agy" "$work/home/namer"
+
+git -C "$work/home/proj" init -q -b main
+git -C "$work/home/proj" -c user.name=dev -c user.email=dev@example.com \
+    commit -q --allow-empty -m init
+
+export HOME="$work/home"
+# Chasm lists the agents that it finds, with the PATH that it looked in.
+export PATH=/usr/bin:/bin
+export CHASM_CHANNEL="test-rekku-$$"
+export CHASMD_BIN="$target/chasmd"
+export CHASM_SHIM_BIN="$target/chasm-shim"
+export CHASM_CLAUDE_BIN="$work/home/claude"
+export CHASM_AGY_BIN="$work/home/agy"
+export CHASM_NAMING_BIN="$work/home/namer"
+
+# chasmd leaves its shims and agents running. All of them have this run's own
+# directory or channel in their command line, so no other process matches.
+finish() {
+    "$target/chasm" ctl stop >/dev/null 2>&1 || true
+    local pids
+    pids="$(pgrep -f "$work|$CHASM_CHANNEL" | grep -vx "$$" || true)"
+    [ -z "$pids" ] || kill $pids 2>/dev/null || true
+}
+trap finish EXIT
+
+"$target/chasm" ctl start >/dev/null
+"$target/chasm" ctl project add "$work/home/proj" >/dev/null
+"$recorder_dir/chasm-examples" -bridge "$target/chasm" -repo "$work/home/proj" \
+    -home "$work/home" -out "$out" "$@"
+echo "Wrote the examples to $out"
+echo "The temporary files stay in $work and $recorder_dir"

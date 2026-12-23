@@ -1,0 +1,279 @@
+import Foundation
+import Observation
+import RekkuProtocol
+import UIKit
+import UserNotifications
+import os
+
+private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "push")
+
+/// Manages APNs registration, notification preferences, and notification taps.
+@MainActor
+@Observable
+final class PushManager {
+  enum Backing {
+    case persistent(UserDefaults)
+    case memory
+  }
+
+  private static let notifyAlwaysKey = "rekku.push.notifyAlways"
+  private static let notifyDoneKey = "rekku.push.notifyDone"
+  private static let deviceTokenKey = "rekku.push.deviceToken"
+
+  /// When `true`, the server sends pushes even while the owner is active at the Mac.
+  var notifyAlways: Bool {
+    didSet {
+      guard notifyAlways != oldValue else { return }
+      if case .persistent(let defaults) = backing {
+        defaults.set(notifyAlways, forKey: Self.notifyAlwaysKey)
+      }
+      onConfigChanged?()
+    }
+  }
+
+  /// When `true`, the server sends pushes when an agent finishes (`working` to `done`).
+  var notifyDone: Bool {
+    didSet {
+      guard notifyDone != oldValue else { return }
+      if case .persistent(let defaults) = backing {
+        defaults.set(notifyDone, forKey: Self.notifyDoneKey)
+      }
+      onConfigChanged?()
+    }
+  }
+
+  private(set) var deviceToken: String?
+  private(set) var authorizationStatus: UNAuthorizationStatus
+  private(set) var hasRefreshedAuthorization: Bool
+
+  /// `true` once notification authorization has been checked and, when authorized, an APNs token
+  /// is available. Prevents sending `token: nil` on cold launch before APNs answers.
+  var isReadyToSync: Bool {
+    guard hasRefreshedAuthorization else { return false }
+    if authorizationStatus == .authorized {
+      return deviceToken != nil
+    }
+    return true
+  }
+
+  var isSandbox: Bool {
+    #if DEBUG
+      true
+    #else
+      false
+    #endif
+  }
+
+  @ObservationIgnored var onConfigChanged: (() -> Void)?
+  @ObservationIgnored var onOpenAgent: ((AgentID) -> Void)?
+  @ObservationIgnored var shouldSuppressForegroundBanner: ((AgentID?) -> Bool)?
+
+  @ObservationIgnored private let backing: Backing
+
+  init(backing: Backing, authorizationStatus: UNAuthorizationStatus = .notDetermined) {
+    self.backing = backing
+    self.authorizationStatus = authorizationStatus
+    switch backing {
+    case .persistent(let defaults):
+      notifyAlways = defaults.bool(forKey: Self.notifyAlwaysKey)
+      notifyDone = defaults.object(forKey: Self.notifyDoneKey) as? Bool ?? true
+      deviceToken = defaults.string(forKey: Self.deviceTokenKey)
+      hasRefreshedAuthorization = false
+    case .memory:
+      notifyAlways = false
+      notifyDone = true
+      deviceToken = nil
+      hasRefreshedAuthorization = true
+    }
+  }
+
+  static func live() -> PushManager {
+    PushManager(backing: .persistent(.standard))
+  }
+
+  static func memory(authorizationStatus: UNAuthorizationStatus = .authorized) -> PushManager {
+    PushManager(backing: .memory, authorizationStatus: authorizationStatus)
+  }
+
+  func refreshAuthorizationStatus() {
+    guard case .persistent(let defaults) = backing else { return }
+    Task {
+      let settings = await UNUserNotificationCenter.current().notificationSettings()
+      let wasReady = isReadyToSync
+      authorizationStatus = settings.authorizationStatus
+      hasRefreshedAuthorization = true
+      switch settings.authorizationStatus {
+      case .authorized:
+        UIApplication.shared.registerForRemoteNotifications()
+        if !wasReady && isReadyToSync {
+          onConfigChanged?()
+        }
+      case .denied, .notDetermined:
+        let hadToken = deviceToken != nil
+        if hadToken {
+          deviceToken = nil
+          defaults.removeObject(forKey: Self.deviceTokenKey)
+        }
+        if hadToken || (!wasReady && isReadyToSync) {
+          onConfigChanged?()
+        }
+      default:
+        if !wasReady && isReadyToSync {
+          onConfigChanged?()
+        }
+      }
+    }
+  }
+
+  func requestPermission() {
+    guard case .persistent(let defaults) = backing else {
+      authorizationStatus = .authorized
+      return
+    }
+    Task {
+      do {
+        let granted = try await UNUserNotificationCenter.current().requestAuthorization(
+          options: [.alert, .sound, .badge])
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        authorizationStatus = settings.authorizationStatus
+        hasRefreshedAuthorization = true
+        if granted {
+          UIApplication.shared.registerForRemoteNotifications()
+        } else if deviceToken != nil {
+          deviceToken = nil
+          defaults.removeObject(forKey: Self.deviceTokenKey)
+          onConfigChanged?()
+        }
+      } catch {
+        logger.error(
+          "Could not request notification permission: \(error.localizedDescription, privacy: .public)"
+        )
+      }
+    }
+  }
+
+  func didRegisterDeviceToken(_ data: Data) {
+    let hex = data.hexString
+    guard hex != deviceToken else { return }
+    deviceToken = hex
+    if case .persistent(let defaults) = backing {
+      defaults.set(hex, forKey: Self.deviceTokenKey)
+    }
+    logger.info("Registered APNs device token.")
+    onConfigChanged?()
+  }
+
+  func didTapNotification(agent: AgentID) {
+    onOpenAgent?(agent)
+  }
+}
+
+/// Receives APNs token callbacks and notification taps and forwards them to `PushManager`.
+@MainActor
+final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+  private weak var push: PushManager?
+  private var pendingTokenData: Data?
+  private var pendingAgent: AgentID?
+
+  func attach(_ push: PushManager) {
+    guard self.push !== push else { return }
+    self.push = push
+    if let pendingTokenData {
+      self.pendingTokenData = nil
+      push.didRegisterDeviceToken(pendingTokenData)
+    }
+    if let pendingAgent {
+      self.pendingAgent = nil
+      push.didTapNotification(agent: pendingAgent)
+    }
+  }
+
+  func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    UNUserNotificationCenter.current().delegate = self
+    return true
+  }
+
+  func application(
+    _ application: UIApplication,
+    didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+  ) {
+    if let push {
+      push.didRegisterDeviceToken(deviceToken)
+    } else {
+      pendingTokenData = deviceToken
+    }
+  }
+
+  func application(
+    _ application: UIApplication,
+    didFailToRegisterForRemoteNotificationsWithError error: any Error
+  ) {
+    logger.error(
+      "Could not register for remote notifications: \(error.localizedDescription, privacy: .public)"
+    )
+  }
+
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler:
+      @escaping @Sendable (UNNotificationPresentationOptions) -> Void
+  ) {
+    let agent = Self.agent(of: notification)
+    runOnMainActor {
+      let suppress = self.push?.shouldSuppressForegroundBanner?(agent) ?? false
+      completionHandler(suppress ? [] : [.banner, .sound])
+    }
+  }
+
+  nonisolated func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+  ) {
+    let agent =
+      response.actionIdentifier == UNNotificationDefaultActionIdentifier
+      ? Self.agent(of: response.notification) : nil
+    runOnMainActor {
+      if let agent {
+        if let push = self.push {
+          push.didTapNotification(agent: agent)
+        } else {
+          self.pendingAgent = agent
+        }
+      }
+      completionHandler()
+    }
+  }
+
+  private nonisolated static func agent(of notification: UNNotification) -> AgentID? {
+    guard let id = notification.request.content.userInfo["agent"] as? String, !id.isEmpty else {
+      return nil
+    }
+    return AgentID(rawValue: id)
+  }
+
+  // UIKit asserts that the `didReceive` completion handler runs on the main thread. Using the
+  // Swift `async` overload on a `nonisolated` delegate resumes the synthesized thunk on the
+  // cooperative pool and invokes UIKit's completion handler off-main, crashing with
+  // `NSInternalInconsistencyException`.
+  private nonisolated func runOnMainActor(_ work: @escaping @MainActor () -> Void) {
+    if Thread.isMainThread {
+      MainActor.assumeIsolated(work)
+    } else {
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated(work)
+      }
+    }
+  }
+}
+
+extension Data {
+  /// The bytes as lowercase hexadecimal, the form APNs tokens are sent in.
+  var hexString: String {
+    map { String(format: "%02x", $0) }.joined()
+  }
+}

@@ -1,0 +1,987 @@
+package push
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"rekku/internal/pair"
+	"rekku/internal/protocol"
+)
+
+type sentPush struct {
+	at     time.Duration // since testStart
+	device string
+	agent  string
+	kind   string
+	silent bool
+}
+
+type harness struct {
+	t        *testing.T
+	clock    *fakeClock
+	n        *Notifier
+	devices  []pair.Device
+	statuses map[string]string
+
+	away       bool
+	awayChecks int
+	// duringAway runs one time, inside the next away check.
+	duringAway func()
+	panels     map[string]bool // device ID -> it shows the panel
+
+	mu     sync.Mutex
+	sent   []sentPush
+	notifs []Notification
+	failed []sentPush // the tries that sendErr refused
+	// sendErr has the error of each push to a device.
+	sendErr map[string]error
+	// duringSend runs one time, inside the next send.
+	duringSend func()
+}
+
+func newHarness(t *testing.T, devices ...pair.Device) *harness {
+	t.Helper()
+	h := &harness{
+		t:        t,
+		clock:    &fakeClock{now: testStart},
+		devices:  devices,
+		statuses: map[string]string{},
+		panels:   map[string]bool{},
+		sendErr:  map[string]error{},
+	}
+	h.n = newNotifier(notifierDeps{
+		now:       h.clock.Now,
+		afterFunc: h.clock.AfterFunc,
+		isAway: func(context.Context) bool {
+			h.awayChecks++
+			if f := h.duringAway; f != nil {
+				h.duringAway = nil
+				f()
+			}
+			return h.away
+		},
+		devices:    func() []pair.Device { return slices.Clone(h.devices) },
+		showsPanel: func(id string) bool { return h.panels[id] },
+		send: func(_ context.Context, d pair.Device, notif Notification) error {
+			kind := "waiting"
+			if notif.Body == "Finished" {
+				kind = "done"
+			}
+			push := sentPush{
+				at:     h.clock.Now().Sub(testStart),
+				device: d.ID,
+				agent:  notif.Agent,
+				kind:   kind,
+				silent: notif.Silent,
+			}
+			h.mu.Lock()
+			during, err := h.duringSend, h.sendErr[d.ID]
+			h.duringSend = nil
+			if err != nil {
+				h.failed = append(h.failed, push)
+			} else {
+				h.sent = append(h.sent, push)
+				h.notifs = append(h.notifs, notif)
+			}
+			h.mu.Unlock()
+			if during != nil {
+				during()
+			}
+			return err
+		},
+	})
+	return h
+}
+
+// phone returns a paired device with a token that gets every push.
+func phone(id string) pair.Device {
+	return pair.Device{ID: id, APNs: pair.PushToken{Token: "token-" + id}, NotifyAlways: true, NotifyDone: true}
+}
+
+// set changes the status of the given agents ("a1", "waiting", ...) and sends
+// the notifier a snapshot of all agents.
+func (h *harness) set(agentStatus ...string) {
+	h.t.Helper()
+	if len(agentStatus)%2 != 0 {
+		h.t.Fatal("set needs agent and status pairs")
+	}
+	for i := 0; i < len(agentStatus); i += 2 {
+		h.statuses[agentStatus[i]] = agentStatus[i+1]
+	}
+	h.snapshot()
+}
+
+func (h *harness) drop(id string) {
+	delete(h.statuses, id)
+	h.snapshot()
+}
+
+func (h *harness) snapshot() {
+	var list []protocol.Agent
+	for _, id := range slices.Sorted(maps.Keys(h.statuses)) {
+		list = append(list, protocol.Agent{
+			Agent:   id,
+			Status:  protocol.AgentStatus(h.statuses[id]),
+			Project: "rekku",
+			Branch:  "feature",
+		})
+	}
+	h.n.HandleAgents(list)
+}
+
+// runUntil advances the clock to at after testStart.
+func (h *harness) runUntil(at time.Duration) {
+	h.clock.advanceTo(testStart.Add(at))
+}
+
+// disconnect closes the last connection of the device, and runs what is due
+// now, as a real timer of 0 runs at once.
+func (h *harness) disconnect(device string) {
+	h.n.DeviceDisconnected(device)
+	h.clock.advanceTo(h.clock.Now())
+}
+
+// wantSent checks the pushes that APNs accepted, ordered by time and device,
+// because the devices get a push at the same time.
+func (h *harness) wantSent(want ...sentPush) {
+	h.t.Helper()
+	h.wantPushes("sent", h.sent, want)
+}
+
+func (h *harness) wantFailed(want ...sentPush) {
+	h.t.Helper()
+	h.wantPushes("failed", h.failed, want)
+}
+
+func (h *harness) wantPushes(what string, pushes, want []sentPush) {
+	h.t.Helper()
+	got := slices.SortedStableFunc(slices.Values(pushes), func(a, b sentPush) int {
+		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.device, b.device))
+	})
+	if !slices.Equal(got, want) {
+		h.t.Fatalf("%s pushes:\n got: %+v\nwant: %+v", what, got, want)
+	}
+}
+
+const ms = time.Millisecond
+
+func TestSeedSendsNothing(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "waiting", "a2", "done")
+	h.runUntil(10 * time.Minute)
+	h.set("a1", "waiting", "a2", "done")
+	h.runUntil(20 * time.Minute)
+	h.wantSent()
+}
+
+func TestWaitingPushAfterDwell(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(5*time.Second - ms)
+	h.wantSent()
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+
+	want := Notification{
+		Title:      "rekku · feature",
+		Body:       "Waiting for your input",
+		Agent:      "a1",
+		CollapseID: "rekku-a1",
+		ThreadID:   "rekku",
+	}
+	if h.notifs[0] != want {
+		t.Errorf("notification = %+v, want %+v", h.notifs[0], want)
+	}
+}
+
+func TestSameStatusDoesNotStartDwellAgain(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	for i := range 5 {
+		h.runUntil(time.Duration(i) * time.Second)
+		h.set("a1", "waiting")
+	}
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+}
+
+func TestAgentGoneDuringDwellSendsNothing(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(2 * time.Second)
+	h.drop("a1")
+	h.runUntil(time.Minute)
+	h.wantSent()
+}
+
+func TestWaitingPushFromAnyOtherStatus(t *testing.T) {
+	for _, from := range []string{"done", "idle"} {
+		t.Run(from, func(t *testing.T) {
+			h := newHarness(t, phone("A"))
+			h.set("a1", from)
+			h.set("a1", "waiting")
+			h.runUntil(time.Minute)
+			h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+		})
+	}
+}
+
+func TestNewAgentSendsNothing(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.set("a2", "waiting", "a3", "done")
+	h.runUntil(time.Minute)
+	h.wantSent()
+}
+
+func TestArchivedAgentComesBackWithoutAPush(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.drop("a1")
+	h.set("a1", "done")
+	h.runUntil(time.Minute)
+	h.drop("a1")
+	h.set("a1", "waiting")
+	h.runUntil(2 * time.Minute)
+	h.wantSent()
+}
+
+func TestSnoozeSendsNothing(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	until := testStart.Unix() + 3600
+	for _, a := range []protocol.Agent{
+		{Status: "working"},
+		{Status: "done"},
+		{Status: "idle", Snoozed: true, SnoozedUntil: &until},
+		{Status: "idle", Snoozed: true, Title: "New title"},
+		// The snooze ended, and the reply is still not read.
+		{Status: "done", Title: "New title"},
+	} {
+		a.Agent = "a1"
+		h.n.HandleAgents([]protocol.Agent{a})
+	}
+	h.runUntil(time.Minute)
+	h.wantSent()
+}
+
+func TestDonePushOnlyAfterWorking(t *testing.T) {
+	for _, from := range []string{"waiting", "idle"} {
+		t.Run(from, func(t *testing.T) {
+			h := newHarness(t, phone("A"))
+			h.set("a1", from)
+			h.set("a1", "done")
+			h.runUntil(time.Minute)
+			h.wantSent()
+		})
+	}
+	// The pending push of the waiting status does not make a later done
+	// status count as a change from working.
+	for _, from := range []string{"done", "idle"} {
+		t.Run(from+", waiting, done", func(t *testing.T) {
+			h := newHarness(t, phone("A"))
+			h.set("a1", from)
+			h.set("a1", "waiting")
+			h.set("a1", "done")
+			h.runUntil(time.Minute)
+			h.wantSent()
+		})
+	}
+}
+
+func TestPushBody(t *testing.T) {
+	tests := []struct {
+		reason        protocol.AgentReason
+		plain, titled string
+	}{
+		{"approval", "Needs your approval", "Needs your approval: Fix export"},
+		{"question", "Has a question", "Has a question: Fix export"},
+		{"turnFailed", "The last turn failed", "The last turn failed: Fix export"},
+		{"runLost", "Stopped unexpectedly", "Stopped unexpectedly: Fix export"},
+		{"rateLimited", "Rate limit reached", "Rate limit reached: Fix export"},
+		{"signedOut", "Needs a new sign-in", "Needs a new sign-in: Fix export"},
+		{"setupStopped", "The setup stopped", "The setup stopped: Fix export"},
+		{"other", "Waiting for your input", "Needs your input: Fix export"},
+		{"", "Waiting for your input", "Needs your input: Fix export"},
+		{"somethingNew", "Waiting for your input", "Needs your input: Fix export"},
+	}
+	for _, tc := range tests {
+		t.Run(string(tc.reason), func(t *testing.T) {
+			a := protocol.Agent{Project: "rekku", Reason: tc.reason}
+			if got := formatBody(pushWaiting, a); got != tc.plain {
+				t.Errorf("body = %q, want %q", got, tc.plain)
+			}
+			a.Title = "Fix export"
+			if got := formatBody(pushWaiting, a); got != tc.titled {
+				t.Errorf("body with a title = %q, want %q", got, tc.titled)
+			}
+		})
+	}
+}
+
+func TestPushTextOfAWorktree(t *testing.T) {
+	tests := []struct {
+		name        string
+		kind        pushKind
+		agent       protocol.Agent
+		title, body string
+	}{
+		{
+			"linked worktree", pushDone,
+			protocol.Agent{Project: "rekku", Worktree: "fix-export", Branch: "feat/export", Title: "Fix the CSV export"},
+			"rekku · fix-export", "Done: Fix the CSV export",
+		},
+		{
+			"main checkout", pushWaiting,
+			protocol.Agent{Project: "rekku", Worktree: "rekku", Branch: "main", Title: "Fix the CSV export"},
+			"rekku · main", "Needs your input: Fix the CSV export",
+		},
+		{
+			"title is the worktree", pushDone,
+			protocol.Agent{Project: "rekku", Worktree: "fix-export", Title: "fix-export"},
+			"rekku · fix-export", "Finished",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := newNotification(tc.kind, tc.agent)
+			if got.Title != tc.title || got.Body != tc.body {
+				t.Errorf("text = %q, %q, want %q, %q", got.Title, got.Body, tc.title, tc.body)
+			}
+		})
+	}
+}
+
+func TestDonePushNotToDeviceWithPanel(t *testing.T) {
+	withPanel := phone("A")
+	withPanel.LiveActivityEnabled = true
+	// iOS removed the panel of B when the owner turned Live Activities off.
+	turnedOff := phone("B")
+	h := newHarness(t, withPanel, turnedOff, phone("C"))
+	h.panels["A"], h.panels["B"] = true, true
+	h.set("a1", "working")
+	h.set("a1", "done")
+	h.runUntil(time.Minute)
+	calls := []sentPush{
+		{at: 8 * time.Second, device: "B", agent: "a1", kind: "done", silent: true},
+		{at: 8 * time.Second, device: "C", agent: "a1", kind: "done", silent: true},
+	}
+	h.wantSent(calls...)
+
+	h.devices = []pair.Device{withPanel}
+	h.set("a1", "waiting")
+	h.runUntil(2 * time.Minute)
+	h.wantSent(append(calls, sentPush{at: 65 * time.Second, device: "A", agent: "a1", kind: "waiting"})...)
+}
+
+var errNetwork = errors.New("network down")
+
+func TestFailedPushIsTriedAgain(t *testing.T) {
+	first := sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"}
+	at := func(p sentPush, at time.Duration) sentPush {
+		p.at = at
+		return p
+	}
+	// start leaves a failed push at 5 s that waits for its next try at 35 s.
+	start := func(t *testing.T, devices ...pair.Device) *harness {
+		h := newHarness(t, devices...)
+		h.sendErr["A"] = errNetwork
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Second)
+		h.wantFailed(first)
+		return h
+	}
+
+	t.Run("only on the device that failed", func(t *testing.T) {
+		h := start(t, phone("A"), phone("B"))
+		h.runUntil(40 * time.Second)
+		h.sendErr["A"] = nil
+		h.runUntil(10 * time.Minute)
+		h.wantFailed(first, at(first, 35*time.Second))
+		h.wantSent(
+			sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"},
+			at(first, 65*time.Second),
+		)
+	})
+	t.Run("not without an end", func(t *testing.T) {
+		h := start(t, phone("A"))
+		h.runUntil(24 * time.Hour)
+		if len(h.failed) != maxPushTries {
+			t.Errorf("tries = %d, want %d", len(h.failed), maxPushTries)
+		}
+	})
+	t.Run("not for a new status", func(t *testing.T) {
+		h := start(t, phone("A"))
+		h.sendErr["A"] = nil
+		h.set("a1", "working")
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+	t.Run("not after the owner acted", func(t *testing.T) {
+		h := start(t, phone("A"))
+		h.sendErr["A"] = nil
+		h.n.ResetAgent("a1")
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+	t.Run("not after the agent is gone", func(t *testing.T) {
+		h := start(t, phone("A"))
+		h.sendErr["A"] = nil
+		h.drop("a1")
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+	t.Run("not after Close", func(t *testing.T) {
+		h := start(t, phone("A"))
+		h.sendErr["A"] = nil
+		h.n.Close()
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+	t.Run("not to a removed device", func(t *testing.T) {
+		h := start(t, phone("A"))
+		h.sendErr["A"] = nil
+		h.devices = nil
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+	t.Run("held back while the app is open", func(t *testing.T) {
+		h := start(t, phone("A"))
+		h.sendErr["A"] = nil
+		h.n.SetDeviceActive("A", true)
+		h.runUntil(time.Minute)
+		h.wantSent()
+		h.disconnect("A")
+		h.wantSent(at(first, time.Minute))
+	})
+	t.Run("not after the app showed the event", func(t *testing.T) {
+		h := start(t, phone("A"))
+		h.sendErr["A"] = nil
+		h.n.SetDeviceActive("A", true)
+		h.n.SetDeviceActive("A", false)
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+	t.Run("not when the owner is at the Mac again", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.away = true
+		h.sendErr["A"] = errNetwork
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Second)
+		h.away = false
+		h.sendErr["A"] = nil
+		h.runUntil(time.Hour)
+		h.wantFailed(first)
+		h.wantSent()
+	})
+	t.Run("not when APNs refused it", func(t *testing.T) {
+		for _, err := range []error{
+			&apnsError{Status: 410, Reason: "Unregistered"},
+			&apnsError{Status: 400, Reason: "BadDeviceToken"},
+			&apnsError{Status: 403, Reason: "InvalidProviderToken"},
+		} {
+			h := newHarness(t, phone("A"))
+			h.sendErr["A"] = err
+			h.set("a1", "working")
+			h.set("a1", "waiting")
+			h.runUntil(time.Hour)
+			h.wantFailed(first)
+		}
+	})
+	t.Run("when APNs is too busy", func(t *testing.T) {
+		for _, status := range []int{429, 500, 503} {
+			h := newHarness(t, phone("A"))
+			h.sendErr["A"] = &apnsError{Status: status}
+			h.set("a1", "working")
+			h.set("a1", "waiting")
+			h.runUntil(10 * time.Second)
+			h.sendErr["A"] = nil
+			h.runUntil(time.Minute)
+			h.wantSent(at(first, 35*time.Second))
+		}
+	})
+}
+
+func TestFailedPushStartsNoCooldown(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.sendErr["A"] = errNetwork
+	h.set("a1", "working", "a2", "working")
+	h.set("a1", "waiting")
+	h.runUntil(10 * time.Second)
+	h.sendErr["A"] = nil
+	h.set("a1", "working", "a2", "waiting")
+	h.runUntil(16 * time.Second)
+	h.set("a1", "waiting")
+	h.runUntil(time.Minute)
+	h.wantSent(
+		// The failed push made no sound, so this one does.
+		sentPush{at: 15 * time.Second, device: "A", agent: "a2", kind: "waiting"},
+		sentPush{at: 21 * time.Second, device: "A", agent: "a1", kind: "waiting", silent: true},
+	)
+}
+
+func TestSlowSend(t *testing.T) {
+	// flap makes the agent wait a second time while the first push is on its
+	// way, and lets the dwell of the second one end before the send does.
+	flap := func(h *harness) func() {
+		return func() {
+			h.set("a1", "working")
+			h.set("a1", "waiting")
+			h.runUntil(12 * time.Second)
+		}
+	}
+	first := sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"}
+	t.Run("accepted: the second push waits for the cooldown", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.duringSend = flap(h)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(12 * time.Second)
+		h.wantSent(first)
+		h.runUntil(10 * time.Minute)
+		h.wantSent(first, sentPush{at: 72 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+	})
+	t.Run("failed: the second push goes out", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.sendErr["A"] = errNetwork
+		h.duringSend = func() {
+			flap(h)()
+			h.sendErr["A"] = nil
+		}
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Minute)
+		h.wantFailed(first)
+		h.wantSent(sentPush{at: 13 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+	})
+	t.Run("the owner acts: no cooldown", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.duringSend = func() { h.n.ResetAgent("a1") }
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Second)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Minute)
+		h.wantSent(first, sentPush{at: 15 * time.Second, device: "A", agent: "a1", kind: "waiting", silent: true})
+	})
+}
+
+func TestHeldPushStartsCooldown(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.n.SetDeviceActive("A", true)
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(30 * time.Second)
+	h.disconnect("A")
+	h.runUntil(40 * time.Second)
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(10 * time.Minute)
+	h.wantSent(
+		sentPush{at: 30 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+		sentPush{at: 90 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+	)
+}
+
+// A device that does not answer must not hold up the others.
+func TestDevicesGetAPushAtTheSameTime(t *testing.T) {
+	h := newHarness(t, phone("A"), phone("B"))
+	send := h.n.send
+	var both sync.WaitGroup
+	both.Add(2)
+	h.n.send = func(ctx context.Context, d pair.Device, notif Notification) error {
+		both.Done()
+		both.Wait()
+		return send(ctx, d, notif)
+	}
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(time.Minute)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+		sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"},
+	)
+}
+
+func TestFlickerSendsNothing(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(2 * time.Second)
+	h.set("a1", "working")
+	h.runUntil(time.Minute)
+	h.wantSent()
+}
+
+func TestWaitingToDoneDuringAwayCheck(t *testing.T) {
+	a := phone("A")
+	a.NotifyAlways = false
+	h := newHarness(t, a)
+	h.away = true
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.duringAway = func() { h.set("a1", "done") }
+
+	h.runUntil(13*time.Second - ms)
+	h.wantSent()
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 13 * time.Second, device: "A", agent: "a1", kind: "done", silent: true})
+}
+
+func TestWaitingWorkingWaitingDuringAwayCheckSendsOne(t *testing.T) {
+	a := phone("A")
+	a.NotifyAlways = false
+	h := newHarness(t, a)
+	h.away = true
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.duringAway = func() {
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+	}
+
+	h.runUntil(5 * time.Minute)
+	h.wantSent(sentPush{at: 10 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+}
+
+func TestDoneNotHeldByWaitingCooldown(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(10 * time.Second)
+	h.set("a1", "working")
+	h.runUntil(60 * time.Second)
+	h.set("a1", "done")
+	h.runUntil(68*time.Second - ms)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+	h.runUntil(10 * time.Minute)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+		sentPush{at: 68 * time.Second, device: "A", agent: "a1", kind: "done", silent: true},
+	)
+}
+
+func TestWaitingCooldownHoldsSecondPush(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(10 * time.Second)
+	h.set("a1", "working")
+	h.runUntil(20 * time.Second)
+	h.set("a1", "waiting")
+	h.runUntil(65*time.Second - ms)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+	h.runUntil(10 * time.Minute)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+		sentPush{at: 65 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+	)
+}
+
+func TestCooldownStartsOnlyAfterASentPush(t *testing.T) {
+	a := phone("A")
+	a.NotifyAlways = false
+	h := newHarness(t, a)
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(10 * time.Second)
+	h.wantSent()
+	h.set("a1", "working")
+	h.away = true
+	h.runUntil(20 * time.Second)
+	h.set("a1", "waiting")
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 25 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+}
+
+func TestResetAgentEndsCooldown(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(10 * time.Second)
+	h.set("a1", "working")
+	h.runUntil(20 * time.Second)
+	h.set("a1", "done")
+	h.runUntil(30 * time.Second)
+	h.set("a1", "working")
+	h.n.ResetAgent("a1")
+	h.runUntil(40 * time.Second)
+	h.set("a1", "waiting")
+	h.runUntil(50 * time.Second)
+	h.set("a1", "working")
+	h.runUntil(60 * time.Second)
+	h.set("a1", "done")
+	h.runUntil(10 * time.Minute)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+		sentPush{at: 28 * time.Second, device: "A", agent: "a1", kind: "done", silent: true},
+		sentPush{at: 45 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+		sentPush{at: 68 * time.Second, device: "A", agent: "a1", kind: "done", silent: true},
+	)
+}
+
+func TestResetAgentCancelsPendingPush(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(2 * time.Second)
+	h.n.ResetAgent("a1")
+	h.runUntil(time.Minute)
+	h.wantSent()
+}
+
+func TestActiveDeviceDoesNotStopOtherDevices(t *testing.T) {
+	h := newHarness(t, phone("A"), phone("B"))
+	h.n.SetDeviceActive("A", true)
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"})
+}
+
+func TestDeviceLeftWhileActive(t *testing.T) {
+	t.Run("agent still waiting", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(30 * time.Second)
+		h.wantSent()
+
+		h.disconnect("A")
+		h.wantSent(sentPush{at: 30 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+		h.disconnect("A")
+		h.wantSent(sentPush{at: 30 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+	})
+	t.Run("agent moved on", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(20 * time.Second)
+		h.set("a1", "working")
+		h.runUntil(30 * time.Second)
+		h.disconnect("A")
+		h.wantSent()
+	})
+	t.Run("agent gone", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(20 * time.Second)
+		h.drop("a1")
+		h.disconnect("A")
+		h.wantSent()
+	})
+	t.Run("owner at the Mac", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(30 * time.Second)
+		h.disconnect("A")
+		h.wantSent()
+		if h.awayChecks != 1 {
+			t.Errorf("away checks = %d, want 1", h.awayChecks)
+		}
+	})
+	t.Run("done stays silent", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "done")
+		h.runUntil(30 * time.Second)
+		h.disconnect("A")
+		h.wantSent(sentPush{at: 30 * time.Second, device: "A", agent: "a1", kind: "done", silent: true})
+	})
+}
+
+func TestDeviceInactiveForgetsHeldPushes(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.n.SetDeviceActive("A", true)
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(30 * time.Second)
+	h.n.SetDeviceActive("A", false)
+	// Active again, so that only the forgotten held push can stop a push at
+	// the disconnect.
+	h.n.SetDeviceActive("A", true)
+	h.disconnect("A")
+	h.wantSent()
+}
+
+func TestActiveChangesDuringAwayCheck(t *testing.T) {
+	t.Run("device becomes inactive", func(t *testing.T) {
+		atMacOnly := phone("B")
+		atMacOnly.NotifyAlways = false
+		h := newHarness(t, phone("A"), atMacOnly)
+		h.away = true
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.duringAway = func() { h.n.SetDeviceActive("A", false) }
+		h.runUntil(30 * time.Second)
+		// A held push for A would go out at this disconnect.
+		h.n.SetDeviceActive("A", true)
+		h.disconnect("A")
+		h.wantSent(sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"})
+	})
+	t.Run("device becomes active", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.away = true
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.duringAway = func() { h.n.SetDeviceActive("A", true) }
+		h.runUntil(30 * time.Second)
+		h.wantSent()
+		h.disconnect("A")
+		h.wantSent(sentPush{at: 30 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+	})
+}
+
+func TestSendWhenAtMac(t *testing.T) {
+	atMacOnly := phone("A")
+	atMacOnly.NotifyAlways = false
+	h := newHarness(t, atMacOnly, phone("B"))
+	h.set("a1", "working", "a2", "working")
+	h.set("a1", "waiting")
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"})
+
+	h.away = true
+	h.set("a2", "waiting")
+	h.runUntil(2 * time.Minute)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"},
+		sentPush{at: 65 * time.Second, device: "A", agent: "a2", kind: "waiting"},
+		sentPush{at: 65 * time.Second, device: "B", agent: "a2", kind: "waiting"},
+	)
+	if h.awayChecks != 2 {
+		t.Errorf("away checks = %d, want 2", h.awayChecks)
+	}
+}
+
+func TestAwayCheckRunsOnlyWhenNeeded(t *testing.T) {
+	t.Run("two devices need it", func(t *testing.T) {
+		a, b := phone("A"), phone("B")
+		a.NotifyAlways, b.NotifyAlways = false, false
+		h := newHarness(t, a, b)
+		h.away = true
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(time.Minute)
+		if h.awayChecks != 1 {
+			t.Errorf("away checks = %d, want 1", h.awayChecks)
+		}
+		if len(h.sent) != 2 {
+			t.Errorf("sent %d pushes, want 2", len(h.sent))
+		}
+	})
+	t.Run("no device needs it", func(t *testing.T) {
+		atMacOnly := phone("B")
+		atMacOnly.NotifyAlways = false
+		h := newHarness(t, phone("A"), atMacOnly)
+		h.n.SetDeviceActive("B", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(time.Minute)
+		if h.awayChecks != 0 {
+			t.Errorf("away checks = %d, want 0", h.awayChecks)
+		}
+	})
+}
+
+func TestDonePushIsSilent(t *testing.T) {
+	noDone := phone("B")
+	noDone.NotifyDone = false
+	h := newHarness(t, phone("A"), noDone)
+	h.set("a1", "working", "a2", "working")
+	h.set("a1", "done")
+	h.runUntil(10 * time.Second)
+	h.set("a2", "waiting")
+	h.runUntil(time.Minute)
+	h.wantSent(
+		sentPush{at: 8 * time.Second, device: "A", agent: "a1", kind: "done", silent: true},
+		sentPush{at: 15 * time.Second, device: "A", agent: "a2", kind: "waiting"},
+		sentPush{at: 15 * time.Second, device: "B", agent: "a2", kind: "waiting"},
+	)
+}
+
+func TestSoundCooldownPerToken(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working", "a2", "working", "a3", "working")
+	h.set("a1", "waiting")
+	h.runUntil(10 * time.Second)
+	h.set("a2", "waiting")
+	h.runUntil(40 * time.Second)
+	h.set("a3", "waiting")
+	h.runUntil(time.Minute)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+		sentPush{at: 15 * time.Second, device: "A", agent: "a2", kind: "waiting", silent: true},
+		sentPush{at: 45 * time.Second, device: "A", agent: "a3", kind: "waiting"},
+	)
+}
+
+func TestSameTokenGetsOnePush(t *testing.T) {
+	older, newer := phone("A"), phone("B")
+	newer.APNs.Token = older.APNs.Token
+	newer.LastSeen = testStart
+	h := newHarness(t, older, newer)
+	h.set("a1", "working")
+	h.set("a1", "waiting")
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"})
+}
+
+func TestNoSendsAfterClose(t *testing.T) {
+	t.Run("pending push", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.n.Close()
+		h.runUntil(time.Minute)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(2 * time.Minute)
+		h.wantSent()
+	})
+	t.Run("during the away check", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.away = true
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.duringAway = h.n.Close
+		h.runUntil(time.Minute)
+		h.wantSent()
+	})
+	t.Run("held push", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(time.Minute)
+		h.n.Close()
+		h.disconnect("A")
+		h.wantSent()
+	})
+}

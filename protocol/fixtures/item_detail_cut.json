@@ -1,0 +1,13 @@
+{
+  "type": "itemDetail",
+  "re": 19,
+  "item": "item-104",
+  "sections": [
+    {
+      "title": "Output",
+      "format": "code",
+      "text": "FAIL report_test.go"
+    }
+  ],
+  "cut": true
+}

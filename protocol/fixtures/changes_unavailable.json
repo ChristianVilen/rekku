@@ -1,0 +1,6 @@
+{
+  "type": "changes",
+  "re": 41,
+  "files": [],
+  "message": "This agent does not work in a git repository."
+}

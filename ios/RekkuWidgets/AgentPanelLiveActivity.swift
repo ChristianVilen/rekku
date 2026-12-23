@@ -1,0 +1,167 @@
+import ActivityKit
+import RekkuProtocol
+import SwiftUI
+import WidgetKit
+
+/// The Live Activity panel for all agents, on the lock screen and in the Dynamic Island. A tap on
+/// a row opens that agent's chat. A tap on another part opens the agent that has waited longest,
+/// or the agent list when no agent waits.
+struct AgentPanelLiveActivity: Widget {
+  var body: some WidgetConfiguration {
+    ActivityConfiguration(for: AgentPanelAttributes.self) { context in
+      AgentPanelLockScreenView(state: context.state, isStale: context.isStale)
+        // The status colours are too light for the pale panel of a lock screen in light mode.
+        .activityBackgroundTint(Theme.panel)
+        .activitySystemActionForegroundColor(Theme.strong)
+    } dynamicIsland: { context in
+      DynamicIsland {
+        // The expanded island is at most 160 points high, and its round corners cut off the ends
+        // of the last row. So the rows keep away from the sides, the text size stops at Large,
+        // and "+N more" is left out: the counts in the header already show the other agents.
+        DynamicIslandExpandedRegion(.center) {
+          PanelHeader(summary: context.state.summary, isStale: context.isStale)
+            .foregroundStyle(Theme.strong)
+            .panelStale(context.isStale)
+            .dynamicTypeSize(...DynamicTypeSize.large)
+        }
+        DynamicIslandExpandedRegion(.bottom) {
+          PanelRowList(rows: context.state.rows, more: 0)
+            .padding(.horizontal, 10)
+            .foregroundStyle(Theme.strong)
+            .panelStale(context.isStale)
+            .dynamicTypeSize(...DynamicTypeSize.large)
+        }
+      } compactLeading: {
+        PanelCompactLeading(waiting: context.state.waiting)
+          .foregroundStyle(Theme.strong)
+          .panelStale(context.isStale)
+      } compactTrailing: {
+        PanelCompactTrailing(working: context.state.working)
+          .foregroundStyle(Theme.strong)
+          .panelStale(context.isStale)
+      } minimal: {
+        PanelMinimal(
+          waiting: context.state.waiting, working: context.state.working,
+          summary: context.state.summary
+        )
+        .foregroundStyle(Theme.strong)
+        .panelStale(context.isStale)
+      }
+      .widgetURL(context.state.tapLink.url)
+    }
+  }
+}
+
+#if DEBUG
+  extension PanelState {
+    private static func secondsAgo(_ seconds: Int) -> Int {
+      Int(Date.now.timeIntervalSince1970) - seconds
+    }
+
+    fileprivate static let oneWaiting = PanelState(
+      waiting: 1, working: 0, done: 0,
+      rows: [
+        PanelRow(
+          agent: AgentID(rawValue: "a1"), project: "weather-app", branch: "fix-login",
+          status: .waiting, since: secondsAgo(4 * 60))
+      ],
+      more: 0)
+
+    fileprivate static let threeRows = PanelState(
+      waiting: 1, working: 3, done: 1,
+      rows: [
+        PanelRow(
+          agent: AgentID(rawValue: "a1"), project: "weather-app", branch: "fix-login",
+          status: .waiting, since: secondsAgo(4 * 60)),
+        PanelRow(
+          agent: AgentID(rawValue: "a2"), project: "weather-app", branch: "main",
+          status: .working, since: secondsAgo(12 * 60)),
+        PanelRow(
+          agent: AgentID(rawValue: "a3"), project: "notes-server", branch: "search-index",
+          status: .working),
+      ],
+      more: 2)
+
+    fileprivate static let longNames = PanelState(
+      waiting: 2, working: 1, done: 0,
+      rows: [
+        PanelRow(
+          agent: AgentID(rawValue: "a4"),
+          project: "customer-portal-with-a-long-name",
+          branch: "feature/very-long-branch-name-for-the-new-checkout-flow",
+          status: .waiting, since: secondsAgo(2 * 3600)),
+        PanelRow(
+          agent: AgentID(rawValue: "a5"), project: "garden",
+          branch: "a-branch-name-that-is-much-too-long-for-one-line", status: .waiting,
+          since: secondsAgo(30)),
+        PanelRow(
+          agent: AgentID(rawValue: "a6"),
+          project: "a-project-name-that-is-much-too-long-for-one-line", branch: "main",
+          status: .working, since: secondsAgo(26 * 3600)),
+      ],
+      more: 0)
+
+    fileprivate static let workingOnly = PanelState(
+      waiting: 0, working: 2, done: 0,
+      rows: [
+        PanelRow(
+          agent: AgentID(rawValue: "a2"), project: "weather-app", branch: "main",
+          status: .working, since: secondsAgo(12 * 60)),
+        PanelRow(
+          agent: AgentID(rawValue: "a3"), project: "notes-server", branch: "search-index",
+          status: .working, since: secondsAgo(3 * 60)),
+      ],
+      more: 0)
+
+    fileprivate static let noAgents = PanelState(
+      waiting: 0, working: 0, done: 0, rows: [], more: 0)
+  }
+
+  #Preview("Lock screen, 1 row", as: .content, using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.oneWaiting
+  }
+
+  // The preview macro cannot make the content stale, and a widget extension shows only widget
+  // previews. To see the stale panel, choose Stale under "Activity View Context" in the canvas.
+  #Preview("Lock screen, 3 rows", as: .content, using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.threeRows
+  }
+
+  #Preview("Lock screen, long names", as: .content, using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.longNames
+  }
+
+  #Preview("Lock screen, no agents", as: .content, using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.noAgents
+  }
+
+  #Preview("Island compact", as: .dynamicIsland(.compact), using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.threeRows
+    PanelState.workingOnly
+  }
+
+  #Preview("Island minimal", as: .dynamicIsland(.minimal), using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.threeRows
+    PanelState.workingOnly
+    PanelState.noAgents
+  }
+
+  #Preview("Island expanded", as: .dynamicIsland(.expanded), using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.threeRows
+    PanelState.longNames
+  }
+#endif

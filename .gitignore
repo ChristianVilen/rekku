@@ -1,0 +1,22 @@
+.DS_Store
+# Go
+/server/bin/
+# Xcode: XcodeGen generates the project
+/ios/*.xcodeproj/
+/ios/Vendor
+/macos/*.xcodeproj/
+xcuserdata/
+DerivedData/
+.build/
+.swiftpm/
+/build/
+/config/Local.xcconfig
+# Personal agent settings and worktrees
+/.claude/
+/CLAUDE.local.md
+# Chasm fork, a separate git repository
+/chasm/
+# Secrets
+*.p8
+*.pem
+.env

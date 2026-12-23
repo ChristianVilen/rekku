@@ -1,0 +1,394 @@
+#if DEBUG
+  import Foundation
+  import RekkuProtocol
+  import SwiftUI
+  import os
+
+  private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "demo")
+
+  extension PairedHost {
+    static let demo = PairedHost(host: "rekku.demo.ts.net", deviceId: "d3mo0001")
+  }
+
+  extension AppModel {
+    /// A model backed by a `DemoMac` and an in-memory `HostStore`, for `-demo` and previews.
+    static func demo(options: DemoMac.Options = .init(), paired: Bool = true) -> AppModel {
+      let hosts = HostStore(backing: .memory)
+      if paired {
+        try? hosts.add(.demo, token: "demo")
+      }
+      let mac = DemoMac(options: options)
+      return AppModel(
+        hosts: hosts,
+        // A new folder for each start, so that the app loads the images of the demo again.
+        imageFiles: ImageFileCache(
+          folder: .temporaryDirectory.appending(path: "demo-images-\(UUID().uuidString)")),
+        makeTransport: { _, _ in DemoServer(mac: mac) },
+        makeImageTransport: { _, _ in DemoImageTransport(mac: mac) })
+    }
+
+    /// With the launch argument `-demo`: a model that skips pairing and talks to a `DemoMac`.
+    /// For screenshots and UI checks without a Mac.
+    ///
+    /// - `-demoStallAfter <seconds>`: each socket stops answering after that time, pings
+    ///   included, and stays open. A dead socket.
+    /// - `-demoOutdatedAfter <seconds>`: Chasm becomes `outdated` after that time. It is
+    ///   `connecting` 20 seconds later and `connected` 5 seconds after that.
+    /// - `-demoPortsAfter <seconds>`: after each connection, a preview fails for that time, because
+    ///   the server does not have the ports yet.
+    /// - `-demoLoseAnswers`: the first try of each action runs, but the socket fails before the
+    ///   answer. The app must send the action again, and it must not run twice.
+    /// - `-demoFailUpload`: the first upload of each image fails.
+    /// - `-demoSlowUpload <seconds>`: each upload takes that time. The normal time is 1 second.
+    /// - `-demoRefuseStart`: Chasm refuses the first new agent. The next one starts.
+    /// - `-demoStopSetup`: the setup of each new worktree stops at `npm install`. **Try again** works.
+    /// - `-demoForgetStart`: the new agent does not say which action started it, as after a restart of
+    ///   the server. In the main checkout, the app must offer the prompt again after 60 seconds.
+    /// - `-demoRemoveWorktree`: Chasm removes each new worktree itself before it has an agent. The app
+    ///   must offer the prompt again after a few seconds.
+    /// - `-demoFailChanges`: in **Changes**, each second load of the list and each second load of a
+    ///   diff fails, starting with the first.
+    /// - `-demoRefuseSettings`: Chasm refuses each change of the model, the effort, and the mode.
+    /// - `-demoFailModels`: in **New agent**, each second load of the models fails, starting with the
+    ///   first.
+    /// - `-demoDictation`: dictation "hears" invented words, because the simulator has no speech
+    ///   recognition.
+    static func demoIfRequested() -> AppModel? {
+      let arguments = ProcessInfo.processInfo.arguments
+      guard arguments.contains("-demo") else { return nil }
+      func seconds(after argument: String) -> Duration? {
+        arguments.firstIndex(of: argument)
+          .flatMap { arguments.dropFirst($0 + 1).first }
+          .flatMap(Double.init)
+          .map(Duration.seconds)
+      }
+      return demo(
+        options: DemoMac.Options(
+          stallAfter: seconds(after: "-demoStallAfter"),
+          outdatedAfter: seconds(after: "-demoOutdatedAfter"),
+          portsAfter: seconds(after: "-demoPortsAfter") ?? .zero,
+          losesAnswers: arguments.contains("-demoLoseAnswers"),
+          failsUploads: arguments.contains("-demoFailUpload"),
+          uploadTime: seconds(after: "-demoSlowUpload") ?? .seconds(1),
+          refusesStart: arguments.contains("-demoRefuseStart"),
+          stopsSetup: arguments.contains("-demoStopSetup"),
+          forgetsStarts: arguments.contains("-demoForgetStart"),
+          removesWorktree: arguments.contains("-demoRemoveWorktree"),
+          failsChanges: arguments.contains("-demoFailChanges"),
+          refusesSettings: arguments.contains("-demoRefuseSettings"),
+          failsModels: arguments.contains("-demoFailModels")))
+    }
+  }
+
+  /// Runs an `AppModel` backed by a `DemoMac` for the lifetime of a preview.
+  struct DemoAppPreview<Content: View>: View {
+    @ViewBuilder let content: (AppModel) -> Content
+
+    @State private var model = AppModel.demo()
+
+    var body: some View {
+      content(model)
+        .task { model.connection?.connect() }
+        .onDisappear { model.connection?.disconnect() }
+    }
+  }
+
+  /// The chat screen of one demo agent.
+  struct DemoChatPreview: View {
+    let agent: AgentID
+
+    var body: some View {
+      DemoAppPreview { model in
+        if let connection = model.connection, let actions = model.actions {
+          NavigationStack {
+            ChatScreen(
+              agent: agent, connection: connection, actions: actions, drafts: model.drafts,
+              onSelect: { _ in })
+          }
+          .environment(\.imageStore, model.images)
+        }
+      }
+    }
+  }
+
+  /// One socket to a `DemoMac`. It answers each request like the real server.
+  @MainActor
+  final class DemoServer: ServerTransport {
+    private let mac: DemoMac
+    private let stallTime: ContinuousClock.Instant?
+    private let portsTime: ContinuousClock.Instant
+    private var inbox: [String] = []
+    private var waiter: CheckedContinuation<String, any Error>?
+    private var isClosed = false
+    /// Pings that wait for a pong that does not come, because the socket stalled.
+    private var pings: [CheckedContinuation<Void, any Error>] = []
+
+    /// The agent of the open chat.
+    private(set) var openAgent: AgentID?
+    /// The `pos` of the oldest item that the phone has.
+    private var oldestPos = 0
+
+    private static let olderCount = 60
+
+    init(mac: DemoMac) {
+      self.mac = mac
+      stallTime = mac.options.stallAfter.map { ContinuousClock.now + $0 }
+      portsTime = .now + mac.options.portsAfter
+    }
+
+    private var isStalled: Bool {
+      stallTime.map { ContinuousClock.now >= $0 } ?? false
+    }
+
+    // MARK: Transport
+
+    func send(_ text: String) async throws {
+      if isClosed { throw URLError(.networkConnectionLost) }
+      guard !isStalled else { return }
+      let message = try JSONDecoder().decode(ClientMessage.self, from: Data(text.utf8))
+      logger.notice("\(text.prefix(300), privacy: .public)")
+      switch message {
+      case .hello:
+        push(.welcome(Welcome(server: "demo", hostname: "Demo Mac")))
+        mac.connect(self)
+      case .openChat(let request):
+        openChat(request)
+      case .closeChat(let request):
+        openAgent = nil
+        acknowledge(request.id)
+      case .loadOlder(let request):
+        // Slow enough to see the progress view.
+        try? await Task.sleep(for: .milliseconds(400))
+        loadOlder(request)
+      case .openItem(let request):
+        try? await Task.sleep(for: .milliseconds(300))
+        openItem(request)
+      case .prompt(let request):
+        run(request.action, id: request.id, request, mac.prompt)
+      case .queued(let request):
+        run(request.action, id: request.id, request, mac.changeQueued)
+      case .approve(let request):
+        run(request.action, id: request.id, request, mac.approve)
+      case .deny(let request):
+        run(request.action, id: request.id, request, mac.deny)
+      case .answer(let request):
+        run(request.action, id: request.id, request, mac.answer)
+      case .interrupt(let request):
+        run(request.action, id: request.id, request, mac.interrupt)
+      case .markSeen(let request):
+        run(request.action, id: request.id, request, mac.markSeen)
+      case .snooze(let request):
+        run(request.action, id: request.id, request, mac.snooze)
+      case .wake(let request):
+        run(request.action, id: request.id, request, mac.wake)
+      case .archive(let request):
+        run(request.action, id: request.id, request, mac.archive)
+      case .unarchive(let request):
+        run(request.action, id: request.id, request, mac.unarchive)
+      case .rename(let request):
+        run(request.action, id: request.id, request, mac.rename)
+      case .setModel(let request):
+        runSlowly(request.action, id: request.id, request, mac.setModel)
+      case .setEffort(let request):
+        runSlowly(request.action, id: request.id, request, mac.setEffort)
+      case .setMode(let request):
+        runSlowly(request.action, id: request.id, request, mac.setMode)
+      case .stopTask(let request):
+        run(request.action, id: request.id, request, mac.stopTask)
+      case .loadModels(let request):
+        // A task, so that the answer to a later request can come first. Claude takes longer.
+        Task {
+          try? await Task.sleep(for: .seconds(request.kind == .claude ? 3 : 1))
+          answer(request.id) { () throws(DemoMac.Refusal) in .models(try mac.loadModels(request)) }
+        }
+      case .newAgent(let request):
+        // "Chasm" names the branch. A task, because the other messages must not wait for it.
+        Task {
+          try? await Task.sleep(for: .seconds(3))
+          run(request.action, id: request.id, request, mac.newAgent)
+        }
+      case .setup(let request):
+        run(request.action, id: request.id, request, mac.changeSetup)
+      case .openPreview(let request):
+        // Slow enough to see the progress view.
+        try? await Task.sleep(for: .milliseconds(500))
+        guard mac.isAvailable, ContinuousClock.now >= portsTime else {
+          refuse(request.id, .chasmUnavailable, "Rekku does not know the dev servers yet.")
+          return
+        }
+        do {
+          push(.preview(try mac.openPreview(request)))
+          acknowledge(request.id)
+        } catch {
+          refuse(request.id, error.code, error.message)
+        }
+      case .loadChanges(let request):
+        // A task, so that the answer to a later request can come first.
+        Task {
+          try? await Task.sleep(for: DemoMac.time(for: request))
+          answer(request.id) { () throws(DemoMac.Refusal) in
+            .changes(try mac.loadChanges(request))
+          }
+        }
+      case .loadDiff(let request):
+        Task {
+          try? await Task.sleep(for: .milliseconds(400))
+          answer(request.id) { () throws(DemoMac.Refusal) in .diff(try mac.loadDiff(request)) }
+        }
+      case .setAwake(let request):
+        mac.setAwake(seconds: request.seconds)
+        acknowledge(request.id)
+      case .pushConfig(let request):
+        acknowledge(request.id)
+      case .appState(let request):
+        acknowledge(request.id)
+      case .liveActivityConfig(let request):
+        acknowledge(request.id)
+      }
+    }
+
+    func receive() async throws -> String {
+      if !inbox.isEmpty { return inbox.removeFirst() }
+      if isClosed { throw URLError(.networkConnectionLost) }
+      return try await withCheckedThrowingContinuation { waiter = $0 }
+    }
+
+    func ping() async throws {
+      if isClosed { throw URLError(.networkConnectionLost) }
+      guard isStalled else { return }
+      try await withCheckedThrowingContinuation { pings.append($0) }
+    }
+
+    func close() {
+      isClosed = true
+      openAgent = nil
+      mac.disconnect(self)
+      waiter?.resume(throwing: URLError(.networkConnectionLost))
+      waiter = nil
+      for ping in pings { ping.resume(throwing: URLError(.networkConnectionLost)) }
+      pings.removeAll()
+    }
+
+    func cancel() {
+      close()
+    }
+
+    func push(_ message: ServerMessage) {
+      guard !isClosed, !isStalled, let data = try? JSONEncoder().encode(message) else { return }
+      let text = String(decoding: data, as: UTF8.self)
+      if let waiter {
+        self.waiter = nil
+        waiter.resume(returning: text)
+      } else {
+        inbox.append(text)
+      }
+    }
+
+    // MARK: Requests
+
+    private func acknowledge(_ id: Int) {
+      push(.ok(Acknowledgement(re: id)))
+    }
+
+    private func refuse(_ id: Int, _ code: ErrorCode, _ message: String) {
+      push(.error(ServerError(re: id, code: code, message: message)))
+    }
+
+    /// Sends the message that a request asks for, and then `ok`.
+    private func answer(
+      _ id: Int, with makeMessage: () throws(DemoMac.Refusal) -> ServerMessage
+    ) {
+      guard mac.isAvailable else {
+        refuse(id, .chasmUnavailable, "Chasm does not answer.")
+        return
+      }
+      do {
+        push(try makeMessage())
+        acknowledge(id)
+      } catch {
+        refuse(id, error.code, error.message)
+      }
+    }
+
+    /// Runs an action one time and gives a repeated action the same answer.
+    private func run<Message>(
+      _ action: ActionID, id: Int, _ message: Message,
+      _ body: (Message) throws(DemoMac.Refusal) -> Void
+    ) {
+      let isFirstTry = !mac.hasRun(action)
+      let refusal = mac.run(action, message, body)
+      if isFirstTry, refusal == nil, mac.options.losesAnswers {
+        logger.notice("Losing the answer to \(action.rawValue, privacy: .public)")
+        close()
+      } else if let refusal {
+        refuse(id, refusal.code, refusal.message)
+      } else {
+        acknowledge(id)
+      }
+    }
+
+    /// Slow enough to see the choice before the answer. A prompt that did not wait for the answer
+    /// would come first.
+    private func runSlowly<Message: Sendable>(
+      _ action: ActionID, id: Int, _ message: Message,
+      _ body: @escaping @MainActor (Message) throws(DemoMac.Refusal) -> Void
+    ) {
+      Task {
+        try? await Task.sleep(for: .seconds(1))
+        run(action, id: id, message, body)
+      }
+    }
+
+    private func openChat(_ request: OpenChat) {
+      guard mac.isAvailable else {
+        refuse(request.id, .chasmUnavailable, "Chasm does not answer.")
+        return
+      }
+      guard let chat = mac.chats[request.agent] else {
+        refuse(request.id, .unknownAgent, "This agent does not exist any more.")
+        return
+      }
+      openAgent = request.agent
+      let items = Array(chat.items.suffix(request.count))
+      oldestPos = items.first?.pos ?? 0
+      acknowledge(request.id)
+      push(
+        .chat(
+          Chat(agent: request.agent, items: items, older: items.count < chat.items.count)))
+      push(.chatState(chat.state))
+      if let settings = mac.settings[request.agent] { push(.settings(settings)) }
+      push(.commands(CommandList(agent: request.agent, commands: DemoMac.makeCommands())))
+    }
+
+    private func loadOlder(_ request: LoadOlder) {
+      guard let openAgent, let chat = mac.chats[openAgent] else {
+        refuse(request.id, .noOpenChat, "No chat is open.")
+        return
+      }
+      let before = chat.items.filter { $0.pos < oldestPos }
+      let items = Array(before.suffix(Self.olderCount))
+      if let first = items.first { oldestPos = first.pos }
+      push(
+        .chatOlder(
+          ChatOlder(agent: openAgent, items: items, older: items.count < before.count)))
+      acknowledge(request.id)
+    }
+
+    private func openItem(_ request: OpenItem) {
+      guard let openAgent, let chat = mac.chats[openAgent] else {
+        refuse(request.id, .noOpenChat, "No chat is open.")
+        return
+      }
+      guard let item = chat.items.first(where: { $0.id == request.item }) else {
+        refuse(request.id, .unknownItem, "This item does not exist any more.")
+        return
+      }
+      push(
+        .itemDetail(
+          ItemDetail(
+            re: request.id, item: item.id, sections: DemoMac.makeDetail(of: item),
+            cut: item.cut)))
+      acknowledge(request.id)
+    }
+  }
+#endif

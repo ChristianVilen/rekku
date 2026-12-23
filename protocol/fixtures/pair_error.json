@@ -1,0 +1,4 @@
+{
+  "code": "pair_code_invalid",
+  "message": "The pairing code is wrong, used, or too old. Run rekku pair again."
+}

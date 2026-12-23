@@ -1,0 +1,140 @@
+{
+  "type": "agents",
+  "agents": [
+    {
+      "agent": "agent-orchard-1",
+      "project": "orchard",
+      "worktree": "orchard",
+      "branch": "main",
+      "status": "waiting",
+      "reason": "approval",
+      "since": 1796886808,
+      "title": "Add the harvest report",
+      "kind": "claude",
+      "model": "example-model",
+      "uncommitted": true,
+      "commits": 3,
+      "main": true,
+      "added": 114,
+      "deleted": 31,
+      "subagents": [
+        {
+          "title": "Check the old reports",
+          "since": 1796886750,
+          "approval": true
+        },
+        {
+          "title": "Read the harvest data"
+        }
+      ],
+      "previews": [
+        {
+          "port": 5173,
+          "command": "npm run dev"
+        },
+        {
+          "port": 6006
+        }
+      ]
+    },
+    {
+      "agent": "agent-orchard-2",
+      "project": "orchard",
+      "worktree": "pick-dates",
+      "status": "waiting",
+      "reason": "question",
+      "kind": "agy"
+    },
+    {
+      "agent": "agent-orchard-5",
+      "project": "orchard",
+      "worktree": "ripeness",
+      "branch": "ripeness",
+      "status": "waiting",
+      "reason": "setupStopped",
+      "kind": "claude",
+      "startedBy": "01KD5B0Z8QH3M7V2T9XW4RCEJN"
+    },
+    {
+      "agent": "agent-orchard-3",
+      "project": "orchard",
+      "worktree": "prune",
+      "status": "waiting",
+      "reason": "turnFailed",
+      "kind": "claude"
+    },
+    {
+      "agent": "agent-orchard-4",
+      "project": "orchard",
+      "worktree": "graft",
+      "status": "waiting",
+      "reason": "runLost",
+      "kind": "claude"
+    },
+    {
+      "agent": "agent-lighthouse-1",
+      "project": "lighthouse",
+      "worktree": "lamp",
+      "status": "waiting",
+      "reason": "rateLimited",
+      "kind": "claude"
+    },
+    {
+      "agent": "agent-lighthouse-2",
+      "project": "lighthouse",
+      "worktree": "lens",
+      "status": "waiting",
+      "reason": "signedOut",
+      "kind": "agy"
+    },
+    {
+      "agent": "agent-lighthouse-3",
+      "project": "lighthouse",
+      "worktree": "horn",
+      "status": "waiting",
+      "reason": "other",
+      "kind": "claude"
+    },
+    {
+      "agent": "agent-lighthouse-4",
+      "project": "lighthouse",
+      "worktree": "stairs",
+      "branch": "feat/stairs",
+      "status": "working",
+      "since": 1796886700,
+      "kind": "claude"
+    },
+    {
+      "agent": "agent-lighthouse-5",
+      "project": "lighthouse",
+      "worktree": "roof",
+      "status": "done",
+      "since": 1796886600,
+      "kind": "claude"
+    },
+    {
+      "agent": "agent-lighthouse-6",
+      "project": "lighthouse",
+      "worktree": "cellar",
+      "status": "idle",
+      "kind": "agy"
+    },
+    {
+      "agent": "agent-lighthouse-7",
+      "project": "lighthouse",
+      "worktree": "cellar",
+      "status": "idle",
+      "kind": "claude",
+      "snoozed": true,
+      "snoozedUntil": 1796900400
+    },
+    {
+      "agent": "agent-lighthouse-8",
+      "project": "lighthouse",
+      "worktree": "cellar",
+      "status": "working",
+      "kind": "claude",
+      "snoozed": true
+    }
+  ]
+}

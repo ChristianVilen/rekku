@@ -1,0 +1,159 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"rekku/internal/api"
+	"rekku/internal/chasm"
+	"rekku/internal/control"
+	"rekku/internal/pair"
+	"rekku/internal/power"
+	"rekku/internal/push"
+)
+
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	verbose := fs.Bool("v", false, "show the tsnet logs")
+	debug := fs.Bool("debug", false, "show debug logs")
+	bridge := fs.String("chasm-bridge", "", "the `path` of the chasm binary with the bridge")
+	channel := fs.String("chasm-channel", "stable", "the Chasm channel `name`")
+	if err := parseFlags(fs, args, 0, 0); err != nil {
+		return err
+	}
+	if *debug {
+		slog.SetLogLoggerLevel(slog.LevelDebug)
+	}
+	started := time.Now()
+
+	dir, err := stateDir()
+	if err != nil {
+		return err
+	}
+	if *bridge == "" {
+		// scripts/chasm-bridge installs it there.
+		*bridge = filepath.Join(dir, "bin", "chasm")
+	}
+	tsnetDir := filepath.Join(dir, "tsnet")
+	if err := os.MkdirAll(tsnetDir, 0o700); err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Claim the socket first, so that a second server stops before it
+	// touches the tsnet state.
+	ln, err := control.Listen(socketPath(dir))
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+
+	store, err := pair.Open(filepath.Join(dir, "devices.json"), time.Now)
+	if err != nil {
+		return err
+	}
+	powerMgr := power.New(filepath.Join(dir, "awake.json"))
+	defer powerMgr.Close()
+	hub := api.NewHub(powerMgr)
+	client := chasm.New(chasm.Config{
+		Bridge:     *bridge,
+		Channel:    *channel,
+		OnState:    hub.SetChasm,
+		OnAgents:   hub.SetAgents,
+		OnProjects: hub.SetProjects,
+		OnSetups:   hub.SetSetups,
+	})
+	hub.SetClient(client)
+	powerMgr.OnChange(hub.SetAwake)
+	var panel *push.PanelScheduler
+	pushClient, apnsErr := push.LoadFromKeychain(ctx)
+	if apnsErr != nil {
+		if errors.Is(apnsErr, push.ErrNotConfigured) {
+			slog.Info("APNs not configured in Keychain; push notifications disabled")
+		} else {
+			slog.Warn("APNs configuration failed; push notifications disabled", "err", apnsErr)
+		}
+	} else {
+		panel = push.NewPanelScheduler(pushClient, store, dir)
+		defer panel.Close()
+		hub.SetPanel(panel)
+		notifier := push.NewNotifier(pushClient, store, panel.ShowsOn)
+		defer notifier.Close()
+		hub.SetNotifier(notifier)
+		slog.Info("APNs push notifications enabled")
+	}
+	srv, err := api.Start(ctx, tsnetDir, store, hub, *verbose)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	slog.Info("serving", "url", "https://"+srv.Host(), "owner", srv.Owner(), "devices", len(store.Devices()))
+
+	toControlAwake := func(st power.State) control.AwakeStatus {
+		return control.AwakeStatus{
+			Active:       st.Active,
+			ActiveAgents: st.ActiveAgents,
+			ManualUntil:  st.ManualUntil,
+		}
+	}
+	ctl := &control.Server{
+		Store:   store,
+		Version: api.Version,
+		Started: started,
+		Host:    srv.Host(),
+		Owner:   srv.Owner(),
+		DeviceRemoved: func(id string) {
+			srv.CloseDevice(id)
+			panel.DeviceRemoved(id)
+		},
+		AwakeStatus: func() control.AwakeStatus {
+			return toControlAwake(powerMgr.State())
+		},
+		SetAwake: func(d time.Duration) control.AwakeStatus {
+			return toControlAwake(powerMgr.SetManual(d))
+		},
+		AwakeOff: func() control.AwakeStatus {
+			return toControlAwake(powerMgr.SetManual(0))
+		},
+		ChasmStatus: func() (state, message string) {
+			st := client.State()
+			return string(st.State), st.Message
+		},
+	}
+	clientDone := make(chan struct{})
+	go func() {
+		defer close(clientDone)
+		client.Run(ctx)
+	}()
+	errc := make(chan error, 2)
+	go func() { errc <- srv.Serve() }()
+	go func() { errc <- ctl.Serve(ln) }()
+
+	select {
+	case <-ctx.Done():
+	case err = <-errc:
+		if err == nil {
+			err = errors.New("a listener stopped")
+		}
+	}
+	// A second signal now stops the process at once. This also ends ctx, and
+	// with it the bridge.
+	stop()
+	slog.Info("stopping")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = errors.Join(err, srv.Shutdown(shutdownCtx))
+	<-clientDone
+	return err
+}

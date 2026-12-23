@@ -1,0 +1,8 @@
+{
+  "type": "prompt",
+  "id": 6,
+  "action": "01JZ8Q4M7N2K5R9T3V6W8X0YAB",
+  "agent": "agent-orchard-1",
+  "text": "Run the tests.\nThen fix what fails. Älä koske tiedostoon \"main.go\".",
+  "mode": "steer"
+}

@@ -1,0 +1,42 @@
+{
+  "type": "changes",
+  "re": 40,
+  "files": [
+    {
+      "path": "docs/picking.md",
+      "oldPath": "docs/pick.md",
+      "change": "renamed",
+      "added": 2,
+      "deleted": 1
+    },
+    {
+      "path": "img/apple.png",
+      "change": "added",
+      "binary": true
+    },
+    {
+      "path": "src/harvest.go",
+      "change": "modified",
+      "added": 112,
+      "deleted": 18
+    },
+    {
+      "path": "src/old_report.go",
+      "change": "deleted",
+      "deleted": 12
+    }
+  ],
+  "more": 3,
+  "turns": [
+    {
+      "turn": "01KD5C1M4T8Q2ZV7NB6XHRJ0WY",
+      "title": "Add the harvest report",
+      "at": 1796886700
+    },
+    {
+      "turn": "01KD5BZ2K7D9G3WS5FA1ECP8MH",
+      "title": "Read the old report first",
+      "at": 1796886000
+    }
+  ]
+}

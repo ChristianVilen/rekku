@@ -1,0 +1,8 @@
+{
+  "type": "pushConfig",
+  "id": 10,
+  "token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "sandbox": true,
+  "notifyAlways": false,
+  "notifyDone": true
+}

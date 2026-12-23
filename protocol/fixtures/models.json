@@ -1,0 +1,24 @@
+{
+  "type": "models",
+  "re": 48,
+  "models": [
+    {
+      "model": "opus",
+      "name": "Opus 5.6",
+      "description": "For complex work and everyday tasks",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "defaultEffort": "medium",
+      "default": true
+    },
+    {
+      "model": "haiku",
+      "name": "Haiku 5.5"
+    }
+  ]
+}
