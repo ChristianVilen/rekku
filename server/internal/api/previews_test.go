@@ -541,8 +541,14 @@ func TestPreviewOfARemovedDevice(t *testing.T) {
 	pt.wantStatus(address, token, http.StatusForbidden)
 	pt.p.closeDevice(pt.a)
 
-	wantClosed(t, "WebSocket", echo(ws))
-	_, err := io.ReadAll(events.Body)
+	// closeDevice does not wait for the connections to close.
+	var err error
+	pt.eventually("the end of the WebSocket", func() bool {
+		err = echo(ws)
+		return err != nil
+	})
+	wantClosed(t, "WebSocket", err)
+	_, err = io.ReadAll(events.Body)
 	wantClosed(t, "events", err)
 	pt.wantStatus(address, token, http.StatusForbidden)
 	if _, _, err := pt.p.open(context.Background(), pt.a, previewAgent, dev.port); err == nil {
