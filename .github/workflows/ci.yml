@@ -15,7 +15,7 @@ concurrency:
 jobs:
   go:
     name: Go server
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: server
@@ -50,7 +50,10 @@ jobs:
 
   swift:
     name: Swift protocol & format
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    # Keep in step with the Swift version of the maintainer's Xcode, because
+    # another version can format the code differently.
+    container: swift:6.4.4-noble
     steps:
       - uses: actions/checkout@v4
 

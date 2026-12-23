@@ -20,7 +20,8 @@ The recipes that build an app (`gen`, `install-mac`, `testflight`, `release`) ne
 From the repo root (`justfile`):
 
 - `just fmt`: format Go and Swift sources in place.
-- `just test`: build and test Go (`-race -count=1`) + `RekkuProtocol`, and run Go and Swift linters/format checks.
+- `just test`: build and test Go (`-race -count=1`) + `RekkuProtocol`, and run Go and Swift linters/format checks. CI runs the same checks on Linux, so these parts must also build and pass there. CI does not build the apps.
+- `git config core.hooksPath .githooks`: run `just test` before each push from this clone. `git push --no-verify` skips it.
 - `just gen`: ensure `TailscaleKit.xcframework` is built and run `xcodegen generate` in `ios/` and `macos/`.
 - `just tailscalekit`: clone `libtailscale` at the pinned commit into `ios/Vendor/`, build `TailscaleKit.xcframework`, and copy its privacy manifest into each slice.
 - `just install-mac`: incrementally build `Rekku.app` (with the Go `rekku` helper), install it to `/Applications/Rekku.app`, restart `com.christianvilen.rekku.server`, relaunch `Rekku.app`, and wait for server status.

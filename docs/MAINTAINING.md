@@ -24,3 +24,7 @@ To install the Mac app and upload a TestFlight build together, run `just release
 5. Push the fork with `git -C chasm push --force-with-lease`.
 
 `just chasm-sync` reads from the Chasm that you use every day. It sends no commands to it.
+
+## Update Xcode
+
+When a new Xcode has a new Swift version, set the same version in the `container` line of `.github/workflows/ci.yml`. `swift --version` shows it.

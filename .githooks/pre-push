@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# git sets these for a hook, and the tests can start git in other folders.
+unset GIT_DIR GIT_WORK_TREE
+
+exec just test

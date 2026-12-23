@@ -166,7 +166,8 @@ To try the app without a Mac server, run it in the simulator with the launch arg
 This is a personal project that I maintain in my free time. Bug reports and pull requests are welcome, but I may say no to a feature that I do not want to maintain.
 
 - Before a large change, open an issue so that we can agree on it first.
-- Before you open a pull request, run `just test`.
+- Before you open a pull request, run `just test`. To run it before each push, use `git config core.hooksPath .githooks`.
+- CI does not build the apps. If you change one, build it on your Mac.
 - Remove private chat text, tokens, and pairing codes from logs and screenshots.
 - Report a security problem [in private](SECURITY.md), not in an issue.
 
