@@ -1,0 +1,33 @@
+{
+  "type": "usage",
+  "plans": [
+    {
+      "kind": "claude",
+      "at": 1796886700,
+      "windows": [
+        {
+          "span": "fiveHours",
+          "used": 42,
+          "ends": 1796893200
+        },
+        {
+          "span": "sevenDays",
+          "used": 104,
+          "ends": 1797282000
+        }
+      ]
+    },
+    {
+      "kind": "agy",
+      "at": 1796886000,
+      "windows": [
+        {
+          "span": "fiveHours",
+          "used": 0,
+          "ends": 1796904000,
+          "group": "Gemini Models"
+        }
+      ]
+    }
+  ]
+}

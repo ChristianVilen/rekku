@@ -88,6 +88,8 @@ struct Fixture: Sendable, CustomTestStringConvertible {
     Fixture("projects_empty", ServerMessage.self),
     Fixture("setups", ServerMessage.self),
     Fixture("setups_empty", ServerMessage.self),
+    Fixture("usage", ServerMessage.self),
+    Fixture("usage_empty", ServerMessage.self),
     Fixture("chat", ServerMessage.self),
     Fixture("chat_older", ServerMessage.self),
     Fixture("chat_older_empty", ServerMessage.self),

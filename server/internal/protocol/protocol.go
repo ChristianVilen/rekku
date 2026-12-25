@@ -100,6 +100,14 @@ const (
 	WhenTurnEnd  SettingWhen = "turnEnd"
 )
 
+// UsageSpan is how long a limit of a plan lasts.
+type UsageSpan string
+
+const (
+	SpanFiveHours UsageSpan = "fiveHours"
+	SpanSevenDays UsageSpan = "sevenDays"
+)
+
 // TaskKind is the kind of a running task of an agent.
 type TaskKind string
 
@@ -549,12 +557,14 @@ type Chasm struct {
 // Agent is one agent of Chasm. Optional fields that are empty are absent in
 // JSON.
 type Agent struct {
-	Agent    string      `json:"agent"`
-	Project  string      `json:"project"`
-	Worktree string      `json:"worktree"`
-	Branch   string      `json:"branch,omitempty"`
-	Status   AgentStatus `json:"status"`
-	Reason   AgentReason `json:"reason,omitempty"`
+	Agent   string `json:"agent"`
+	Project string `json:"project"`
+	// ProjectID is empty when Chasm has no project for the agent.
+	ProjectID string      `json:"projectId,omitempty"`
+	Worktree  string      `json:"worktree"`
+	Branch    string      `json:"branch,omitempty"`
+	Status    AgentStatus `json:"status"`
+	Reason    AgentReason `json:"reason,omitempty"`
 	// Since is the Unix time in seconds when the agent got this status, or of
 	// the last activity of an idle agent.
 	Since       *int64    `json:"since,omitempty"`
@@ -639,6 +649,30 @@ type Setup struct {
 	// Since is the Unix time in seconds when the current or last attempt
 	// started.
 	Since *int64 `json:"since,omitempty"`
+}
+
+// Usage is how much of the owner's plans is used.
+type Usage struct {
+	Plans []UsagePlan `json:"plans"`
+}
+
+// UsagePlan is the usage that one kind of agent reported last, at the Unix
+// time At in seconds.
+type UsagePlan struct {
+	Kind    AgentKind     `json:"kind"`
+	At      int64         `json:"at"`
+	Windows []UsageWindow `json:"windows"`
+}
+
+// UsageWindow is one limit of a plan.
+type UsageWindow struct {
+	Span UsageSpan `json:"span"`
+	// Used is in percent, and can be more than 100.
+	Used int `json:"used"`
+	// Ends is the Unix time in seconds when the limit starts again from 0.
+	Ends int64 `json:"ends"`
+	// Group names the models that the limit is for, or is empty for all.
+	Group string `json:"group,omitempty"`
 }
 
 // Item is one item of a chat.
@@ -961,6 +995,18 @@ func (s Setups) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(s))
 }
 
+func (u Usage) MarshalJSON() ([]byte, error) {
+	type plain Usage
+	u.Plans = orEmpty(u.Plans)
+	return json.Marshal(plain(u))
+}
+
+func (p UsagePlan) MarshalJSON() ([]byte, error) {
+	type plain UsagePlan
+	p.Windows = orEmpty(p.Windows)
+	return json.Marshal(plain(p))
+}
+
 func (a Answer) MarshalJSON() ([]byte, error) {
 	type plain Answer
 	a.Answers = orEmpty(a.Answers)
@@ -1081,6 +1127,7 @@ func (Chasm) messageType() string              { return "chasm" }
 func (Agents) messageType() string             { return "agents" }
 func (Projects) messageType() string           { return "projects" }
 func (Setups) messageType() string             { return "setups" }
+func (Usage) messageType() string              { return "usage" }
 func (Chat) messageType() string               { return "chat" }
 func (ChatOlder) messageType() string          { return "chatOlder" }
 func (ChatUpdate) messageType() string         { return "chatUpdate" }
@@ -1130,6 +1177,7 @@ func (Chasm) serverMessage()      {}
 func (Agents) serverMessage()     {}
 func (Projects) serverMessage()   {}
 func (Setups) serverMessage()     {}
+func (Usage) serverMessage()      {}
 func (Chat) serverMessage()       {}
 func (ChatOlder) serverMessage()  {}
 func (ChatUpdate) serverMessage() {}
@@ -1280,6 +1328,8 @@ func DecodeServer(data []byte) (ServerMessage, error) {
 		return decodeInto[Projects](data)
 	case "setups":
 		return decodeInto[Setups](data)
+	case "usage":
+		return decodeInto[Usage](data)
 	case "chat":
 		return decodeInto[Chat](data)
 	case "chatOlder":

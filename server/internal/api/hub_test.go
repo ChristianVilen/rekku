@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -205,19 +207,62 @@ func TestHubFirstMessages(t *testing.T) {
 		h.SetAgents(nil)
 		h.SetProjects(nil)
 		h.SetSetups([]protocol.Setup{{Setup: "s", Agent: "a"}})
-		want("the first data", early, "agents", "projects", "setups")
-		want("a later connection", connect(), "chasm", "agents", "projects", "setups", "awake")
+		h.SetUsage(nil)
+		want("the first data", early, "agents", "projects", "setups", "usage")
+		want("a later connection", connect(), "chasm", "agents", "projects", "setups", "usage", "awake")
 
 		h.SetChasm(protocol.Chasm{State: protocol.ChasmConnecting})
 		away := connect()
 		want("Chasm is away", away, "chasm", "awake")
 		h.SetChasm(protocol.Chasm{State: protocol.ChasmConnected})
-		want("Chasm is back", away, "chasm", "agents", "projects", "setups")
+		want("Chasm is back", away, "chasm", "agents", "projects", "setups", "usage")
 
 		if got := h.setupAgent("s"); got != "a" {
 			t.Errorf("agent of the setup = %q", got)
 		}
 		time.Sleep(time.Minute)
+	})
+}
+
+func TestHubLeavesOutEndedLimits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := connectedHub()
+		connect := func() *writeQueue {
+			c := &conn{device: "phone", queue: newWriteQueue(8, 8)}
+			h.add(c)
+			return c.queue
+		}
+		want := func(when string, q *writeQueue, want string) {
+			t.Helper()
+			got := ""
+			for {
+				data, ok := q.takeState()
+				if !ok {
+					break
+				}
+				if strings.HasPrefix(string(data), `{"type":"usage"`) {
+					got = string(data)
+				}
+			}
+			if got != want {
+				t.Errorf("%s: usage = %s, want %s", when, got, want)
+			}
+		}
+		now := time.Now().Unix()
+		window := func(span protocol.UsageSpan, ends int64) protocol.UsageWindow {
+			return protocol.UsageWindow{Span: span, Used: 1, Ends: ends}
+		}
+		early := connect()
+		h.SetUsage([]protocol.UsagePlan{
+			{Kind: protocol.KindClaude, At: 1, Windows: []protocol.UsageWindow{window("fiveHours", now+60), window("sevenDays", now+120)}},
+			{Kind: protocol.KindAgy, At: 2, Windows: []protocol.UsageWindow{window("fiveHours", now)}},
+		})
+		want("a change", early, fmt.Sprintf(`{"type":"usage","plans":[{"kind":"claude","at":1,"windows":[`+
+			`{"span":"fiveHours","used":1,"ends":%d},{"span":"sevenDays","used":1,"ends":%d}]},{"kind":"agy","at":2,"windows":[]}]}`, now+60, now+120))
+		time.Sleep(time.Minute)
+		want("the end of a limit", early, "")
+		want("a later connection", connect(), fmt.Sprintf(`{"type":"usage","plans":[{"kind":"claude","at":1,"windows":[`+
+			`{"span":"sevenDays","used":1,"ends":%d}]},{"kind":"agy","at":2,"windows":[]}]}`, now+120))
 	})
 }
 

@@ -503,6 +503,28 @@ public enum ChangesScope: StringValue {
   }
 }
 
+/// How long a limit of a plan lasts. The app leaves out a window with an unknown value.
+public enum UsageSpan: StringValue {
+  case fiveHours, sevenDays
+  case unknown(String)
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "fiveHours": self = .fiveHours
+    case "sevenDays": self = .sevenDays
+    default: self = .unknown(rawValue)
+    }
+  }
+
+  public var rawValue: String {
+    switch self {
+    case .fiveHours: "fiveHours"
+    case .sevenDays: "sevenDays"
+    case .unknown(let value): value
+    }
+  }
+}
+
 /// What happened to a file. The app shows an unknown value as `modified`.
 public enum FileChange: StringValue {
   case added, modified, deleted, renamed, copied

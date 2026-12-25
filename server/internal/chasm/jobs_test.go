@@ -1,10 +1,8 @@
 package chasm
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -146,11 +144,7 @@ func (ct *clientTest) previews() (lists int, previews []protocol.AgentPreview) {
 const jobsSub = 3
 
 func TestClientPublishesOnlyNewPreviews(t *testing.T) {
-	var out bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(old)
-
+	out := captureLog(t)
 	ct := newClientTest(t, nil)
 	ct.start()
 	ct.connected()
@@ -205,6 +199,18 @@ func TestClientKeepsPreviewsOverRestart(t *testing.T) {
 	if after, p := ct.previews(); after != before || len(p) != 1 {
 		t.Errorf("lists = %d, previews = %+v", after-before, p)
 	}
+}
+
+func TestClientDropsPreviewsWithoutJobs(t *testing.T) {
+	ct := newClientTest(t, nil)
+	ct.start()
+	ct.connected()
+	ct.say(jobsLine(jobsSub, 1, job(ownedByAgent, "", "vite", webPage(5173))))
+	ct.eventually("the preview", func() bool { _, p := ct.previews(); return len(p) == 1 })
+	// An older bridge can take the place of the one that knew the topic.
+	ct.write("mode", "refuse Jobs")
+	_ = ct.client.Act(context.Background(), prompt(testAction, "crash first"))
+	ct.eventually("a list without the preview", func() bool { _, p := ct.previews(); return len(p) == 0 })
 }
 
 func TestClientWithoutJobs(t *testing.T) {

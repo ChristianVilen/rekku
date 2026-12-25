@@ -9,9 +9,14 @@ import (
 	"rekku/internal/protocol"
 )
 
-// maxSectionText is the most bytes of a section of an open request, because
-// chatState goes out again with each change.
-const maxSectionText = 32 << 10
+// The limits of chatState, which goes out again with each change.
+const (
+	// maxSectionText is the most bytes of all sections of an open request.
+	maxSectionText = 32 << 10
+	// maxQueuedText is the most bytes of the text of a prompt that waits. The
+	// phone only shows it, and never sends it again.
+	maxQueuedText = 4 << 10
+)
 
 const maxTaskTitle = 200
 
@@ -188,7 +193,7 @@ func (l *live) chatState(agent, harness string, unseen bool) protocol.ChatState 
 		case "Failed", "Unsent":
 			state = protocol.QueuedFailed
 		}
-		text, images := promptContent(o.Text, o.Attachments)
+		text, images := queuedContent(o.Text, o.Attachments)
 		st.Queued = append(st.Queued, protocol.QueuedPrompt{Prompt: o.Action, Text: text, Images: images, Mode: protocol.ModeSteer, State: state})
 	}
 	for _, q := range l.Queued {
@@ -196,11 +201,21 @@ func (l *live) chatState(agent, harness string, unseen bool) protocol.ChatState 
 		if q.Mode == "Queue" {
 			mode = protocol.ModeQueue
 		}
-		text, images := promptContent(q.Text, q.Attachments)
+		text, images := queuedContent(q.Text, q.Attachments)
 		st.Queued = append(st.Queued, protocol.QueuedPrompt{Prompt: q.Action, Text: text, Images: images, Mode: mode, State: protocol.QueuedWaiting})
 	}
 	st.Tasks = l.tasks(harness)
 	return st
+}
+
+// queuedContent is promptContent for a prompt that waits.
+func queuedContent(text string, attachments []variant) (string, []protocol.Image) {
+	text, images := promptContent(text, attachments)
+	text, cut := cutText(text, maxQueuedText)
+	if cut {
+		text += " …"
+	}
+	return text, images
 }
 
 // tasks returns the running tasks that Chasm shows above its compose box. It
@@ -270,14 +285,10 @@ func (r openRequest) request(harness string) protocol.Request {
 		call := newToolCall("", a.Tool, a.Input)
 		req.Kind = protocol.RequestApproval
 		req.Title = call.requestTitle()
-		req.Sections = call.sections(nil)
-		for i := range req.Sections {
-			s := &req.Sections[i]
-			s.Text, s.Cut = cutText(s.Text, maxSectionText)
-		}
+		req.Sections = call.requestSections()
 		req.Always = alwaysText(a.Always)
 		// Only Claude Code reads the message of a refusal.
-		req.TakesReason = harness == "Claude"
+		req.TakesReason = harness == claudeHarness
 	case "Question":
 		questions := r.questions()
 		if len(questions) == 0 {
@@ -314,11 +325,12 @@ func alwaysText(offer variant) string {
 			Tool    string  `json:"tool"`
 			Content *string `json:"content"`
 		} `json:"rules"`
-		Label string `json:"label"`
+		Label   string `json:"label"`
+		Warning string `json:"warning"`
 	}
 	_ = decode(offer.body, &o)
 	if offer.name == "Option" {
-		return o.Label
+		return strings.TrimSpace(o.Label + "\n" + o.Warning)
 	}
 	var rules []string
 	for _, r := range o.Rules {

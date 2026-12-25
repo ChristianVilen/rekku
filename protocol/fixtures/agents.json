@@ -4,6 +4,7 @@
     {
       "agent": "agent-orchard-1",
       "project": "orchard",
+      "projectId": "project-orchard",
       "worktree": "orchard",
       "branch": "main",
       "status": "waiting",
@@ -40,6 +41,7 @@
     {
       "agent": "agent-orchard-2",
       "project": "orchard",
+      "projectId": "project-orchard",
       "worktree": "pick-dates",
       "status": "waiting",
       "reason": "question",
@@ -48,6 +50,7 @@
     {
       "agent": "agent-orchard-5",
       "project": "orchard",
+      "projectId": "project-orchard",
       "worktree": "ripeness",
       "branch": "ripeness",
       "status": "waiting",
@@ -58,6 +61,7 @@
     {
       "agent": "agent-orchard-3",
       "project": "orchard",
+      "projectId": "project-orchard",
       "worktree": "prune",
       "status": "waiting",
       "reason": "turnFailed",
@@ -66,6 +70,7 @@
     {
       "agent": "agent-orchard-4",
       "project": "orchard",
+      "projectId": "project-orchard",
       "worktree": "graft",
       "status": "waiting",
       "reason": "runLost",
@@ -74,6 +79,7 @@
     {
       "agent": "agent-lighthouse-1",
       "project": "lighthouse",
+      "projectId": "project-lighthouse",
       "worktree": "lamp",
       "status": "waiting",
       "reason": "rateLimited",
@@ -82,6 +88,7 @@
     {
       "agent": "agent-lighthouse-2",
       "project": "lighthouse",
+      "projectId": "project-lighthouse",
       "worktree": "lens",
       "status": "waiting",
       "reason": "signedOut",
@@ -90,6 +97,7 @@
     {
       "agent": "agent-lighthouse-3",
       "project": "lighthouse",
+      "projectId": "project-lighthouse",
       "worktree": "horn",
       "status": "waiting",
       "reason": "other",
@@ -98,6 +106,7 @@
     {
       "agent": "agent-lighthouse-4",
       "project": "lighthouse",
+      "projectId": "project-lighthouse",
       "worktree": "stairs",
       "branch": "feat/stairs",
       "status": "working",
@@ -107,6 +116,7 @@
     {
       "agent": "agent-lighthouse-5",
       "project": "lighthouse",
+      "projectId": "project-lighthouse",
       "worktree": "roof",
       "status": "done",
       "since": 1796886600,
@@ -115,6 +125,7 @@
     {
       "agent": "agent-lighthouse-6",
       "project": "lighthouse",
+      "projectId": "project-lighthouse",
       "worktree": "cellar",
       "status": "idle",
       "kind": "agy"
@@ -122,6 +133,7 @@
     {
       "agent": "agent-lighthouse-7",
       "project": "lighthouse",
+      "projectId": "project-lighthouse",
       "worktree": "cellar",
       "status": "idle",
       "kind": "claude",
@@ -131,6 +143,7 @@
     {
       "agent": "agent-lighthouse-8",
       "project": "lighthouse",
+      "projectId": "project-lighthouse",
       "worktree": "cellar",
       "status": "working",
       "kind": "claude",

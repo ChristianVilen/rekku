@@ -74,6 +74,7 @@ func serve(args []string) error {
 		OnAgents:   hub.SetAgents,
 		OnProjects: hub.SetProjects,
 		OnSetups:   hub.SetSetups,
+		OnUsage:    hub.SetUsage,
 	})
 	hub.SetClient(client)
 	powerMgr.OnChange(hub.SetAwake)

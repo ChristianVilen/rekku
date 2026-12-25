@@ -18,7 +18,7 @@ import (
 const (
 	// answerTimeout is how long the server waits for Chasm before a request of
 	// the phone fails. Keep it shorter than requestTimeout in
-	// ServerConnection.swift.
+	// ServerSocket.swift.
 	answerTimeout = 10 * time.Second
 	// actionLife is longer than the 60 seconds in which the phone sends an
 	// action again.
@@ -53,6 +53,7 @@ type Config struct {
 	OnAgents   func([]protocol.Agent)
 	OnProjects func([]protocol.Project)
 	OnSetups   func([]protocol.Setup)
+	OnUsage    func([]protocol.UsagePlan)
 }
 
 // Client is the connection to Chasm. It runs one bridge process, and starts
@@ -73,11 +74,12 @@ type Client struct {
 	mu    sync.Mutex
 	state protocol.Chasm
 	index *index
-	// agents, projects, and setups are what the callbacks got last. listed is
-	// true after the first time.
+	// agents, projects, setups, and usage are what the callbacks got last.
+	// listed is true after the first time.
 	agents   []protocol.Agent
 	projects []protocol.Project
 	setups   []protocol.Setup
+	usage    []protocol.UsagePlan
 	listed   bool
 	proc     *process // nil while no bridge runs
 	// lastID is the last ID of a subscription or a fetch. The next process
@@ -94,7 +96,8 @@ type subscription struct {
 	// apply takes a message of the topic, and reports whether it can have
 	// changed the lists for the phone.
 	apply func(msg variant) bool
-	// refused, if set, runs when the bridge does not take the subscription.
+	// refused, if set, runs when the bridge does not take the subscription. It
+	// can change the lists for the phone.
 	refused func()
 	// answered is true after the first message of the topic.
 	answered bool
@@ -361,7 +364,8 @@ func (c *Client) updateLocked() []func() {
 	var calls []func()
 	calls = appendNew(calls, first, &c.agents, c.index.agents(), c.cfg.OnAgents)
 	calls = appendNew(calls, first, &c.projects, c.index.listProjects(), c.cfg.OnProjects)
-	return appendNew(calls, first, &c.setups, c.index.setups(), c.cfg.OnSetups)
+	calls = appendNew(calls, first, &c.setups, c.index.setups(), c.cfg.OnSetups)
+	return appendNew(calls, first, &c.usage, c.index.usage, c.cfg.OnUsage)
 }
 
 // appendNew adds a call of take with list to calls, unless list is what take
@@ -458,17 +462,19 @@ func (c *Client) bridgeError(data json.RawMessage) {
 
 func (c *Client) subscriptionRefused(id uint32) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	sub := c.subs[id]
 	// An answered subscription still works. The error is then about another
 	// command with its ID, for example LoadOlder.
 	if sub == nil || sub.answered {
+		c.mu.Unlock()
 		return
 	}
 	delete(c.subs, id)
 	if sub.refused != nil {
 		sub.refused()
 	}
+	c.mu.Unlock()
+	c.publish()
 }
 
 // readyLocked returns an error for the phone unless Chasm is connected and
