@@ -255,7 +255,9 @@ The owner approved these screens on 2026-12-22. They follow the look of Chasm, s
 - The agent list has the levels of Chasm's sidebar: project, then branch with the added and deleted lines, then chat, then the subagents that work now. The title of a row is the chat title. A tap on a project folds it.
 - The order is the order of Chasm's sidebar. It never follows the status, so a row stays in its place while agents work. A waiting row is yellow and says why the agent waits, for example "Wants approval". Idle agents are grey.
 - A line at the top of the list counts the agents that need the owner and the agents that are done. A tap on a count opens the next one of them.
-- The chat header shows the chat title, the status, the model, and the project and branch.
+- The chat header shows the chat title, the model and the effort, the status, and the project and branch. When space is short, the project and the branch go away first.
+- A wide chat also shows how much of the 5-hour and the 7-day limit of the plan is used. The agent settings show all limits, with the time when each one resets, also on a narrow screen. Chasm reads the numbers from the agents, so they change only while an agent works. From 90 %, as in Chasm, a limit has a warning.
+- The app groups agents by the project ID, because two projects can have the same name. It then shows the branches of a folded project as a second line.
 - The app always uses the colors of the Catppuccin Frappé theme, which the owner uses in Chasm, also when iOS is in light mode. It does not follow a theme change on the Mac. The status colors and symbols are those of Chasm.
 - A swipe to the right on a row opens the chat and starts dictation.
 - While a turn runs, a line above the compose box shows the time of the turn and **Stop**. **Stop** is not next to **Send**, so a missed tap does not stop the agent.
