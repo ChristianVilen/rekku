@@ -426,7 +426,7 @@ func unavailableText(body json.RawMessage) string {
 		Reason  string `json:"reason"`
 	}
 	_ = decode(body, &harness)
-	name := map[string]string{"Claude": "Claude Code", "Agy": "Antigravity"}[harness.Harness]
+	name := map[string]string{claudeHarness: "Claude Code", agyHarness: "Antigravity"}[harness.Harness]
 	text := "The Mac cannot start " + cmp.Or(name, "this agent")
 	if harness.Reason != "" {
 		text += ": " + harness.Reason

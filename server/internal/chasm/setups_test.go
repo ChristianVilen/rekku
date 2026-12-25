@@ -174,6 +174,17 @@ func TestSetups(t *testing.T) {
 	}
 }
 
+func TestSentence(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", " no space left ": "No space left.", "élan": "Élan.", "Done.": "Done.", "why?": "Why?", "stop!": "Stop!",
+		"git is missing …": "Git is missing …",
+	} {
+		if got := sentence(in); got != want {
+			t.Errorf("sentence(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestLastLines(t *testing.T) {
 	for _, tt := range []struct{ text, want string }{
 		{"", ""},

@@ -184,6 +184,127 @@ func TestApprovalContent(t *testing.T) {
 	}
 }
 
+// openRequestOf is the open request in a Live row. req is JSON of Chasm's type.
+func openRequestOf(t *testing.T, req string) openRequest {
+	t.Helper()
+	return liveState(t, `{"state":{"open_requests":[{"id":{"run":1,"provider":"p"},"req":`+req+`}]}}`).State.OpenRequests[0]
+}
+
+func approvalOf(t *testing.T, tool, input string) protocol.Request {
+	t.Helper()
+	return openRequestOf(t, `{"Approval":{"tool":"`+tool+`","input":`+input+`}}`).request("Claude")
+}
+
+func TestApprovalShowsEveryField(t *testing.T) {
+	for _, tt := range []struct{ name, tool, input, want string }{
+		{
+			"options of a command", "Bash",
+			`{"command":"ls","timeout":600000,"run_in_background":true,"dangerouslyDisableSandbox":true,"description":"List the files"}`,
+			"dangerouslyDisableSandbox: true\ndescription: List the files\nrun_in_background: true\ntimeout: 600000",
+		},
+		{"fields that are not set", "Bash", `{"command":"ls","a":false,"b":null,"c":"","d":[],"e":{}}`, ""},
+		{"zero and words", "Bash", `{"command":"ls","timeout":0,"sandbox":"false"}`, "sandbox: false\ntimeout: 0"},
+		{"lists and objects", "Bash", `{"command":"ls","env":{"A":"<b>"},"dirs":["/a","/b"]}`, "dirs: [\"/a\",\"/b\"]\nenv: {\"A\":\"<b>\"}"},
+		{"text that looks like another field", "Bash", `{"command":"ls","note":"a\nsandbox: true","\u202eeman":"x","list":["\u202eb"]}`, "list: \"[\\\"\\u202eb\\\"]\"\nnote: \"a\\nsandbox: true\"\n\"\\u202eeman\": x"},
+		{"long value", "Bash", `{"command":"ls","note":"` + strings.Repeat("é", maxFieldValue+1) + `"}`, "note: " + strings.Repeat("é", maxFieldValue) + " …"},
+		{"command that is no text", "Bash", `{"command":["rm","x"]}`, `command: ["rm","x"]`},
+		{"edit", "Edit", `{"file_path":"/a","path":"/b","old_string":"a","new_string":"b","replace_all":true}`, "path: /b\nreplace_all: true"},
+		{
+			"list of edits", "MultiEdit", `{"file_path":"/a","new_string":"c","edits":[{"old_string":"a","new_string":"b"},{"old_string":"a","new_string":5,"replace_all":true},7]}`,
+			"edits[1].new_string: 5\nedits[1].replace_all: true\nedits[2]: 7\nnew_string: c",
+		},
+		{"write", "Write", `{"file_path":"/a","content":"x","mode":"0755"}`, "mode: 0755"},
+		{"plan", "ExitPlanMode", `{"plan":"Do it","allowedPrompts":[{"tool":"Bash"}]}`, `allowedPrompts: [{"tool":"Bash"}]`},
+		{"tool that shows all its input", "Paint", `{"color":"red","wet":true}`, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sections := approvalOf(t, tt.tool, tt.input).Sections
+			var want []protocol.Section
+			if tt.want != "" {
+				want = []protocol.Section{{Title: "Also set", Format: "code", Text: tt.want}}
+			}
+			if len(sections) == 0 || !slices.Equal(sections[1:], want) {
+				t.Errorf("sections = %+v\nwant after the first %+v", sections, want)
+			}
+		})
+	}
+}
+
+func TestLongApprovalKeepsEveryField(t *testing.T) {
+	long := strings.Repeat("a", maxSectionText)
+	var many []string
+	for i := range 100 {
+		many = append(many, fmt.Sprintf(`"f%d":%q`, i, long[:maxFieldValue]))
+	}
+	for _, tt := range []struct {
+		name, tool, input string
+		cut               bool // the second section
+		want              string
+	}{
+		{"command", "Bash", `{"command":"` + long + `","timeout":5}`, false, "timeout: 5"},
+		{"unknown tool", "Paint", `{"color":"` + long + `","wet":true}`, false, "color: " + long[:maxFieldValue] + " …\nwet: true"},
+		{"many fields", "Bash", `{"command":"` + long + `",` + strings.Join(many, ",") + `}`, true, ""},
+	} {
+		sections := approvalOf(t, tt.tool, tt.input).Sections
+		if len(sections) != 2 {
+			t.Errorf("%s: %d sections, want 2", tt.name, len(sections))
+			continue
+		}
+		first, extra := sections[0], sections[1]
+		if total := len(first.Text) + len(extra.Text); total != maxSectionText || !first.Cut {
+			t.Errorf("%s: %d bytes, cut %v", tt.name, total, first.Cut)
+		}
+		if extra.Title != "Also set" || extra.Cut != tt.cut || tt.want != "" && extra.Text != tt.want {
+			t.Errorf("%s: second section = %+v", tt.name, extra)
+		}
+	}
+}
+
+// The row of a finished call shows only its main content.
+func TestFinishedCallHasNoOtherFields(t *testing.T) {
+	sections, _ := detailOf(t, `{"ToolCall":{"tool":"Bash","name":"Bash","input":{"command":"ls","timeout":5},"result":{"outcome":"Success","preview":""}}}`, noFetch)
+	if want := []protocol.Section{{Title: "Command", Format: "code", Text: "ls"}}; !slices.Equal(sections, want) {
+		t.Errorf("sections = %+v", sections)
+	}
+}
+
+func TestAlwaysText(t *testing.T) {
+	for _, tt := range []struct{ always, want string }{
+		{`{"Option":{"option_id":"2","label":"All commands","warning":"This skips each check."}}`, "All commands\nThis skips each check."},
+		{`{"Option":{"option_id":"2","label":"All commands","warning":null}}`, "All commands"},
+		{`{"Option":{"option_id":"2","warning":"This skips each check."}}`, "This skips each check."},
+	} {
+		if got := openRequestOf(t, `{"Approval":{"tool":"Bash","always":`+tt.always+`}}`).request("Agy").Always; got != tt.want {
+			t.Errorf("%s: always = %q, want %q", tt.always, got, tt.want)
+		}
+	}
+}
+
+func TestRequestsThatRekkuCannotShow(t *testing.T) {
+	for _, tt := range []struct{ req, title string }{
+		{`{"Question":{"questions":[]}}`, "A question that Rekku cannot show"},
+		{`{"Invented":{"a":1}}`, "A request that needs the Mac"},
+	} {
+		want := protocol.Request{Request: "1:p", Kind: "unsupported", Title: tt.title}
+		if got := openRequestOf(t, tt.req).request("Claude"); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: request = %+v, want %+v", tt.req, got, want)
+		}
+	}
+}
+
+func TestLongWaitingPrompts(t *testing.T) {
+	fits := strings.Repeat("a", maxQueuedText)
+	long := strings.Repeat("a", maxQueuedText-1) + "éb"
+	l := liveState(t, `{"queued":[{"action":"q1","text":"`+fits+`"},{"action":"q2","text":"`+long+`"}],
+		"outbox":[{"intent_id":"1","kind":"user","status":"Failed","text":"`+long+`","action":"o1"}]}`)
+	cut := long[:maxQueuedText-1] + " …"
+	for i, want := range []string{cut, fits, cut} {
+		if got := l.chatState(testAgent, "Claude", false).Queued[i].Text; got != want {
+			t.Errorf("prompt %d has %d bytes, want %d", i, len(got), len(want))
+		}
+	}
+}
+
 func TestHiddenSessions(t *testing.T) {
 	for _, fields := range []string{
 		`"harness":"Codex","status":{"Idle":{}}`,
@@ -523,6 +644,68 @@ func TestItemDetail(t *testing.T) {
 	want = []protocol.Section{{Title: "Prompt", Format: "markdown", Text: "Look."}, {Title: "Result", Format: "markdown", Text: "Found."}}
 	if !slices.Equal(sections, want) {
 		t.Errorf("subagent = %+v", sections)
+	}
+}
+
+// chasmd cuts each text of an input and the prompt of a subagent.
+func TestItemDetailCutByChasm(t *testing.T) {
+	const limit = 64 << 10
+	whole, cut := strings.Repeat("a", limit-4), strings.Repeat("a", limit)
+	patch := `,"result":{"outcome":"Success","preview":"","patch":[{"old_start":1,"new_start":1,"lines":["-x","+y"]}]}`
+	for _, tt := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"whole command", `{"ToolCall":{"tool":"Bash","name":"Bash","input":{"command":"` + whole + `"}}}`, false},
+		{"command", `{"ToolCall":{"tool":"Bash","name":"Bash","input":{"command":"` + cut + `"}}}`, true},
+		{"command cut before a character", `{"ToolCall":{"tool":"Bash","name":"Bash","input":{"command":"` + cut[:limit-3] + `"}}}`, true},
+		{"nested text", `{"ToolCall":{"tool":"MultiEdit","name":"MultiEdit","input":{"edits":[{"old_string":"a","new_string":"` + cut + `"}]}}}`, true},
+		{"edit with a patch", `{"ToolCall":{"tool":"Edit","name":"Edit","input":{"old_string":"` + cut + `"}` + patch + `}}`, false},
+		{"whole prompt", `{"Subagent":{"description":"d","prompt":"` + whole + `"}}`, false},
+		{"prompt", `{"Subagent":{"description":"d","prompt":"` + cut + `"}}`, true},
+	} {
+		if _, got := detailOf(t, tt.body, noFetch); got != tt.want {
+			t.Errorf("%s: cut = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestNoticeText(t *testing.T) {
+	title := func(id string) string { return map[string]string{"s1": "Fix the parser"}[id] }
+	for _, tt := range []struct{ notice, text, detail string }{
+		{`{"ProviderRetry":{"retry":{"reason":"overloaded"}}}`, "The provider did not answer; the agent tries again: overloaded", ""},
+		{`{"ProviderRetry":{}}`, "The provider did not answer; the agent tries again", ""},
+		{`"Compacting"`, "Compacting the context", ""},
+		{`{"Compacted":{"pre_tokens":9}}`, "Context compacted", ""},
+		{`{"CompactFailed":{"message":"too long"}}`, "Couldn't compact the context: too long", ""},
+		{`{"ContextReset":{}}`, "Context cleared", ""},
+		{`{"Interrupted":{}}`, "Interrupted", ""},
+		{`{"Vcs":{"kind":"push","branch":"main"}}`, "Pushed main", ""},
+		{`{"Vcs":{"kind":"checkout"}}`, "Switched branch", ""},
+		{`{"Vcs":{"kind":"stash","branch":"main"}}`, "Changed the repository (stash) on main", ""},
+		{`{"Published":{"provider":"github","identifier":"7","action":"created"}}`, "Opened PR #7", ""},
+		{`{"Published":{"provider":"gitlab","identifier":"7","action":"merged"}}`, "Merged MR !7", ""},
+		{`{"Note":{"text":"Heads up","detail":"more"}}`, "Heads up", "more"},
+		{`{"Goal":{"objective":"Ship it","status":"Active"}}`, "Goal: Ship it · active", ""},
+		{`{"Goal":{}}`, "Goal", ""},
+		{`{"ModelChanged":{"model":"opus"}}`, "Model changed to opus", ""},
+		{`{"RunEnded":{"outcome":{"Interrupted":{"reason":"HostRestart"}}}}`, "Run lost when the machine restarted", ""},
+		{`{"Restarted":{}}`, "Agent restarted", ""},
+		{`{"Error":{"message":"No credit"}}`, "No credit", ""},
+		{`{"Error":{}}`, "The turn failed", ""},
+		{`{"SignedOut":{}}`, "The agent is signed out. Sign in on the Mac.", ""},
+		{`{"Forked":{"from":"s1"}}`, "Forked from “Fix the parser”", ""},
+		{`{"SideChat":{"from":"s2"}}`, "Context from another session", ""},
+		{`{"HandedOver":{"from":"s1","title":"Old title"}}`, "Handed over from “Old title”", ""},
+		{`{"Imported":{}}`, "Earlier, outside Chasm", ""},
+		{`{"Rewound":{}}`, "The chat went back to an earlier prompt", ""},
+		{`{"Note":{"detail":"more"}}`, "", "more"},
+		{`{"Invented":{"text":"x"}}`, "", ""},
+	} {
+		text, detail, ok := noticeText(parse(t, tt.notice), title)
+		if text != tt.text || detail != tt.detail || ok != (tt.text != "") {
+			t.Errorf("%s: %q, %q, %v; want %q, %q", tt.notice, text, detail, ok, tt.text, tt.detail)
+		}
 	}
 }
 
