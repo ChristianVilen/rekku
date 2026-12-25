@@ -81,7 +81,7 @@ struct SettingsSheet: View {
       Button("Unpair this device", role: .destructive) { confirmsUnpair = true }
     } footer: {
       Text(
-        "This deletes the token on this device. To remove the device on the Mac too, run \(Text(verbatim: "rekku devices rm \(host.deviceId)").monospaced()) there."
+        "This deletes the token on this device. To remove the device on the Mac too, click the Rekku icon in the menu bar there."
       )
     }
     Section("About") {

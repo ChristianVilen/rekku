@@ -244,6 +244,7 @@ The phone follows the rules of Chasm's own composer (`send` in `crates/chasm-app
 ### Chat
 
 - The chat shows prompts and replies in full. Each tool call is one line that opens with a tap. Reasoning is behind a similar line.
+- The chat list is not a lazy stack. A lazy stack estimates the height of the rows that are not on the screen, and a wrong estimate left the chat empty when a request appeared. Because a plain stack is slow with many rows, the chat shows at most 200 items, and **Load older** brings back the rest.
 - Approvals and questions are large buttons at the bottom of the screen. They come from Chasm's request data, not from screen text.
 - The skill picker uses the slash commands that Chasm lists for the agent.
 - Read state goes in both directions. When the owner reads a finished reply on the phone, the server sends `MarkSeen` to Chasm. When the owner reads it on the Mac, the phone stops showing it as done.
