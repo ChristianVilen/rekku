@@ -6,6 +6,7 @@ These steps are for the maintainer of this repository. To install Rekku, follow 
 
 1. Set your own values in `config/Local.xcconfig`. The iOS bundle ID must have an app record in App Store Connect.
 2. Run `just testflight`.
+3. Commit the new build number in `ios/project.yml`.
 
 `just testflight` adds 1 to `CURRENT_PROJECT_VERSION` in `ios/project.yml`, archives a Release build in `build/Rekku.xcarchive`, and uploads it. If the archive fails, the recipe restores the old build number. If only the upload fails, run `just testflight-upload` to try again with the same archive.
 
@@ -19,7 +20,7 @@ To install the Mac app and upload a TestFlight build together, run `just release
 
 1. Install the new Chasm release, and keep Chasm open.
 2. Run `just chasm-sync`. It rebases the fork in `chasm/`, builds and checks the bridge, and records new test examples.
-3. If the rebase has a conflict, fix it in `chasm/`, then run `just chasm-sync` again.
+3. If the rebase has a conflict, the script stops the rebase and restores the branch. Do the same rebase yourself in `chasm/`, fix the conflict, then run `just chasm-sync` again.
 4. Review and commit the changes in `server/internal/chasm/testdata`.
 5. Push the fork with `git -C chasm push --force-with-lease`.
 

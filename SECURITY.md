@@ -13,7 +13,8 @@ One person maintains Rekku in their free time, so there is no promised response 
 ## How Rekku limits access
 
 - The server listens on your tailnet, not on the public internet.
-- Each request from the phone must come from the Tailscale login of the owner and must carry a valid device token.
+- Each request must come from the Tailscale login of the owner.
+- Each request must also carry a valid device token. There are two exceptions. A pairing request carries a pairing code. The preview of a dev server uses a cookie, which works for one device and one port.
 - A pairing code works one time and expires after 5 minutes.
 - The app asks before it pairs with a link from another app or a web page. Check the host name before you tap **Pair**.
 - When you remove a device, the server closes its open connections.

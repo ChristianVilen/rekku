@@ -560,7 +560,7 @@ Register the device for the Live Activity panel. The phone sends this after `wel
 | `id` | integer | The request number. |
 | `token` | string, optional | The ActivityKit push-to-start token in hexadecimal, at most 256 characters. The server stores it in lowercase. Absent if iOS gave the app no token. |
 | `sandbox` | boolean, optional | `true` when the app uses the APNs sandbox environment (debug builds). Absent or `false` for production. |
-| `enabled` | boolean | `true` when the **Live Activity** switch in Settings is on and iOS lets the app show Live Activities. |
+| `enabled` | boolean | `true` when iOS lets the app show Live Activities. |
 
 The server keeps the values for each device and answers `ok`. It starts a panel only on a device that has a token and has `enabled` set to `true`. The content of the panel is a [panel state](#panel-state).
 

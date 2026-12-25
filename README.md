@@ -18,6 +18,7 @@ Rekku is an unofficial companion. It is not part of Chasm.
 - Read a live chat, and allow or deny a command with a tap.
 - Dictate a prompt. Speech recognition runs on the phone.
 - Send images, start a new agent, and change its model, effort, or mode.
+- See how much of your Claude and Antigravity limits is used.
 - Read the diffs of an agent, and open its dev server in the app.
 - Get a push when an agent needs you and you are not at the Mac.
 - Follow all agents on the lock screen and in the Dynamic Island.
@@ -30,7 +31,7 @@ iPhone or iPad --- your tailnet --- rekku server on the Mac --- bridge --- Chasm
 
 A Go server on your Mac joins your [Tailscale](https://tailscale.com) network as its own device. The app has Tailscale built in, so the phone needs no VPN app. The server talks to Chasm through `chasm ctl bridge`, a command from [a fork of Chasm](https://github.com/ChristianVilen/chasm).
 
-There is no Rekku cloud service. Pushes go from your Mac to Apple. The text of a push contains the project, the branch, and the title of the chat.
+There is no Rekku cloud service. Pushes go from your Mac to Apple. The text of a push contains the project, the branch or worktree, the title of the chat, and why the agent needs you.
 
 A paired phone can approve commands on your Mac. Read [how Rekku limits access](SECURITY.md) before you install it.
 
@@ -47,7 +48,19 @@ A paired phone can approve commands on your Mac. Read [how Rekku limits access](
 
 Run all commands from the root of this repository.
 
-### 1. Set your signing values
+### 1. Prepare Xcode
+
+1. In Xcode, open **Settings > Accounts** and add your Apple account.
+2. In **Settings > Components**, install the iOS platform.
+3. Select Xcode for command-line builds. Homebrew can select Apple's Command Line Tools, which cannot build an app.
+
+	```sh
+	sudo xcode-select -s /Applications/Xcode.app
+	```
+
+4. On the iPhone or iPad, turn on **Settings > Privacy & Security > Developer Mode**. If you do not see this setting, connect the device to the Mac while Xcode is open.
+
+### 2. Set your signing values
 
 1. Copy the example file:
 
@@ -57,7 +70,7 @@ Run all commands from the root of this repository.
 
 2. In `config/Local.xcconfig`, set your Apple team ID and two bundle IDs of your own.
 
-### 2. Install the bridge to Chasm
+### 3. Install the bridge to Chasm
 
 Open Chasm, then run:
 
@@ -65,9 +78,9 @@ Open Chasm, then run:
 just chasm-bridge
 ```
 
-The first build takes several minutes. At the end, the command prints `Installed the bridge for Chasm`, with your version.
+If the script does not find Chasm, set the environment variable `CHASM_INSTALLED` to the path of your `chasm` command. The first build takes several minutes. At the end, the command prints `Installed the bridge for Chasm`, with your version.
 
-### 3. Sign the server in to Tailscale
+### 4. Sign the server in to Tailscale
 
 The first start must be in Terminal, because the server prints a sign-in link there.
 
@@ -82,7 +95,7 @@ The first start must be in Terminal, because the server prints a sign-in link th
 
 Tailscale sign-ins expire. If you do not want to sign the server in again after some months, [turn off key expiry](https://tailscale.com/kb/1028/key-expiry) for the device `rekku` in the Tailscale admin console.
 
-### 4. Install the Mac app
+### 5. Install the Mac app
 
 1. Build and install the app:
 
@@ -94,7 +107,7 @@ Tailscale sign-ins expire. If you do not want to sign the server in again after 
 
 The server now starts when you log in. It keeps running when you quit the menu-bar app.
 
-### 5. Install the iOS app
+### 6. Install the iOS app
 
 1. Generate the Xcode projects. The first run also builds Tailscale for iOS.
 
@@ -105,13 +118,13 @@ The server now starts when you log in. It keeps running when you quit the menu-b
 2. Open `ios/Rekku.xcodeproj` in Xcode.
 3. Select your iPhone or iPad, then run the scheme **Rekku**.
 
-### 6. Pair the phone
+### 7. Pair the phone
 
 1. On the Mac, click the Rekku icon in the menu bar, then click **Pair New Device…**.
 2. In the app, tap **Scan QR code** and scan the code.
 3. Sign in to the same Tailscale account when the app asks.
 
-A code works one time and expires after 5 minutes.
+A code works one time and expires after 5 minutes. The sign-in to Tailscale must also fit in this time. If the first try fails, try again: the server gets its HTTPS certificate at the first connection, which can take longer than the app waits.
 
 ## Turn on push notifications
 
@@ -126,7 +139,7 @@ Rekku works without pushes. To get them, give the server a push key of your Appl
 		-a "ABCDE12345:KEY1234567" -w "$(cat ~/Downloads/AuthKey_KEY1234567.p8)"
 	```
 
-	Do not change the name after `-s`. The server looks for exactly that name.
+	Do not change the name after `-s`. The server looks for exactly that name. If you saved another key before, first delete it with `security delete-generic-password -s com.christianvilen.rekku.apns`. Otherwise the server can find the old key.
 4. Restart the server:
 
 	```sh
@@ -134,6 +147,12 @@ Rekku works without pushes. To get them, give the server a push key of your Appl
 	```
 
 5. Store the `.p8` file in a safe place outside this repository, or delete it.
+
+## Update Rekku
+
+1. Get the new version with `git pull`.
+2. Install the Mac app and restart the server with `just install-mac`.
+3. Run `just gen`, then run the scheme **Rekku** from Xcode again.
 
 ## After a Chasm update
 
