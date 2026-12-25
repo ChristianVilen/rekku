@@ -24,6 +24,9 @@ final class DraftImage: Identifiable {
 
   @ObservationIgnored private let load: @Sendable () async throws -> PickedImage
   @ObservationIgnored private let store: ImageStore?
+  /// The file that `load` gave, until it is prepared. It stays after a failure, because a dropped or
+  /// pasted image gives the same file at the next try.
+  @ObservationIgnored private var copy: URL?
   @ObservationIgnored private var prepared: PreparedImage?
   @ObservationIgnored private var task: Task<Void, Never>?
   @ObservationIgnored private var reconnects = 0
@@ -65,6 +68,7 @@ final class DraftImage: Identifiable {
 
   func cancel() {
     task?.cancel()
+    removeCopy()
   }
 
   private func start() {
@@ -89,11 +93,24 @@ final class DraftImage: Identifiable {
   private func prepare() async throws -> PreparedImage {
     if let prepared { return prepared }
     let picked = try await load()
+    if case .file(let url) = picked, url != copy {
+      removeCopy()
+      copy = url
+    }
+    if Task.isCancelled {
+      removeCopy()
+      throw CancellationError()
+    }
     let result = try await ImagePreparer.shared.prepare(picked)
-    if case .file(let url) = picked { try? FileManager.default.removeItem(at: url) }
+    removeCopy()
     prepared = result
     preview = result.preview
     return result
+  }
+
+  private func removeCopy() {
+    if let copy { try? FileManager.default.removeItem(at: copy) }
+    copy = nil
   }
 
   private func upload(_ prepared: PreparedImage, to store: ImageStore) async throws -> ChatImage {
