@@ -18,8 +18,8 @@ import (
 const (
 	apnsManageProdHost    = "https://api-manage-broadcast.push.apple.com:2196"
 	apnsManageSandboxHost = "https://api-manage-broadcast.sandbox.push.apple.com:2195"
-	// panelAttributesType is the name of the panel's ActivityAttributes type
-	// in the iOS widget extension. Keep it in step with the app.
+	// panelAttributesType is the name of AgentPanelAttributes in
+	// ios/Shared/AgentPanelAttributes.swift. Keep the two the same.
 	panelAttributesType = "AgentPanelAttributes"
 	panelStaleAfter     = 15 * time.Minute
 	// panelEndExpiry is how long APNs keeps an end for a phone that is
