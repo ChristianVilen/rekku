@@ -436,6 +436,11 @@ func (c *Client) finishLocked(action string, result variant) {
 	}
 }
 
+// quoted matches all from the first to the last quotation mark. The bridge
+// quotes a value that it did not expect, which can be the text of a prompt, and
+// the log must not have that.
+var quoted = regexp.MustCompile(`(?s)".*"`)
+
 // bridgeError takes the bridge's answer to a command that it could not read.
 func (c *Client) bridgeError(data json.RawMessage) {
 	var body struct {
@@ -444,6 +449,7 @@ func (c *Client) bridgeError(data json.RawMessage) {
 		ActionID string  `json:"action_id"`
 	}
 	_ = decode(data, &body)
+	body.Message = quoted.ReplaceAllLiteralString(body.Message, `"…"`)
 	slog.Warn("the Chasm bridge refused a command", "message", body.Message)
 	if body.ActionID != "" {
 		c.acked(body.ActionID, variant{name: "Rejected", body: encode(map[string]any{

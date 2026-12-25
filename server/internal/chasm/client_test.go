@@ -615,6 +615,17 @@ func TestClientRefusedCommands(t *testing.T) {
 	}
 }
 
+func TestBridgeErrorHidesTheText(t *testing.T) {
+	c := New(Config{})
+	acked := make(chan variant, 1)
+	c.acks[testAction] = &ack{expiry: time.NewTimer(time.Hour), waiters: []chan variant{acked}}
+	c.bridgeError(json.RawMessage(`{"message":"cannot read the line: invalid type: string \"a \\\"private\\\" prompt\", expected struct Text at line 1","action_id":"` + testAction + `"}`))
+	want := `cannot read the line: invalid type: string "…", expected struct Text at line 1`
+	if got := string((<-acked).body); !strings.Contains(got, strings.ReplaceAll(want, `"`, `\"`)) || strings.Contains(got, "private") {
+		t.Errorf("reason = %s, want %s", got, want)
+	}
+}
+
 func TestClientRefusedLiveState(t *testing.T) {
 	ct := newClientTest(t, nil)
 	ct.write("mode", "refuse Live")
