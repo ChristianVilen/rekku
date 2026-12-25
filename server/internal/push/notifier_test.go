@@ -151,8 +151,8 @@ func (h *harness) disconnect(device string) {
 	h.clock.advanceTo(h.clock.Now())
 }
 
-// wantSent checks the pushes that APNs accepted, ordered by time and device,
-// because the devices get a push at the same time.
+// wantSent checks the pushes that APNs accepted, ordered by time, device, and
+// agent, because several pushes can go out at the same time.
 func (h *harness) wantSent(want ...sentPush) {
 	h.t.Helper()
 	h.wantPushes("sent", h.sent, want)
@@ -166,7 +166,7 @@ func (h *harness) wantFailed(want ...sentPush) {
 func (h *harness) wantPushes(what string, pushes, want []sentPush) {
 	h.t.Helper()
 	got := slices.SortedStableFunc(slices.Values(pushes), func(a, b sentPush) int {
-		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.device, b.device))
+		return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.device, b.device), cmp.Compare(a.agent, b.agent))
 	})
 	if !slices.Equal(got, want) {
 		h.t.Fatalf("%s pushes:\n got: %+v\nwant: %+v", what, got, want)
