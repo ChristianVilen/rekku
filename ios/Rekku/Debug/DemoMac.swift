@@ -39,6 +39,7 @@
       var failsModels = false
       var approvalAfter: Duration = .seconds(5)
       var repeatsApprovals = false
+      var failsContent = false
     }
 
     struct Refusal: Error {

@@ -51,6 +51,8 @@
     /// - `-demoRefuseSettings`: Chasm refuses each change of the model, the effort, and the mode.
     /// - `-demoFailModels`: in **New agent**, each second load of the models fails, starting with the
     ///   first.
+    /// - `-demoFailContent`: in a chat, each second load of older items or of the content of an item
+    ///   fails, starting with the first.
     /// - `-demoOpen <agent>`: opens the chat of this agent at the start, for example `a-oven`.
     /// - `-demoApprovalAfter <seconds>`: how long the agent "Compare the oven logs" (`a-oven`) works
     ///   in its open chat before it asks for an approval. The normal time is 5 seconds.
@@ -83,7 +85,8 @@
           refusesSettings: arguments.contains("-demoRefuseSettings"),
           failsModels: arguments.contains("-demoFailModels"),
           approvalAfter: seconds(after: "-demoApprovalAfter") ?? .seconds(5),
-          repeatsApprovals: arguments.contains("-demoRepeatApprovals")))
+          repeatsApprovals: arguments.contains("-demoRepeatApprovals"),
+          failsContent: arguments.contains("-demoFailContent")))
       if let index = arguments.firstIndex(of: "-demoOpen"),
         let agent = arguments.dropFirst(index + 1).first
       {
@@ -140,6 +143,7 @@
     private(set) var openAgent: AgentID?
     /// The `pos` of the oldest item that the phone has.
     private var oldestPos = 0
+    private var contentTries = 0
 
     private static let olderCount = 60
 
@@ -172,10 +176,10 @@
       case .loadOlder(let request):
         // Slow enough to see the progress view.
         try? await Task.sleep(for: .milliseconds(400))
-        loadOlder(request)
+        if !failsContent(request.id) { loadOlder(request) }
       case .openItem(let request):
         try? await Task.sleep(for: .milliseconds(300))
-        openItem(request)
+        if !failsContent(request.id) { openItem(request) }
       case .prompt(let request):
         run(request.action, id: request.id, request, mac.prompt)
       case .queued(let request):
@@ -371,6 +375,15 @@
       push(.chatState(chat.state))
       if let settings = mac.settings[request.agent] { push(.settings(settings)) }
       push(.commands(CommandList(agent: request.agent, commands: DemoMac.makeCommands())))
+    }
+
+    /// Refuses the request and returns `true` when `-demoFailContent` asks for it.
+    private func failsContent(_ id: Int) -> Bool {
+      guard mac.options.failsContent else { return false }
+      contentTries += 1
+      guard contentTries % 2 == 1 else { return false }
+      refuse(id, .chasmUnavailable, "Chasm did not answer in time.")
+      return true
     }
 
     private func loadOlder(_ request: LoadOlder) {
