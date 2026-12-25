@@ -7,14 +7,21 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"time"
 
 	"rekku/internal/pair"
 	"rekku/internal/protocol"
 )
 
-const maxPairBodySize = 4 << 10
+const (
+	maxPairBodySize = 4 << 10
+	pairTimeout     = 10 * time.Second
+)
 
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(pairTimeout)); err != nil {
+		slog.Warn("a pair request has no time limit", "err", err)
+	}
 	// A browser sends a cross-site POST without a preflight request only for
 	// other types, so this stops a web page that wants to use up the wrong
 	// codes.

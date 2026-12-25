@@ -25,6 +25,9 @@ import (
 // Version is the version of the rekku server and CLI.
 const Version = "0.1.0"
 
+// idleTimeout is how long a connection stays open between two requests.
+const idleTimeout = 2 * time.Minute
+
 // Server is the HTTPS server on the tailnet.
 type Server struct {
 	ts         *tsnet.Server
@@ -145,6 +148,7 @@ func start(ctx context.Context, ts *tsnet.Server, store *pair.Store, hub *Hub, o
 	s.http = &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       idleTimeout,
 		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 	return s, nil
