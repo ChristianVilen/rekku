@@ -7,15 +7,23 @@ enum MarkdownParser {
   /// Deeper quotes and lists are plain text, so that a strange text cannot fill the stack.
   private static let maxDepth = 8
 
-  static func blocks(in text: String) -> [MarkdownBlock] {
+  private static let maxTableColumns = 50
+  /// A view draws all cells of a table at once.
+  private static let maxTableCells = 2_000
+
+  /// `maxCells` is for a caller that draws only a part of a table at a time. It does not count for a
+  /// table in a quote or a list. A larger table becomes code.
+  static func blocks(in text: String, maxCells: Int = maxTableCells) -> [MarkdownBlock] {
     let lines = text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
       .map { line in
         Line(Substring(line.last == UInt8(ascii: "\r") ? line.dropLast() : line))
       }
-    return blocks(in: lines[...], depth: 0)
+    return blocks(in: lines[...], depth: 0, maxCells: maxCells)
   }
 
-  private static func blocks(in lines: ArraySlice<Line>, depth: Int) -> [MarkdownBlock] {
+  private static func blocks(
+    in lines: ArraySlice<Line>, depth: Int, maxCells: Int = maxTableCells
+  ) -> [MarkdownBlock] {
     var blocks: [MarkdownBlock] = []
     var paragraph: [Substring] = []
     var index = lines.startIndex
@@ -53,9 +61,9 @@ enum MarkdownParser {
       } else if depth < maxDepth, ListMarker(line) != nil {
         endParagraph()
         blocks.append(list(in: lines, from: &index, depth: depth))
-      } else if let table = table(in: lines, from: &index) {
+      } else if let table = table(in: lines, from: &index, maxCells: maxCells) {
         endParagraph()
-        blocks.append(.table(table))
+        blocks.append(table)
       } else if paragraph.isEmpty, line.indent >= 4 {
         blocks.append(indentedCode(in: lines, from: &index))
       } else {
@@ -277,22 +285,25 @@ enum MarkdownParser {
   // MARK: - Tables
 
   private static func table(
-    in lines: ArraySlice<Line>, from index: inout Int
-  ) -> MarkdownTable? {
+    in lines: ArraySlice<Line>, from index: inout Int, maxCells: Int
+  ) -> MarkdownBlock? {
     guard lines[index].text.contains("|"), index + 1 < lines.endIndex,
       let alignments = alignments(lines[index + 1])
     else { return nil }
     let header = cells(lines[index])
     guard header.count == alignments.count else { return nil }
-    index += 2
-    var rows: [[String]] = []
-    while index < lines.endIndex, !lines[index].isBlank, lines[index].text.contains("|") {
-      var row = Array(cells(lines[index]).prefix(header.count))
-      row += Array(repeating: "", count: header.count - row.count)
-      rows.append(row)
-      index += 1
+    let rowLines = lines[(index + 2)...].prefix { !$0.isBlank && $0.text.contains("|") }
+    let source = lines[index..<rowLines.endIndex]
+    index = rowLines.endIndex
+    guard header.count <= maxTableColumns, header.count * (rowLines.count + 1) <= maxCells else {
+      let text = source.map(\.whole).joined(separator: "\n")
+      return .code(language: nil, text: text, isOpen: false)
     }
-    return MarkdownTable(alignments: alignments, header: header, rows: rows)
+    let rows = rowLines.map { line in
+      let row = Array(cells(line).prefix(header.count))
+      return row + Array(repeating: "", count: header.count - row.count)
+    }
+    return .table(MarkdownTable(alignments: alignments, header: header, rows: rows))
   }
 
   /// Reads the line under the header, for example `|:---|---:|`.

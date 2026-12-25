@@ -18,7 +18,8 @@ struct FailedActionCard: View {
       title: String(localized: "“\(failure.action.summary)” failed"), subtitle: agentTitle,
       message: failure.problem?.message ?? "", content: content, onOpenImage: onOpenImage
     ) {
-      if failure.action.canTryAgain {
+      // The same text stays too long.
+      if failure.action.canTryAgain, failure.problem != .tooLong {
         Button("Try again", action: onRetry)
           .disabled(!canRetry)
       }

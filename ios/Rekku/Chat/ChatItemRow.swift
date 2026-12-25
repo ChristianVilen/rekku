@@ -141,7 +141,7 @@ struct ItemDetailScreen: View {
   let onLoadDetail: () -> Void
 
   var body: some View {
-    DetailScreen(title: title, detail: model.detail)
+    DetailScreen(title: title, detail: model.detail, onLoadDetail: onLoadDetail)
       .onChange(of: model.detail == nil, initial: true) { _, isMissing in
         if isMissing { onLoadDetail() }
       }

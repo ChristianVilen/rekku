@@ -116,25 +116,25 @@ private struct ActivityLine: View {
 /// first words. Keep them in sync with `summary` in `server/internal/chasm/tools.go`. The first
 /// match counts.
 enum ActivitySymbol {
-  private static let toolSymbols: [(start: String, symbol: String)] = [
-    ("Searched the web", "globe"),
-    ("Fetched", "globe"),
-    ("Searched", "magnifyingglass"),
-    ("Read ", "doc.text"),
-    ("Edited", "pencil"),
-    ("Wrote", "square.and.pencil"),
-    ("Ran ", "terminal"),
-    ("Used the skill", "sparkles"),
-    ("Asked a question", "questionmark.bubble"),
-    ("Proposed a plan", "list.clipboard"),
-    ("Managed", "person.2"),
-    ("Called", "puzzlepiece.extension"),
+  private static let toolSymbols: [(starts: [String], symbol: String)] = [
+    (["Searched the web", "Searching the web", "Fetched", "Fetching"], "globe"),
+    (["Searched", "Searching"], "magnifyingglass"),
+    (["Read ", "Reading "], "doc.text"),
+    (["Edited", "Editing", "Tried to edit"], "pencil"),
+    (["Wrote", "Writing", "Tried to write"], "square.and.pencil"),
+    (["Ran ", "Running "], "terminal"),
+    (["Used the skill", "Using the skill"], "sparkles"),
+    (["Asked a question", "Asking a question"], "questionmark.bubble"),
+    (["Proposed a plan", "Proposing a plan"], "list.clipboard"),
+    (["Managed", "Managing"], "person.2"),
+    (["Called", "Calling"], "puzzlepiece.extension"),
   ]
 
   static func name(kind: ItemKind, text: String) -> String {
     switch kind {
     case .tool:
-      toolSymbols.first { text.hasPrefix($0.start) }?.symbol ?? "wrench.and.screwdriver"
+      toolSymbols.first { $0.starts.contains(where: text.hasPrefix) }?.symbol
+        ?? "wrench.and.screwdriver"
     case .reasoning: "brain"
     case .subagent: "person.2"
     default: "info.circle"

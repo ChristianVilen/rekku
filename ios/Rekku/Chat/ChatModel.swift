@@ -25,6 +25,8 @@ final class ChatModel {
   /// `true` when the server has items before the first one.
   private(set) var hasOlder = false
   private(set) var isLoadingOlder = false
+  /// `true` after `loadOlder` failed, until the next try or the next `chat`.
+  private(set) var hasOlderFailed = false
   /// Why the chat did not open, for example because the agent does not exist any more. `nil` while
   /// this device archives the agent: then the chat closes, and the error would show for a moment.
   var problem: String? { actions.isArchiving(agent) ? nil : openProblem }
@@ -107,12 +109,14 @@ final class ChatModel {
   func loadOlder() -> Bool {
     guard hasOlder, !isLoadingOlder, !waitsForChat else { return false }
     isLoadingOlder = true
+    hasOlderFailed = false
     Task {
       do {
         try await connection.loadOlder()
       } catch {
         logger.error("loadOlder failed: \(error.localizedDescription, privacy: .public)")
         isLoadingOlder = false
+        hasOlderFailed = true
       }
     }
     return true
@@ -196,7 +200,13 @@ final class ChatModel {
     case .prompt: sendPrompt(content, mode: mode)
     case .denyReason(let request): deny(request, reason: content.text)
     case .ownAnswer(let request):
-      answer(request, with: [QuestionAnswer(labels: [], text: content.text)])
+      // With several choices, the own words go together with the options that the owner chose.
+      answer(
+        request,
+        with: [
+          QuestionAnswer(
+            labels: draft.forms[request.request]?.answers.first?.labels ?? [], text: content.text)
+        ])
     case .blocked: false
     }
   }
@@ -315,6 +325,7 @@ final class ChatModel {
     case .chat(let chat) where chat.agent == agent:
       waitsForChat = false
       isLoadingOlder = false
+      hasOlderFailed = false
       show(chat.items, keepingOthers: false)
       hasOlder = chat.older
       hasLoaded = true

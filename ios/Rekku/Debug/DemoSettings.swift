@@ -217,6 +217,7 @@
           task("t-login", .command, "swift run LoginServer", seconds: 300),
           task("t-session", .subagent, "Look for other uses of the session", seconds: 90),
         ],
+        lateApprovalAgent: [task("t-oven", .command, "tail -f oven.log", seconds: 700)],
         queueAgent: [
           task("t-shop", .command, "python3 shop.py --port 8000", seconds: 40),
           task("t-fish", .subagent, "Find seven meals without fish", seconds: 20),
