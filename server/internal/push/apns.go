@@ -26,7 +26,10 @@ type Notification struct {
 	Agent      string
 	CollapseID string
 	ThreadID   string
-	Silent     bool
+	// Silent leaves out the sound.
+	Silent bool
+	// Passive keeps the screen dark.
+	Passive bool
 }
 
 // Client sends APNs push notifications over HTTP/2 using ES256 JWT auth.
@@ -97,6 +100,8 @@ func (c *Client) Send(ctx context.Context, deviceToken string, sandbox bool, n N
 	}
 	if n.Silent {
 		aps.Sound = ""
+	}
+	if n.Passive {
 		aps.InterruptionLevel = "passive"
 	}
 	header := http.Header{}

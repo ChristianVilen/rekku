@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -72,6 +73,9 @@ func newHarness(t *testing.T, devices ...pair.Device) *harness {
 			kind := "waiting"
 			if notif.Body == "Finished" {
 				kind = "done"
+			}
+			if want := kind == "done"; notif.Passive != want {
+				t.Errorf("%s push has Passive = %v, want %v", kind, notif.Passive, want)
 			}
 			push := sentPush{
 				at:     h.clock.Now().Sub(testStart),
@@ -323,6 +327,18 @@ func TestPushBody(t *testing.T) {
 				t.Errorf("body with a title = %q, want %q", got, tc.titled)
 			}
 		})
+	}
+}
+
+func TestPushBodyCutsALongTitle(t *testing.T) {
+	fits := strings.Repeat("ä", 200)
+	for _, tc := range []struct{ title, want string }{
+		{fits, "Done: " + fits},
+		{fits + "ä", "Done: " + strings.Repeat("ä", 199) + "…"},
+	} {
+		if got := formatBody(pushDone, protocol.Agent{Project: "rekku", Title: tc.title}); got != tc.want {
+			t.Errorf("body = %q, want %q", got, tc.want)
+		}
 	}
 }
 
@@ -866,15 +882,208 @@ func TestSendWhenAtMac(t *testing.T) {
 	h.wantSent(sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"})
 
 	h.away = true
-	h.set("a2", "waiting")
+	h.set("a1", "working", "a2", "waiting")
 	h.runUntil(2 * time.Minute)
 	h.wantSent(
 		sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"},
 		sentPush{at: 65 * time.Second, device: "A", agent: "a2", kind: "waiting"},
 		sentPush{at: 65 * time.Second, device: "B", agent: "a2", kind: "waiting"},
 	)
-	if h.awayChecks != 2 {
-		t.Errorf("away checks = %d, want 2", h.awayChecks)
+	// One for each push, and one at 35 s, while a1 still waited.
+	if h.awayChecks != 3 {
+		t.Errorf("away checks = %d, want 3", h.awayChecks)
+	}
+}
+
+func TestWaitingPushAfterTheOwnerLeavesTheMac(t *testing.T) {
+	atMacOnly := func(id string) pair.Device {
+		d := phone(id)
+		d.NotifyAlways = false
+		return d
+	}
+	waiting := func(at time.Duration, device, agent string) sentPush {
+		return sentPush{at: at, device: device, agent: agent, kind: "waiting"}
+	}
+	// start leaves a1 waiting since 5 s, while the owner uses the Mac. The
+	// next checks come at 35 s, 65 s, and so on.
+	start := func(t *testing.T, devices ...pair.Device) *harness {
+		h := newHarness(t, devices...)
+		h.set("a1", "working", "a2", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Second)
+		return h
+	}
+
+	t.Run("one time, to each device that did not get it", func(t *testing.T) {
+		h := start(t, atMacOnly("A"), phone("B"), atMacOnly("C"))
+		h.runUntil(40 * time.Second)
+		h.wantSent(waiting(5*time.Second, "B", "a1"))
+		h.away = true
+		h.runUntil(time.Hour)
+		h.wantSent(
+			waiting(5*time.Second, "B", "a1"),
+			waiting(65*time.Second, "A", "a1"),
+			waiting(65*time.Second, "C", "a1"),
+		)
+	})
+	t.Run("one away check for all agents", func(t *testing.T) {
+		h := start(t, atMacOnly("A"))
+		h.set("a2", "waiting")
+		h.runUntil(40 * time.Second)
+		// The first push of each agent, and the check at 35 s.
+		if h.awayChecks != 3 {
+			t.Errorf("away checks = %d, want 3", h.awayChecks)
+		}
+		h.away = true
+		h.runUntil(time.Hour)
+		if h.awayChecks != 4 {
+			t.Errorf("away checks = %d, want 4", h.awayChecks)
+		}
+		second := waiting(65*time.Second, "A", "a2")
+		second.silent = true
+		h.wantSent(waiting(65*time.Second, "A", "a1"), second)
+	})
+	t.Run("with the last reason", func(t *testing.T) {
+		h := start(t, atMacOnly("A"))
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Status: "waiting", Reason: protocol.ReasonQuestion}})
+		h.away = true
+		h.runUntil(time.Minute)
+		if len(h.notifs) != 1 || h.notifs[0].Body != "Has a question" {
+			t.Errorf("notifications = %+v, want one with the new reason", h.notifs)
+		}
+	})
+	t.Run("it starts the cooldown", func(t *testing.T) {
+		h := start(t, atMacOnly("A"))
+		h.away = true
+		h.runUntil(40 * time.Second)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(time.Hour)
+		h.wantSent(waiting(35*time.Second, "A", "a1"), waiting(95*time.Second, "A", "a1"))
+	})
+	t.Run("also a failed push that found the owner at the Mac", func(t *testing.T) {
+		h := newHarness(t, atMacOnly("A"))
+		h.away = true
+		h.sendErr["A"] = errNetwork
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Second)
+		h.away = false
+		h.sendErr["A"] = nil
+		h.runUntil(40 * time.Second)
+		h.away = true
+		h.runUntil(time.Hour)
+		h.wantSent(waiting(65*time.Second, "A", "a1"))
+	})
+	t.Run("also a held push that found the owner at the Mac", func(t *testing.T) {
+		h := newHarness(t, atMacOnly("A"))
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(30 * time.Second)
+		h.disconnect("A")
+		h.away = true
+		h.runUntil(time.Hour)
+		h.wantSent(waiting(time.Minute, "A", "a1"))
+	})
+	t.Run("held back while the app is open", func(t *testing.T) {
+		h := start(t, atMacOnly("A"))
+		h.n.SetDeviceActive("A", true)
+		h.away = true
+		h.runUntil(time.Minute)
+		h.wantSent()
+		h.disconnect("A")
+		h.wantSent(waiting(time.Minute, "A", "a1"))
+	})
+	t.Run("the app opens during the check", func(t *testing.T) {
+		h := start(t, atMacOnly("A"))
+		h.away = true
+		h.duringAway = func() { h.n.SetDeviceActive("A", true) }
+		h.runUntil(time.Minute)
+		h.wantSent()
+		h.disconnect("A")
+		h.wantSent(waiting(time.Minute, "A", "a1"))
+	})
+
+	for name, stop := range map[string]func(*harness){
+		"not for a new status":        func(h *harness) { h.set("a1", "working") },
+		"not after the agent is gone": func(h *harness) { h.drop("a1") },
+		"not after the owner acted":   func(h *harness) { h.n.ResetAgent("a1") },
+		"not after the app showed the event": func(h *harness) {
+			h.n.SetDeviceActive("A", true)
+			h.n.SetDeviceActive("A", false)
+		},
+		"not to a removed device": func(h *harness) { h.devices = nil },
+		"not after Close":         func(h *harness) { h.n.Close() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := start(t, atMacOnly("A"))
+			stop(h)
+			h.away = true
+			h.runUntil(time.Hour)
+			h.wantSent()
+			if h.awayChecks != 1 {
+				t.Errorf("away checks = %d, want only the first", h.awayChecks)
+			}
+		})
+		if name == "not to a removed device" {
+			continue // the check reads the devices before it asks the Mac
+		}
+		t.Run(name+", during the check", func(t *testing.T) {
+			h := start(t, atMacOnly("A"))
+			h.away = true
+			h.duringAway = func() { stop(h) }
+			h.runUntil(time.Hour)
+			h.wantSent()
+		})
+	}
+	t.Run("not for a done push", func(t *testing.T) {
+		h := newHarness(t, atMacOnly("A"))
+		h.set("a1", "working")
+		h.set("a1", "done")
+		h.runUntil(10 * time.Second)
+		h.away = true
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+}
+
+func TestDoneCooldownHoldsSecondPush(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.set("a1", "done")
+	h.runUntil(10 * time.Second)
+	h.set("a1", "working")
+	h.runUntil(20 * time.Second)
+	h.set("a1", "done")
+	h.runUntil(time.Hour)
+	h.wantSent(
+		sentPush{at: 8 * time.Second, device: "A", agent: "a1", kind: "done", silent: true},
+		sentPush{at: 188 * time.Second, device: "A", agent: "a1", kind: "done", silent: true},
+	)
+}
+
+func TestCooldownsWhenTheClockJumps(t *testing.T) {
+	for name, jump := range map[string]time.Duration{
+		"the Mac sleeps":      time.Hour,
+		"the clock goes back": -time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, phone("A"))
+			h.set("a1", "working")
+			h.set("a1", "waiting")
+			h.runUntil(10 * time.Second)
+			h.set("a1", "working")
+			h.clock.macSleep(jump)
+			h.set("a1", "waiting")
+			h.runUntil(jump + time.Minute)
+			want := []sentPush{
+				{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+				{at: jump + 15*time.Second, device: "A", agent: "a1", kind: "waiting"},
+			}
+			slices.SortFunc(want, func(a, b sentPush) int { return cmp.Compare(a.at, b.at) })
+			h.wantSent(want...)
+		})
 	}
 }
 
@@ -944,11 +1153,18 @@ func TestSameTokenGetsOnePush(t *testing.T) {
 	older, newer := phone("A"), phone("B")
 	newer.APNs.Token = older.APNs.Token
 	newer.LastSeen = testStart
-	h := newHarness(t, older, newer)
-	h.set("a1", "working")
-	h.set("a1", "waiting")
-	h.runUntil(time.Minute)
-	h.wantSent(sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"})
+	for name, devices := range map[string][]pair.Device{
+		"newer last":  {older, newer},
+		"newer first": {newer, older},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, devices...)
+			h.set("a1", "working")
+			h.set("a1", "waiting")
+			h.runUntil(time.Minute)
+			h.wantSent(sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"})
+		})
+	}
 }
 
 func TestNoSendsAfterClose(t *testing.T) {
