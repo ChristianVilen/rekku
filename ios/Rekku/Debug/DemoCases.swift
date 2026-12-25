@@ -119,7 +119,7 @@
                   QuestionOption(label: "Recipe of the day", description: "One photo and a name"),
                   QuestionOption(label: "Timers"),
                   QuestionOption(label: "Shopping list", description: "The next five things"),
-                ], multiple: true)
+                ], multiple: true, ownAnswer: true)
             ])),
         chat(
           queueAgent,
