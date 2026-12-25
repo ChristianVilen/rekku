@@ -47,9 +47,11 @@ private struct WelcomeHeader: View {
       Text(verbatim: "Rekku")
         .font(.largeTitle.bold())
         .foregroundStyle(Theme.strong)
-      Text("Run `rekku pair` on your Mac. Then scan the QR code that it shows.")
-        .multilineTextAlignment(.center)
-        .foregroundStyle(Theme.muted)
+      Text(
+        "Click the Rekku icon in the menu bar of your Mac, then **Pair New Device…**, and scan the QR code that it shows."
+      )
+      .multilineTextAlignment(.center)
+      .foregroundStyle(Theme.muted)
     }
     .padding(.top, 24)
   }
