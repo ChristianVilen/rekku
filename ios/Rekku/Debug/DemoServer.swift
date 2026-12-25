@@ -51,6 +51,11 @@
     /// - `-demoRefuseSettings`: Chasm refuses each change of the model, the effort, and the mode.
     /// - `-demoFailModels`: in **New agent**, each second load of the models fails, starting with the
     ///   first.
+    /// - `-demoOpen <agent>`: opens the chat of this agent at the start, for example `a-oven`.
+    /// - `-demoApprovalAfter <seconds>`: how long the agent "Compare the oven logs" (`a-oven`) works
+    ///   in its open chat before it asks for an approval. The normal time is 5 seconds.
+    /// - `-demoRepeatApprovals`: this agent adds items and asks again and again, and the "Mac"
+    ///   answers each request after 2 seconds.
     /// - `-demoDictation`: dictation "hears" invented words, because the simulator has no speech
     ///   recognition.
     static func demoIfRequested() -> AppModel? {
@@ -62,7 +67,7 @@
           .flatMap(Double.init)
           .map(Duration.seconds)
       }
-      return demo(
+      let model = demo(
         options: DemoMac.Options(
           stallAfter: seconds(after: "-demoStallAfter"),
           outdatedAfter: seconds(after: "-demoOutdatedAfter"),
@@ -76,7 +81,15 @@
           removesWorktree: arguments.contains("-demoRemoveWorktree"),
           failsChanges: arguments.contains("-demoFailChanges"),
           refusesSettings: arguments.contains("-demoRefuseSettings"),
-          failsModels: arguments.contains("-demoFailModels")))
+          failsModels: arguments.contains("-demoFailModels"),
+          approvalAfter: seconds(after: "-demoApprovalAfter") ?? .seconds(5),
+          repeatsApprovals: arguments.contains("-demoRepeatApprovals")))
+      if let index = arguments.firstIndex(of: "-demoOpen"),
+        let agent = arguments.dropFirst(index + 1).first
+      {
+        model.pendingLink = .agent(AgentID(rawValue: agent))
+      }
+      return model
     }
   }
 

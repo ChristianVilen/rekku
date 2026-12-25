@@ -11,6 +11,8 @@
     static let queueAgent = AgentID(rawValue: "a-menu")
     /// Its requests come and go "on the Mac", see `playMacAnswers`.
     static let macAnswersAgent = AgentID(rawValue: "a-timer-sound")
+    /// It asks for an approval under a long reply, see `playLateApproval`.
+    static let lateApprovalAgent = AgentID(rawValue: "a-oven")
     static let imagesAgent = AgentID(rawValue: "a-drawings")
     /// It never got a prompt.
     static let emptyAgent = AgentID(rawValue: "a-empty")
@@ -38,6 +40,7 @@
         agent(
           choicesAgent, "widgets", .waiting, .question, minutes: 9, title: "Add home widgets"),
         agent(macAnswersAgent, "timer-sound", .working, minutes: 1, title: "Play a timer sound"),
+        agent(lateApprovalAgent, "oven", .working, minutes: 8, title: "Compare the oven logs"),
         agent(queueAgent, "menu", .working, minutes: 5, title: "Plan the menu of a week"),
         agent(markdownAgent, "recipes", .idle, minutes: 1500, title: "Compare the recipes"),
         agent(
@@ -139,6 +142,24 @@
             (.prompt, "Play a sound when a timer ends."),
             (.reply, "My requests come and go here, as if you answer them on the Mac."),
           ], isWorking: true),
+        chat(
+          lateApprovalAgent,
+          (1...25).flatMap { number -> [(ItemKind, String)] in
+            [
+              (.prompt, "Look at the log of day \(number)."),
+              (.reasoning, "Day \(number) has **two** peaks."),
+              (.tool, "Read oven-\(number).log"),
+              (.tool, "Ran python3 tools/peaks.py oven-\(number).log"),
+              (
+                .reply,
+                "Day \(number) is fine. The oven needs \(number + 9) minutes to get hot, and it "
+                  + "keeps its heat for the whole time.\n\n- The door was open two times.\n"
+                  + "- The fan did not stop."
+              ),
+            ]
+          } + [
+            (.prompt, "Compare all days."), (.tool, "Read all.log"), (.reply, lateReply),
+          ], isWorking: true),
         imagesChat(),
         chat(emptyAgent, []),
         chat(
@@ -222,6 +243,47 @@
         return nil
       }
     }
+
+    static let lateCommand = "python3 tools/bake.py --program country-bread --heat 250"
+
+    static func lateApproval(step: Int) -> OpenRequest {
+      OpenRequest(
+        request: RequestID(rawValue: "r-oven-\(step)"), kind: .approval, title: "Run a command",
+        sections: [DetailSection(title: "Command", format: .code, text: lateCommand)],
+        always: "python3 tools/bake.py *", takesReason: true)
+    }
+
+    /// Higher than the screen of an iPad together with the request.
+    static let lateReply = """
+      I read the logs of all days. The oven gets hot slowly in the morning, and the second half of \
+      the month is better than the first one. The reason is the **new seal** of the door, see \
+      `seal.md`.
+
+      | Week | Time to 250 °C | Highest | Door |
+      |:--|--:|--:|:--|
+      | 1 | 14 min | 262 °C | Open two times, one time for four minutes |
+      | 2 | 13 min | 259 °C | Open one time |
+      | 3 | 11 min | 254 °C | Closed |
+      | 4 | 10 min | 252 °C | Closed |
+
+      ## What I would do
+
+      1. **Start the oven earlier.** Ten minutes are not enough in the first week, and the bread \
+      gets a pale crust when the stone is still cold.
+      2. **Bake the country bread first.** It needs the highest heat, and the oven has it only at \
+      the start.
+      3. **Keep the door closed.** Each opening costs about 20 °C.
+         - Use the light to look at the bread.
+         - Turn the tray only one time.
+
+      ## What is still open
+
+      - The log of day 12 has a hole of three hours.
+      - The fan makes a noise, but the heat is stable.
+      - I do not know the weight of the stone.
+
+      I start one program now, to see if the new times are right. It runs for about a minute.
+      """
 
     private static let longCommand =
       "python3 tools/resize.py --quality 80 --folder photos/breakfast \\\n"
