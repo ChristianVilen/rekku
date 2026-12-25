@@ -4,7 +4,7 @@
 
   /// What a setup of the demo makes: an agent with its first prompt.
   struct DemoSetupJob {
-    let projectName: String
+    let project: ProjectID
     let branch: String
     let kind: AgentKind
     let text: String
@@ -29,7 +29,7 @@
       }
       return [
         project("weather-app", .claude), project("notes-server", .agy), project("garden", .claude),
-        project("travel-blog", nil, worktrees: false), project("cookbook", .claude),
+        otherGarden, project("travel-blog", nil, worktrees: false), project("cookbook", .claude),
         project("bird-watch", nil),
       ]
     }
@@ -59,13 +59,13 @@
     static func makeSetupJobs() -> [SetupID: DemoSetupJob] {
       [
         SetupID(rawValue: "s-harvest"): DemoSetupJob(
-          projectName: "garden", branch: "harvest", kind: .claude,
+          project: ProjectID(rawValue: "p-garden"), branch: "harvest", kind: .claude,
           text: "Count the apples of each tree."),
         SetupID(rawValue: "s-share"): DemoSetupJob(
-          projectName: "notes-server", branch: "share-links", kind: .agy,
+          project: ProjectID(rawValue: "p-notes-server"), branch: "share-links", kind: .agy,
           text: "Share a note with a link."),
         SetupID(rawValue: "s-birds"): DemoSetupJob(
-          projectName: "bird-watch", branch: "nest-map", kind: .claude,
+          project: ProjectID(rawValue: "p-bird-watch"), branch: "nest-map", kind: .claude,
           text: "Show the nests on a map."),
       ]
     }
@@ -97,13 +97,13 @@
       }
       projects[index].kind = message.kind
       sendToAll(.projects(ProjectList(projects: projects)))
-      let name = projects[index].name
       let starter = options.forgetsStarts ? nil : message.action
       guard message.place == .worktree else {
         Task {
           try? await Task.sleep(for: .seconds(1))
           addAgent(
-            project: name, branch: "main", isMain: true, kind: message.kind, startedBy: starter)
+            project: message.project, branch: "main", isMain: true, kind: message.kind,
+            startedBy: starter)
         }
         return
       }
@@ -111,13 +111,14 @@
       let branch = words.prefix(3).joined(separator: "-")
       let id = SetupID(rawValue: message.action.rawValue)
       setupJobs[id] = DemoSetupJob(
-        projectName: name, branch: branch, kind: message.kind, text: message.text ?? "",
+        project: message.project, branch: branch, kind: message.kind, text: message.text ?? "",
         images: message.images, startedBy: starter, model: message.model, effort: message.effort,
         fails: options.stopsSetup)
       setups.append(
         Setup(
-          setup: id, attempt: AttemptID(rawValue: message.action.rawValue), project: name,
-          branch: branch, state: .running, step: "Create the worktree",
+          setup: id, attempt: AttemptID(rawValue: message.action.rawValue),
+          project: projects[index].name, branch: branch, state: .running,
+          step: "Create the worktree",
           since: Int(Date.now.timeIntervalSince1970)))
       runSetup(id)
     }
@@ -179,7 +180,7 @@
             return
           }
           let agent = addAgent(
-            project: job.projectName, branch: job.branch, isMain: false, kind: job.kind,
+            project: job.project, branch: job.branch, isMain: false, kind: job.kind,
             startedBy: job.startedBy, model: job.model, effort: job.effort)
           update(id) {
             $0.agent = agent
@@ -247,19 +248,20 @@
 
     @discardableResult
     private func addAgent(
-      project: String, branch: String, isMain: Bool, kind: AgentKind, startedBy: ActionID?,
+      project: ProjectID, branch: String, isMain: Bool, kind: AgentKind, startedBy: ActionID?,
       model: String? = nil, effort: String? = nil
     ) -> AgentID {
       let id = AgentID(rawValue: "a-new-\(makeNumber())")
       var agent = Agent(
-        agent: id, project: project, worktree: branch, branch: branch, status: .idle,
+        agent: id, project: projects.first { $0.project == project }?.name ?? "",
+        projectId: project, worktree: branch, branch: branch, status: .idle,
         since: Int(Date.now.timeIntervalSince1970), kind: kind,
         model: kind == .agy ? "Gemini" : "Claude Opus", main: isMain, startedBy: startedBy)
       let settings = Self.makeSettings(of: agent, model: model, effort: effort)
       self.settings[id] = settings
       agent.model = settings.models.first { $0.model == settings.model.now }?.name
       chats[id] = Conversation(items: [], state: ChatState(agent: id, requests: [], queued: []))
-      let last = agents.lastIndex { $0.project == project }
+      let last = agents.lastIndex { $0.projectId == project }
       agents.insert(agent, at: last.map { $0 + 1 } ?? agents.endIndex)
       sendAgents()
       return id

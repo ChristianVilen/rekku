@@ -2,11 +2,12 @@ import RekkuProtocol
 import SwiftUI
 
 /// The model, the effort, and the mode of one agent. Each has a page with its values, where one tap
-/// changes it.
+/// changes it. Below them are the limits of the plan.
 struct AgentSettingsSheet: View {
   let settings: AgentSettingsModel
   let agentTitle: String
   let kind: AgentKind?
+  let usage: PlanUsage?
   let canAct: Bool
 
   @State private var path: [SettingPage] = []
@@ -14,7 +15,7 @@ struct AgentSettingsSheet: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      SettingsOverview(settings: settings, canAct: canAct)
+      SettingsOverview(settings: settings, usage: usage, canAct: canAct)
         .navigationTitle("Agent settings")
         .navigationSubtitle(Text(verbatim: agentTitle))
         .navigationBarTitleDisplayMode(.inline)
@@ -62,6 +63,7 @@ private enum SettingPage {
 
 private struct SettingsOverview: View {
   let settings: AgentSettingsModel
+  let usage: PlanUsage?
   let canAct: Bool
 
   var body: some View {
@@ -94,6 +96,7 @@ private struct SettingsOverview: View {
         }
         .themedRows()
       }
+      if let usage { UsageSection(plan: usage) }
     }
     .listStyle(.insetGrouped)
     .themedForm()
