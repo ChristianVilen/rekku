@@ -44,8 +44,9 @@ type Server struct {
 
 // Start joins the tailnet as the device rekku, with the tsnet state in dir,
 // and opens the HTTPS listener. If the state is not logged in, tsnet prints
-// a login URL, gives it to onSignIn, and Start waits for the login until ctx
-// ends. The WebSocket connections use hub. verbose turns on the tsnet logs.
+// a login URL, and Start gives the URL to onSignIn and waits for the login
+// until ctx ends. The WebSocket connections use hub. verbose turns on the
+// tsnet logs.
 func Start(ctx context.Context, dir string, store *pair.Store, hub *Hub, onSignIn func(url string), verbose bool) (*Server, error) {
 	ts := &tsnet.Server{Hostname: "rekku", Dir: dir, Logf: func(string, ...any) {}, UserLogf: logOnce()}
 	if verbose {
