@@ -27,6 +27,8 @@ type index struct {
 	jobs *jobs
 	// ops are the operations on worktrees that run or stopped, by ID.
 	ops map[string]worktreeOp
+	// usage is how much of the owner's plans is used, from the Daemon row.
+	usage []protocol.UsagePlan
 	// phoneActions are the actions of the newAgent messages, and startedBy
 	// gives the action of each agent that they started. Chasm does not mark
 	// such an agent, so both stay when the rows go.
@@ -121,6 +123,7 @@ func (x *index) clear() {
 	x.projects = map[string]project{}
 	x.worktrees = map[worktreeKey]worktree{}
 	x.ops = map[string]worktreeOp{}
+	x.usage = []protocol.UsagePlan{}
 }
 
 // apply takes a message of the Index topic, and reports whether it can have
@@ -199,14 +202,18 @@ func (x *index) upsert(row variant) bool {
 		x.worktrees[w.worktreeKey] = w
 	case "Daemon":
 		var d struct {
-			Phase variant `json:"phase"`
+			Phase variant        `json:"phase"`
+			Usage []harnessUsage `json:"usage"`
 		}
 		if decode(row.body, &d) != nil || d.Phase.name == "" {
 			x.log.skip("index row", row.name)
 			return false
 		}
-		x.phase = d.Phase
-		return false // The phase is not a part of the lists.
+		x.phase = d.Phase // It is not a part of the lists.
+		usage := usagePlans(d.Usage, x.log)
+		changed := !reflect.DeepEqual(x.usage, usage)
+		x.usage = usage
+		return changed
 	case "WorktreeOp":
 		var o worktreeOp
 		if decode(row.body, &o) != nil || o.ID == "" {
@@ -253,8 +260,8 @@ func (x *index) remove(key variant) bool {
 }
 
 var harnessKinds = map[string]protocol.AgentKind{
-	"Claude": protocol.KindClaude,
-	"Agy":    protocol.KindAgy,
+	claudeHarness: protocol.KindClaude,
+	agyHarness:    protocol.KindAgy,
 }
 
 // forPhone reports whether s is an agent that the phone can show, archived or
@@ -327,6 +334,9 @@ func (x *index) agent(s session, c *card) protocol.Agent {
 		Main:        w.Main,
 		Added:       w.Diff.Added,
 		Deleted:     w.Diff.Deleted,
+	}
+	if c.known {
+		a.ProjectID = c.project
 	}
 	for _, sub := range s.Subagents {
 		a.Subagents = append(a.Subagents, protocol.Subagent{

@@ -16,10 +16,10 @@ const (
 
 // writeQueue holds outbound messages for one connection and dequeues them in
 // strict priority order: answers to requests, then latest-wins state (chasm,
-// agents, projects, setups, awake), then chat messages. Answers and chat messages keep their
-// own order. The two lanes are not channels, because one lock over all of them
-// guarantees that an answer goes out before a chat message that was queued
-// after it.
+// agents, projects, setups, usage, awake), then chat messages. Answers and chat
+// messages keep their own order. The two lanes are not channels, because one
+// lock over all of them guarantees that an answer goes out before a chat
+// message that was queued after it.
 type writeQueue struct {
 	mu           sync.Mutex
 	control      [][]byte
@@ -28,6 +28,7 @@ type writeQueue struct {
 	agents       []byte
 	projects     []byte
 	setups       []byte
+	usage        []byte
 	awake        []byte
 	chat         [][]byte
 	chatCap      int
@@ -128,6 +129,7 @@ func (q *writeQueue) setChasm(data []byte)    { q.set(&q.chasm, data) }
 func (q *writeQueue) setAgents(data []byte)   { q.set(&q.agents, data) }
 func (q *writeQueue) setProjects(data []byte) { q.set(&q.projects, data) }
 func (q *writeQueue) setSetups(data []byte)   { q.set(&q.setups, data) }
+func (q *writeQueue) setUsage(data []byte)    { q.set(&q.usage, data) }
 func (q *writeQueue) setAwake(data []byte)    { q.set(&q.awake, data) }
 
 func (q *writeQueue) set(slot *[]byte, data []byte) {
@@ -145,7 +147,7 @@ func (q *writeQueue) takeState() ([]byte, bool) {
 }
 
 func (q *writeQueue) takeStateLocked() ([]byte, bool) {
-	for _, slot := range []*[]byte{&q.chasm, &q.agents, &q.projects, &q.setups, &q.awake} {
+	for _, slot := range []*[]byte{&q.chasm, &q.agents, &q.projects, &q.setups, &q.usage, &q.awake} {
 		if data := *slot; data != nil {
 			*slot = nil
 			return data, true

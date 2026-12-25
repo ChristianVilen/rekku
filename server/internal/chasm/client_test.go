@@ -2,10 +2,13 @@ package chasm
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -204,6 +207,7 @@ type clientTest struct {
 	lists    [][]protocol.Agent
 	projects [][]protocol.Project
 	setups   [][]protocol.Setup
+	usage    [][]protocol.UsagePlan
 }
 
 func newClientTest(t *testing.T, change func(*Client)) *clientTest {
@@ -240,6 +244,11 @@ func newClientTest(t *testing.T, change func(*Client)) *clientTest {
 			defer ct.mu.Unlock()
 			ct.setups = append(ct.setups, list)
 		},
+		OnUsage: func(list []protocol.UsagePlan) {
+			ct.mu.Lock()
+			defer ct.mu.Unlock()
+			ct.usage = append(ct.usage, list)
+		},
 	})
 	ct.client.backoffMin = 5 * time.Millisecond
 	ct.client.backoffMax = 20 * time.Millisecond
@@ -265,6 +274,21 @@ func (ct *clientTest) start() {
 		}
 	})
 	ct.t.Cleanup(ct.stop)
+}
+
+// captureLog returns what the test logs. slog.SetDefault also changes the
+// output and the flags of the package log.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var out bytes.Buffer
+	logger, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	return &out
 }
 
 // write puts a file into the directory of the fake bridge.

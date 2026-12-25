@@ -1,10 +1,8 @@
 package chasm
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -146,11 +144,7 @@ func (ct *clientTest) previews() (lists int, previews []protocol.AgentPreview) {
 const jobsSub = 3
 
 func TestClientPublishesOnlyNewPreviews(t *testing.T) {
-	var out bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(old)
-
+	out := captureLog(t)
 	ct := newClientTest(t, nil)
 	ct.start()
 	ct.connected()

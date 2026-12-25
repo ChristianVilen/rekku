@@ -18,7 +18,7 @@ import (
 const (
 	// answerTimeout is how long the server waits for Chasm before a request of
 	// the phone fails. Keep it shorter than requestTimeout in
-	// ServerConnection.swift.
+	// ServerSocket.swift.
 	answerTimeout = 10 * time.Second
 	// actionLife is longer than the 60 seconds in which the phone sends an
 	// action again.
@@ -53,6 +53,7 @@ type Config struct {
 	OnAgents   func([]protocol.Agent)
 	OnProjects func([]protocol.Project)
 	OnSetups   func([]protocol.Setup)
+	OnUsage    func([]protocol.UsagePlan)
 }
 
 // Client is the connection to Chasm. It runs one bridge process, and starts
@@ -73,11 +74,12 @@ type Client struct {
 	mu    sync.Mutex
 	state protocol.Chasm
 	index *index
-	// agents, projects, and setups are what the callbacks got last. listed is
-	// true after the first time.
+	// agents, projects, setups, and usage are what the callbacks got last.
+	// listed is true after the first time.
 	agents   []protocol.Agent
 	projects []protocol.Project
 	setups   []protocol.Setup
+	usage    []protocol.UsagePlan
 	listed   bool
 	proc     *process // nil while no bridge runs
 	// lastID is the last ID of a subscription or a fetch. The next process
@@ -361,7 +363,8 @@ func (c *Client) updateLocked() []func() {
 	var calls []func()
 	calls = appendNew(calls, first, &c.agents, c.index.agents(), c.cfg.OnAgents)
 	calls = appendNew(calls, first, &c.projects, c.index.listProjects(), c.cfg.OnProjects)
-	return appendNew(calls, first, &c.setups, c.index.setups(), c.cfg.OnSetups)
+	calls = appendNew(calls, first, &c.setups, c.index.setups(), c.cfg.OnSetups)
+	return appendNew(calls, first, &c.usage, c.index.usage, c.cfg.OnUsage)
 }
 
 // appendNew adds a call of take with list to calls, unless list is what take

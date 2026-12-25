@@ -88,8 +88,8 @@ func TestAgentStatus(t *testing.T) {
 			if a.Status != tt.status || a.Reason != tt.reason || since != tt.since {
 				t.Errorf("status = %s %s since %d, want %s %s since %d", a.Status, a.Reason, since, tt.status, tt.reason, tt.since)
 			}
-			if a.Project != "sub" || a.Worktree != "sub" {
-				t.Errorf("project %q, worktree %q", a.Project, a.Worktree)
+			if a.Project != "sub" || a.ProjectID != "" || a.Worktree != "sub" {
+				t.Errorf("project %q (%q), worktree %q", a.Project, a.ProjectID, a.Worktree)
 			}
 		})
 	}
@@ -206,7 +206,7 @@ func TestAgentWorktree(t *testing.T) {
 			"subagents":[{"task":"a","title":"Check the reports","started_ms":5000,"needs_approval":true},{"task":"b","title":"Read the data"}]`))
 	started := int64(5)
 	want := []protocol.Agent{{
-		Agent: testAgent, Project: "Project X", Worktree: "fix-it", Branch: "fix/it", Status: "idle",
+		Agent: testAgent, Project: "Project X", ProjectID: "p", Worktree: "fix-it", Branch: "fix/it", Status: "idle",
 		Kind: "claude", Model: "opus", Uncommitted: true, Commits: 3,
 		Main: true, Added: 114, Deleted: 31,
 		Subagents: []protocol.Subagent{{Title: "Check the reports", Since: &started, Approval: true}, {Title: "Read the data"}},
