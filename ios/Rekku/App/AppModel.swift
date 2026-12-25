@@ -403,10 +403,13 @@ final class AppModel {
     isActive = true
     endBackgroundGrace()
     push.refreshAuthorizationStatus()
-    if let tailnet, currentHost != nil, tailnet.state != .signedOut {
-      tailnet.start()
+    if let tailnet {
+      if currentHost != nil, tailnet.state != .signedOut {
+        tailnet.start()
+        updateSignInSheet()
+      }
+      // Also without a paired Mac, because the next pairing uses the same node.
       tailnet.verifyLoopback()
-      updateSignInSheet()
     }
     if canConnectToServer {
       connection?.resume()
