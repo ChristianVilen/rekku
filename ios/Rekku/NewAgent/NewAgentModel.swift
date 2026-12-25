@@ -274,9 +274,8 @@ final class NewAgentModel {
       {
         forget(start.id)
         if start.request.sendsPromptLater {
-          let settings = start.request.settings.map { outbox.send(.agent(agent.agent, $0)) }
-          outbox.send(
-            .agent(agent.agent, .prompt(start.request.prompt, mode: .steer)), ifWorked: settings)
+          for setting in start.request.settings { outbox.send(setting, to: agent.agent) }
+          outbox.send(.prompt(start.request.prompt, mode: .steer), to: agent.agent)
         }
         if start.opensChat, !start.isLate { agentToOpen = agent.agent }
       } else if let setup {

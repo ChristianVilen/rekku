@@ -34,13 +34,15 @@ final class ActionOutbox {
     case notSent
     /// The server refused the action, for the reason in the message.
     case refused(String)
-    /// The first prompt of a new agent did not go out, because a setting before it failed.
+    /// The prompt did not go out, because a setting that the owner chose before it failed.
     case settingFailed
+    case tooLong
 
     var message: String {
       switch self {
       case .settingFailed:
-        "Not sent, because the agent did not get the model or the effort that you chose."
+        "Not sent, because the agent did not get the model, the effort, or the mode that you chose."
+      case .tooLong: "Not sent, because the text is longer than 256 KiB. Make it shorter."
       case .notSent: "No answer from the Mac. It may not have arrived."
       case .refused(let message): message
       }
@@ -72,6 +74,9 @@ final class ActionOutbox {
 
   /// The protocol allows no new try after this time.
   private static let lifetime: Duration = .seconds(60)
+  /// The server refuses a longer prompt. It has no such limit for the reason of **Deny** and for an
+  /// own answer, but it closes the socket after a message of more than 1 MiB.
+  private static let maxTextBytes = 256 << 10
 
   init(connection: ServerConnection) {
     self.connection = connection
@@ -85,12 +90,17 @@ final class ActionOutbox {
     send(.agent(agent, content)).task
   }
 
-  /// When one of `settings` fails, the action does not go out and fails too.
+  /// A prompt fails too when a setting of its agent that is still on its way fails.
   @discardableResult
-  func send(_ action: OutgoingAction, ifWorked settings: [Delivery] = []) -> Delivery {
+  func send(_ action: OutgoingAction) -> Delivery {
+    let settings = settingsOnTheirWay(before: action)
     let entry = Entry(id: .makeULID(), action: action)
     removeFailures(replacedBy: entry)
     entries.append(entry)
+    if let text = action.ownContent?.text, text.utf8.count > Self.maxTextBytes {
+      fail(entry, with: .tooLong)
+      return Delivery(id: entry.id, task: Task { false })
+    }
 
     // These actions of one agent wait for each other. Otherwise a retry could put the second one
     // before the first.
@@ -103,7 +113,7 @@ final class ActionOutbox {
     let task = Task { [weak self] in
       _ = await previous?.value
       for setting in settings {
-        guard await setting.task.value else {
+        guard await setting.value else {
           self?.fail(entry, with: .settingFailed)
           return false
         }
@@ -112,6 +122,16 @@ final class ActionOutbox {
     }
     tasks[entry.id] = task
     return Delivery(id: entry.id, task: task)
+  }
+
+  private func settingsOnTheirWay(before action: OutgoingAction) -> [Task<Bool, Never>] {
+    guard case .agent(let agent, .prompt) = action else { return [] }
+    return entries.compactMap { entry in
+      guard entry.problem == nil, entry.action.agent == agent,
+        entry.action.content?.isSetting == true
+      else { return nil }
+      return tasks[entry.id]
+    }
   }
 
   private func removeFailures(replacedBy entry: Entry) {
