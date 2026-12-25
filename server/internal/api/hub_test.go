@@ -1,14 +1,22 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/coder/websocket"
+
+	"rekku/internal/pair"
 	"rekku/internal/protocol"
 )
 
@@ -263,6 +271,100 @@ func TestHubLeavesOutEndedLimits(t *testing.T) {
 		want("the end of a limit", early, "")
 		want("a later connection", connect(), fmt.Sprintf(`{"type":"usage","plans":[{"kind":"claude","at":1,"windows":[`+
 			`{"span":"sevenDays","used":1,"ends":%d}]},{"kind":"agy","at":2,"windows":[]}]}`, now+120))
+	})
+}
+
+// newPipePhone pairs a phone and opens its WebSocket without a network.
+func newPipePhone(t *testing.T) (*Server, pair.Device, *websocket.Conn) {
+	t.Helper()
+	store, err := pair.Open(filepath.Join(t.TempDir(), "devices.json"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _ := store.NewCode()
+	d, token, err := store.Redeem(code, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{store: store, hub: NewHub(nil)}
+	ln := newPipeListener()
+	srv := &http.Server{Handler: s.requireDevice(http.HandlerFunc(s.handleWS))}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	ws, _, err := websocket.Dial(t.Context(), "http://rekku/", &websocket.DialOptions{
+		HTTPClient: &http.Client{Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return ln.dial(ctx) },
+		}},
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ws.CloseNow() })
+	hello := fmt.Sprintf(`{"type":"hello","protocol":%d,"app":"test"}`, protocol.Version)
+	if err := ws.Write(t.Context(), websocket.MessageText, []byte(hello)); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 { // welcome, chasm, awake
+		if _, _, err := ws.Read(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s, d, ws
+}
+
+func TestRemovedDeviceSendsNoMoreCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, d, ws := newPipePhone(t)
+		s.hub.mu.Lock()
+		var c *conn
+		for c = range s.hub.conns {
+		}
+		s.hub.mu.Unlock()
+		answers := func() int {
+			synctest.Wait()
+			c.queue.mu.Lock()
+			defer c.queue.mu.Unlock()
+			return len(c.queue.control)
+		}
+		send := func() {
+			t.Helper()
+			if err := ws.Write(t.Context(), websocket.MessageText, []byte(`{"type":"appState","id":1,"active":true}`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// The phone reads nothing, so this write holds the lock that the close
+		// frame needs, and each answer stays in the queue.
+		c.queue.enqueueChat(t.Context(), make([]byte, 1<<20))
+		synctest.Wait()
+		send()
+		if n := answers(); n != 1 {
+			t.Fatalf("%d answers before the removal, want 1", n)
+		}
+		if err := s.store.Remove(d.ID); err != nil {
+			t.Fatal(err)
+		}
+		s.hub.CloseDevice(d.ID)
+		send()
+		if n := answers(); n != 1 {
+			t.Errorf("the server answered a removed device")
+		}
+	})
+}
+
+func TestRemovedDeviceGetsTheReason(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, d, ws := newPipePhone(t)
+		if err := s.store.Remove(d.ID); err != nil {
+			t.Fatal(err)
+		}
+		s.hub.CloseDevice(d.ID)
+		_, _, err := ws.Read(t.Context())
+		var end websocket.CloseError
+		if !errors.As(err, &end) || end.Code != websocket.StatusPolicyViolation || end.Reason != "device removed" {
+			t.Errorf("the connection ended with %v", err)
+		}
 	})
 }
 

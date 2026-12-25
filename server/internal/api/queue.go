@@ -6,8 +6,8 @@ import (
 )
 
 const (
-	// controlQueue holds the answers to requests (ok, error, itemDetail)
-	// separately from chat messages, so an answer never waits behind them.
+	// controlQueue holds the answers to requests separately from chat
+	// messages, so an answer never waits behind them.
 	controlQueue = 64
 	// chatQueue is small, so that a slow phone soon stops the pump. The
 	// chat then joins its changes, and the phone gets only the latest.

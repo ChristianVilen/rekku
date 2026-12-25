@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	"rekku/internal/pair"
@@ -47,15 +48,12 @@ func Listen(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-// Server answers the requests on the control socket.
+// Server answers the requests on the control socket. Until SetRunning, it
+// answers only CmdStatus and calls none of the functions but ChasmStatus.
 type Server struct {
 	Store   *pair.Store
 	Version string
 	Started time.Time
-	// Host is the HTTPS name of the server, rekku.<tailnet>.ts.net.
-	Host string
-	// Owner is the Tailscale login of the owner.
-	Owner string
 	// DeviceRemoved, if not nil, is called with the ID of each device that
 	// CmdRemoveDevice removes.
 	DeviceRemoved func(id string)
@@ -66,18 +64,49 @@ type Server struct {
 	// ChasmStatus, if not nil, gives the state of the connection to Chasm
 	// for CmdStatus.
 	ChasmStatus func() (state, message string)
+
+	mu        sync.Mutex
+	running   bool
+	signInURL string
+	host      string
+	owner     string
+}
+
+// SetSignInURL takes the link that signs the server in to Tailscale.
+func (s *Server) SetSignInURL(url string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.signInURL = url
+}
+
+// SetRunning ends the start of the server. host is its HTTPS name,
+// rekku.<tailnet>.ts.net, and owner is the Tailscale login of the owner.
+func (s *Server) SetRunning(host, owner string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running, s.host, s.owner = true, host, owner
 }
 
 // Serve answers requests on ln until ln is closed.
 func (s *Server) Serve(ln net.Listener) error {
+	var delay time.Duration
 	for {
 		conn, err := ln.Accept()
 		if errors.Is(err, net.ErrClosed) {
 			return nil
 		}
+		// For example too many open files. net/http waits in the same way.
+		var temporary interface{ Temporary() bool }
+		if errors.As(err, &temporary) && temporary.Temporary() {
+			delay = min(max(2*delay, 5*time.Millisecond), time.Second)
+			slog.Warn("control socket: accept failed; trying again", "err", err, "delay", delay)
+			time.Sleep(delay)
+			continue
+		}
 		if err != nil {
 			return err
 		}
+		delay = 0
 		go s.handle(conn)
 	}
 }
@@ -111,15 +140,25 @@ func failure(message string) replyHeader {
 }
 
 func (s *Server) answer(req Request) any {
+	s.mu.Lock()
+	running, signInURL, host, owner := s.running, s.signInURL, s.host, s.owner
+	s.mu.Unlock()
+	if !running && req.Cmd != CmdStatus {
+		return failure("The rekku server is still starting. It waits for Tailscale.")
+	}
 	switch req.Cmd {
 	case CmdStatus:
 		st := Status{
+			State:   StateRunning,
 			Version: s.Version,
 			PID:     os.Getpid(),
 			Started: wireTime(s.Started),
-			Host:    s.Host,
-			Owner:   s.Owner,
+			Host:    host,
+			Owner:   owner,
 			Devices: len(s.Store.Devices()),
+		}
+		if !running {
+			st.State, st.SignInURL = StateStarting, signInURL
 		}
 		if s.ChasmStatus != nil {
 			st.Chasm, st.ChasmMessage = s.ChasmStatus()
@@ -134,7 +173,7 @@ func (s *Server) answer(req Request) any {
 		return struct {
 			replyHeader
 			PairCode
-		}{okReply, PairCode{Code: code, Expires: wireTime(expires), URL: pairURL(s.Host, code)}}
+		}{okReply, PairCode{Code: code, Expires: wireTime(expires), URL: pairURL(host, code)}}
 	case CmdDevices:
 		list := deviceList{Devices: []Device{}}
 		for _, d := range s.Store.Devices() {

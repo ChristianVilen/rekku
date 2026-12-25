@@ -66,16 +66,23 @@ func (s *Server) requireOwner(next http.Handler) http.Handler {
 			if err != nil {
 				slog.Warn("whois failed", "remote", r.RemoteAddr, "err", err)
 			}
-			http.Error(w, "forbidden", http.StatusForbidden)
+			refuse(w)
 			return
 		}
 		info.node = who.Node.ComputedName
 		if who.Node.IsTagged() || who.UserProfile.ID != s.owner {
-			http.Error(w, "forbidden", http.StatusForbidden)
+			refuse(w)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// refuse answers 403 and closes the connection, so that a stranger cannot keep
+// connections open.
+func refuse(w http.ResponseWriter) {
+	w.Header().Set("Connection", "close")
+	http.Error(w, "forbidden", http.StatusForbidden)
 }
 
 // requireDevice answers 401 unless the request has the token of a paired

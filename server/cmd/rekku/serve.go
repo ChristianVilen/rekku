@@ -19,14 +19,26 @@ import (
 	"rekku/internal/push"
 )
 
-func serve(args []string) error {
+func serve(args []string) (err error) {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	verbose := fs.Bool("v", false, "show the tsnet logs")
 	debug := fs.Bool("debug", false, "show debug logs")
 	bridge := fs.String("chasm-bridge", "", "the `path` of the chasm binary with the bridge")
 	channel := fs.String("chasm-channel", "stable", "the Chasm channel `name`")
+	logFile := fs.String("log-file", "", "the `path` of the log file")
 	if err := parseFlags(fs, args, 0, 0); err != nil {
 		return err
+	}
+	if *logFile != "" {
+		// A server without a log is better than no server.
+		if err := logToFile(*logFile); err != nil {
+			slog.Error("cannot use the log file", "err", err)
+		}
+		defer func() {
+			if err != nil {
+				slog.Error("the server stopped", "err", err)
+			}
+		}()
 	}
 	if *debug {
 		slog.SetLogLoggerLevel(slog.LevelDebug)
@@ -95,15 +107,8 @@ func serve(args []string) error {
 		hub.SetNotifier(notifier)
 		slog.Info("APNs push notifications enabled")
 	}
-	srv, err := api.Start(ctx, tsnetDir, store, hub, *verbose)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return err
-	}
-	slog.Info("serving", "url", "https://"+srv.Host(), "owner", srv.Owner(), "devices", len(store.Devices()))
-
+	// SetRunning makes srv visible to the control socket.
+	var srv *api.Server
 	toControlAwake := func(st power.State) control.AwakeStatus {
 		return control.AwakeStatus{
 			Active:       st.Active,
@@ -115,8 +120,6 @@ func serve(args []string) error {
 		Store:   store,
 		Version: api.Version,
 		Started: started,
-		Host:    srv.Host(),
-		Owner:   srv.Owner(),
 		DeviceRemoved: func(id string) {
 			srv.CloseDevice(id)
 			panel.DeviceRemoved(id)
@@ -135,14 +138,27 @@ func serve(args []string) error {
 			return string(st.State), st.Message
 		},
 	}
+	errc := make(chan error, 2)
+	// Before the server joins the tailnet, so that the menu-bar app can show
+	// the sign-in link.
+	go func() { errc <- ctl.Serve(ln) }()
+
+	srv, err = api.Start(ctx, tsnetDir, store, hub, ctl.SetSignInURL, *verbose)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	ctl.SetRunning(srv.Host(), srv.Owner())
+	slog.Info("serving", "url", "https://"+srv.Host(), "owner", srv.Owner(), "devices", len(store.Devices()))
+
 	clientDone := make(chan struct{})
 	go func() {
 		defer close(clientDone)
 		client.Run(ctx)
 	}()
-	errc := make(chan error, 2)
 	go func() { errc <- srv.Serve() }()
-	go func() { errc <- ctl.Serve(ln) }()
 
 	select {
 	case <-ctx.Done():

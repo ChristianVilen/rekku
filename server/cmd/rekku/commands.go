@@ -101,9 +101,17 @@ func statusCommand(args []string) error {
 		return err
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 1, ' ', 0)
+	// The justfile looks for "state: starting".
+	fmt.Fprintf(w, "state:\t%s\n", st.State)
 	fmt.Fprintf(w, "version:\t%s\n", st.Version)
 	fmt.Fprintf(w, "pid:\t%d\n", st.PID)
 	fmt.Fprintf(w, "started:\t%s\n", st.Started.Local().Format(time.DateTime))
+	if st.State == control.StateStarting {
+		if st.SignInURL != "" {
+			fmt.Fprintf(w, "sign in at:\t%s\n", st.SignInURL)
+		}
+		return w.Flush()
+	}
 	fmt.Fprintf(w, "https name:\t%s\n", st.Host)
 	fmt.Fprintf(w, "owner:\t%s\n", st.Owner)
 	fmt.Fprintf(w, "paired devices:\t%d\n", st.Devices)

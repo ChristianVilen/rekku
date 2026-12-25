@@ -32,14 +32,29 @@ type Request struct {
 	Seconds int `json:"seconds,omitempty"`
 }
 
+// The states of the server in Status.
+const (
+	// StateStarting means that the server waits for Tailscale. It then answers
+	// only CmdStatus.
+	StateStarting = "starting"
+	StateRunning  = "running"
+)
+
 // Status is the answer to CmdStatus.
 type Status struct {
+	State string `json:"state"`
+	// SignInURL is there while the server waits until somebody signs it in to
+	// Tailscale.
+	SignInURL string `json:"signInURL,omitempty"`
+
 	Version string    `json:"version"`
 	PID     int       `json:"pid"`
 	Started time.Time `json:"started"`
-	// Host is the HTTPS name of the server, rekku.<tailnet>.ts.net.
+	// Host is the HTTPS name of the server, rekku.<tailnet>.ts.net. It is
+	// empty while the server starts.
 	Host string `json:"host"`
-	// Owner is the Tailscale login of the owner.
+	// Owner is the Tailscale login of the owner. It is empty while the server
+	// starts.
 	Owner   string `json:"owner"`
 	Devices int    `json:"devices"`
 	// Chasm is the state of the connection to Chasm: connected, connecting,

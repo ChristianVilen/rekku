@@ -222,7 +222,9 @@ func (c *Client) postOnce(ctx context.Context, url string, header http.Header, b
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		// A url.Error names the URL, which has the device token, and the caller
+		// logs the error.
+		return nil, fmt.Errorf("no answer from APNs: %w", errors.Unwrap(err))
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))

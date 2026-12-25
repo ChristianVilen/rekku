@@ -189,6 +189,7 @@ func (p *previews) start(o *previewPort) {
 	o.http = &http.Server{
 		Handler:           p.guard(p.handler(o, errorLog)),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       idleTimeout,
 		ErrorLog:          errorLog,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 			return context.WithValue(ctx, previewConnKey{}, c)

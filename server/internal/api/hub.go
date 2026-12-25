@@ -311,13 +311,14 @@ func awakeMessage(st power.State) protocol.Awake {
 	return msg
 }
 
-// CloseDevice closes each connection of the device. It does not wait until
-// the connections end.
+// CloseDevice closes each connection of the device, and refuses its messages
+// at once. It does not wait until the connections end.
 func (h *Hub) CloseDevice(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for c := range h.conns {
 		if c.device == id {
+			c.removed.Store(true)
 			go c.ws.Close(websocket.StatusPolicyViolation, "device removed")
 		}
 	}

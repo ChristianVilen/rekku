@@ -7,14 +7,21 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"time"
 
 	"rekku/internal/pair"
 	"rekku/internal/protocol"
 )
 
-const maxPairBodySize = 4 << 10
+const (
+	maxPairBodySize = 4 << 10
+	pairTimeout     = 10 * time.Second
+)
 
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
+	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(pairTimeout)); err != nil {
+		slog.Warn("a pair request has no time limit", "err", err)
+	}
 	// A browser sends a cross-site POST without a preflight request only for
 	// other types, so this stops a web page that wants to use up the wrong
 	// codes.
@@ -44,7 +51,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, pair.ErrCodeInvalid) {
 		writeJSON(w, http.StatusForbidden, protocol.HTTPError{
 			Code:    protocol.ErrorPairCodeInvalid,
-			Message: "The pairing code is wrong, used, or too old. Run rekku pair again.",
+			Message: "The pairing code is wrong, used, or too old. Click the Rekku icon in the menu bar of your Mac, then Pair New Device…",
 		})
 		return
 	}
