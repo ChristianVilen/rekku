@@ -13,8 +13,8 @@ import (
 
 // modelsTimeout is how long the server waits for the models of a new agent.
 // chasmd can start the agent's program to get them. It gives that program 15
-// seconds to answer and 2 to end. Keep this shorter than the time that the
-// phone waits for loadModels.
+// seconds to answer and 2 to end. Keep this shorter than modelsTimeout in
+// ServerSocket.swift.
 const modelsTimeout = 20 * time.Second
 
 const (

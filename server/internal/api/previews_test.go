@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -153,14 +154,25 @@ func (pt *previewTest) list(port int, listed bool) {
 	pt.listed[port] = listed
 }
 
-// devServer is a server on the Mac. It counts its requests.
+// countDials counts the connections of the proxy to dev servers, for the ports
+// that open after it. A dev server cannot count them, because a Chasm on this
+// Mac sends its own requests to each new port.
+func (pt *previewTest) countDials() *atomic.Int64 {
+	dials := &atomic.Int64{}
+	dial := pt.p.dial
+	pt.p.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dials.Add(1)
+		return dial(ctx, network, addr)
+	}
+	return dials
+}
+
+// devServer is a server on the Mac.
 type devServer struct {
-	port     int
-	requests atomic.Int64
+	port int
 }
 
 func (d *devServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	d.requests.Add(1)
 	switch r.URL.Path {
 	case "/redirect":
 		w.Header().Set("Location", r.URL.Query().Get("to"))
@@ -408,6 +420,7 @@ func TestPreviewLocationOfPort80(t *testing.T) {
 
 func TestPreviewNeedsItsToken(t *testing.T) {
 	pt := newPreviewTest(t)
+	dials := pt.countDials()
 	dev, other := pt.startDev(), pt.startDev()
 	address, token := pt.open(pt.a, dev.port)
 	_, tokenB := pt.open(pt.b, dev.port)
@@ -431,10 +444,13 @@ func TestPreviewNeedsItsToken(t *testing.T) {
 			}
 		})
 	}
-	if n := dev.requests.Load(); n != 0 {
-		t.Errorf("the dev server got %d requests", n)
+	if n := dials.Load(); n != 0 {
+		t.Errorf("the proxy opened %d connections to the dev server", n)
 	}
 	pt.wantStatus(address, tokenB, http.StatusOK)
+	if dials.Load() == 0 {
+		t.Error("the test does not see the connections of the proxy")
+	}
 }
 
 func TestPreviewNeedsTheOwner(t *testing.T) {
@@ -442,10 +458,11 @@ func TestPreviewNeedsTheOwner(t *testing.T) {
 	pt.p.guard = func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
 	}
+	dials := pt.countDials()
 	dev := pt.startDev()
 	address, token := pt.open(pt.a, dev.port)
 	pt.wantStatus(address, token, http.StatusForbidden)
-	if dev.requests.Load() != 0 {
+	if dials.Load() != 0 {
 		t.Error("the dev server got the request")
 	}
 }
@@ -460,6 +477,9 @@ func TestPreviewStreams(t *testing.T) {
 }
 
 func TestPreviewOfAServerOnIPv6Only(t *testing.T) {
+	if addrs, err := net.LookupHost("localhost"); err != nil || !slices.Contains(addrs, "::1") {
+		t.Skipf("localhost has no ::1 on this machine: %v, %v", addrs, err)
+	}
 	ln, err := net.Listen("tcp", "[::1]:0")
 	if err != nil {
 		t.Skip(err)
@@ -501,9 +521,15 @@ func TestPreviewWithoutADevServer(t *testing.T) {
 
 func TestPreviewLogsNoSecret(t *testing.T) {
 	var out bytes.Buffer
-	old := slog.Default()
+	old, oldWriter, oldFlags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer slog.SetDefault(old)
+	defer func() {
+		slog.SetDefault(old)
+		// SetDefault also sends the log package to the new handler, and does
+		// not undo that for the first default handler.
+		log.SetOutput(oldWriter)
+		log.SetFlags(oldFlags)
+	}()
 
 	pt := newPreviewTest(t)
 	dev := pt.startDev()

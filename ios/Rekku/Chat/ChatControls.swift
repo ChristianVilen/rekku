@@ -166,13 +166,19 @@ enum ChatLayout {
 
 /// The failed actions and the queued prompts. Many of them scroll, so that the chat and the
 /// compose box stay on the screen.
+///
+/// When a card comes or goes, another one can move under the finger. So the buttons are off for half
+/// a second.
 private struct PendingCards: View {
   let chat: ChatModel
   let maxHeight: CGFloat
   let onEdit: (PromptContent) -> Void
 
+  @State private var armedCards: [ActionID]?
+
   var body: some View {
     let failures = chat.failures
+    let cards = failures.map(\.id) + chat.queued.map(\.prompt)
     if !failures.isEmpty || !chat.queued.isEmpty {
       FittingScrollView(maxHeight: maxHeight) {
         VStack(spacing: 8) {
@@ -195,7 +201,9 @@ private struct PendingCards: View {
               onOpenImage: { chat.openImage = $0 })
           }
         }
+        .disabled(armedCards != cards)
       }
+      .arm($armedCards, for: cards)
       .clipShape(.rect(cornerRadius: 12))
       .padding(.bottom, 8)
     }

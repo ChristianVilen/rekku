@@ -1,4 +1,4 @@
 {
   "code": "pair_code_invalid",
-  "message": "The pairing code is wrong, used, or too old. Run rekku pair again."
+  "message": "The pairing code is wrong, used, or too old. Click the Rekku icon in the menu bar of your Mac, then Pair New Device…"
 }

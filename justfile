@@ -24,10 +24,17 @@ check-signing:
         echo "$file is missing. Copy config/Local.xcconfig.example to $file and set your own values." >&2
         exit 1
     fi
+    example="config/Local.xcconfig.example"
+    # A value that starts with "/" is a comment, so the setting is empty. Xcode uses the last value.
+    value() { sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*([^[:space:]\/]+).*/\1/p" "$2" | tail -n 1; }
     for name in REKKU_TEAM_ID REKKU_IOS_BUNDLE_ID REKKU_MAC_BUNDLE_ID; do
-        # A value that starts with "/" is a comment, so the setting is empty.
-        if ! grep -Eq "^[[:space:]]*$name[[:space:]]*=[[:space:]]*[^[:space:]/]" "$file"; then
-            echo "$name is not set in $file. See config/Local.xcconfig.example." >&2
+        own="$(value "$name" "$file")"
+        if [ -z "$own" ]; then
+            echo "$name is not set in $file. See $example." >&2
+            exit 1
+        fi
+        if [ "$own" = "$(value "$name" "$example")" ]; then
+            echo "$name in $file still has the value of the example. Set your own value." >&2
             exit 1
         fi
     done
@@ -76,7 +83,7 @@ install-mac: check-signing
     cd macos && xcodegen generate
     xcodebuild -project macos/RekkuMac.xcodeproj -scheme Rekku -configuration Release \
         -derivedDataPath "{{build_dir}}/mac" -allowProvisioningUpdates -quiet build
-    pkill -x Rekku || true
+    pkill -f "^{{mac_app}}/Contents/MacOS/Rekku" || true # not the app in a simulator, which has the same name
     rm -rf "{{mac_app}}"
     ditto "{{build_dir}}/mac/Build/Products/Release/Rekku.app" "{{mac_app}}"
     @if launchctl print "gui/$(id -u)/{{launch_label}}" >/dev/null 2>&1; then \
@@ -98,7 +105,8 @@ wait-server:
     #!/usr/bin/env bash
     set -euo pipefail
     for _ in $(seq 1 20); do
-        if "{{mac_app}}/Contents/Helpers/rekku" status 2>/dev/null; then
+        if out="$("{{mac_app}}/Contents/Helpers/rekku" status 2>/dev/null)" && ! grep -q '^state: *starting' <<<"$out"; then
+            echo "$out"
             exit 0
         fi
         sleep 0.25
@@ -117,17 +125,27 @@ status:
 testflight: check-signing tailscalekit
     #!/usr/bin/env bash
     set -euo pipefail
-    backup="$(mktemp)"
-    cp ios/project.yml "$backup"
-    trap 'cp "$backup" ios/project.yml; rm -f "$backup"' ERR
-    python3 -c 'import pathlib, re; p = pathlib.Path("ios/project.yml"); s = p.read_text(); m = re.search(r"(CURRENT_PROJECT_VERSION:\s*\")(\d+)(\")", s); assert m, "CURRENT_PROJECT_VERSION not found"; n = int(m.group(2)) + 1; p.write_text(s[:m.start()] + f"{m.group(1)}{n}{m.group(3)}" + s[m.end():]); print(f"Bumped iOS CURRENT_PROJECT_VERSION to {n}")'
+    setting='^([[:space:]]*CURRENT_PROJECT_VERSION:[[:space:]]*")'
+    old="$(sed -nE "s/$setting([0-9]+)\".*/\2/p" ios/project.yml)"
+    if ! [[ "$old" =~ ^[0-9]+$ ]]; then
+        echo "ios/project.yml must have one line with CURRENT_PROJECT_VERSION and a number." >&2
+        exit 1
+    fi
+    new=$((old + 1))
+    # Changes only this line, so that another edit of the file during the build stays.
+    replace_version() { sed -i '' -E "s/$setting$1\"/\1$2\"/" ios/project.yml; }
+    trap 'replace_version "$new" "$old"' EXIT
+    # Without these, bash goes on after a Control-C that xcodebuild handles itself.
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    replace_version "$old" "$new"
+    echo "Bumped iOS CURRENT_PROJECT_VERSION to $new"
     (cd ios && xcodegen generate)
     rm -rf "{{build_dir}}/Rekku.xcarchive" "{{build_dir}}/Rekku-export"
     xcodebuild -project ios/Rekku.xcodeproj -scheme Rekku -configuration Release \
         -destination 'generic/platform=iOS' -archivePath "{{build_dir}}/Rekku.xcarchive" \
         -allowProvisioningUpdates -quiet archive
-    trap - ERR
-    rm -f "$backup"
+    trap - EXIT INT TERM
     just testflight-upload
 
 # Upload build/Rekku.xcarchive to TestFlight without rebuilding or bumping the build number

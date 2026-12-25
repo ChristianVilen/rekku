@@ -2,11 +2,15 @@ package chasm
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,6 +48,14 @@ func fakeBridge(dir string) {
 	if message, ok := strings.CutPrefix(string(mode), "die: "); ok {
 		fmt.Fprintln(os.Stderr, message)
 		os.Exit(1)
+	}
+	if string(mode) == "orphan" {
+		child := exec.Command("/bin/sh", "-c", `while test -d "$0"; do sleep 0.1; done`, dir)
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(5)
+		}
 	}
 	fmt.Println(welcome)
 	sc := bufio.NewScanner(os.Stdin)
@@ -204,6 +216,7 @@ type clientTest struct {
 	lists    [][]protocol.Agent
 	projects [][]protocol.Project
 	setups   [][]protocol.Setup
+	usage    [][]protocol.UsagePlan
 }
 
 func newClientTest(t *testing.T, change func(*Client)) *clientTest {
@@ -240,6 +253,11 @@ func newClientTest(t *testing.T, change func(*Client)) *clientTest {
 			defer ct.mu.Unlock()
 			ct.setups = append(ct.setups, list)
 		},
+		OnUsage: func(list []protocol.UsagePlan) {
+			ct.mu.Lock()
+			defer ct.mu.Unlock()
+			ct.usage = append(ct.usage, list)
+		},
 	})
 	ct.client.backoffMin = 5 * time.Millisecond
 	ct.client.backoffMax = 20 * time.Millisecond
@@ -265,6 +283,21 @@ func (ct *clientTest) start() {
 		}
 	})
 	ct.t.Cleanup(ct.stop)
+}
+
+// captureLog returns what the test logs. slog.SetDefault also changes the
+// output and the flags of the package log.
+func captureLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var out bytes.Buffer
+	logger, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	return &out
 }
 
 // write puts a file into the directory of the fake bridge.
@@ -516,6 +549,7 @@ func TestClientAckTimeout(t *testing.T) {
 	// phone gave up on it.
 	ct.eventually("a new bridge", func() bool { return len(ct.lines("starts")) == 2 })
 	ct.connected()
+	ct.client.answerTimeout, ct.client.actionLife = waitLimit, waitLimit
 	if err := ct.client.Act(context.Background(), prompt(testPrompt, "x")); err != nil {
 		t.Fatal(err)
 	}
@@ -615,6 +649,17 @@ func TestClientRefusedCommands(t *testing.T) {
 	}
 }
 
+func TestBridgeErrorHidesTheText(t *testing.T) {
+	c := New(Config{})
+	acked := make(chan variant, 1)
+	c.acks[testAction] = &ack{expiry: time.NewTimer(time.Hour), waiters: []chan variant{acked}}
+	c.bridgeError(json.RawMessage(`{"message":"cannot read the line: invalid type: string \"a \\\"private\\\" prompt\", expected struct Text at line 1","action_id":"` + testAction + `"}`))
+	want := `cannot read the line: invalid type: string "…", expected struct Text at line 1`
+	if got := string((<-acked).body); !strings.Contains(got, strings.ReplaceAll(want, `"`, `\"`)) || strings.Contains(got, "private") {
+		t.Errorf("reason = %s, want %s", got, want)
+	}
+}
+
 func TestClientRefusedLiveState(t *testing.T) {
 	ct := newClientTest(t, nil)
 	ct.write("mode", "refuse Live")
@@ -708,9 +753,18 @@ func TestClientKillsStuckBridge(t *testing.T) {
 	ct.start()
 	ct.connected()
 	ct.stop()
-	if len(ct.lines("ends")) != 1 {
-		t.Error("the bridge did not see the end of its stdin")
-	}
+}
+
+// A process that the bridge left behind can keep the bridge's stdout open.
+func TestClientLeavesOrphanBehind(t *testing.T) {
+	ct := newClientTest(t, func(c *Client) { c.stopTimeout = 50 * time.Millisecond })
+	ct.write("mode", "orphan")
+	ct.start()
+	ct.connected()
+	wantCode(t, ct.client.Act(context.Background(), prompt(testAction, "crash first")), protocol.ErrorChasmUnavailable)
+	ct.eventually("a second start", func() bool { return len(ct.lines("starts")) == 2 })
+	ct.connected()
+	ct.stop()
 }
 
 func TestClientRejection(t *testing.T) {

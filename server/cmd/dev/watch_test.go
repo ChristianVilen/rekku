@@ -21,13 +21,11 @@ func writeTestFile(t *testing.T, path, content string) {
 func TestTakeSnapshotFiltersFilesAndDirs(t *testing.T) {
 	root := t.TempDir()
 
-	// Watched files.
 	writeTestFile(t, filepath.Join(root, "go.mod"), "module example\n")
 	writeTestFile(t, filepath.Join(root, "go.sum"), "")
 	writeTestFile(t, filepath.Join(root, "main.go"), "package main\n")
 	writeTestFile(t, filepath.Join(root, "internal", "api", "server.go"), "package api\n")
 
-	// Ignored files and directories.
 	writeTestFile(t, filepath.Join(root, "README.md"), "# readme\n")
 	writeTestFile(t, filepath.Join(root, ".hidden.go"), "package hidden\n")
 	writeTestFile(t, filepath.Join(root, ".git", "config.go"), "package git\n")
@@ -76,26 +74,21 @@ func TestDiffSnapshots(t *testing.T) {
 		t.Fatalf("before snapshot: %v", err)
 	}
 
-	// No changes yet.
 	if diff := diffSnapshots(before, before); len(diff) != 0 {
 		t.Fatalf("expected empty diff, got %v", diff)
 	}
 
-	// 1. Modify content (size changes).
 	writeTestFile(t, mainFile, "package main\n// updated\n")
 
-	// 2. Touch mtime without changing size.
 	future := time.Now().Add(2 * time.Second)
 	if err := os.Chtimes(helperFile, future, future); err != nil {
 		t.Fatalf("chtimes: %v", err)
 	}
 
-	// 3. Remove a file.
 	if err := os.Remove(removedFile); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
 
-	// 4. Add a new watched file and an ignored file.
 	writeTestFile(t, addedFile, "package internal\n")
 	writeTestFile(t, filepath.Join(root, "notes.txt"), "ignored\n")
 

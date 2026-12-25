@@ -31,6 +31,9 @@ const (
 	// push.
 	panelRetryDelay  = time.Minute
 	panelSendTimeout = 30 * time.Second
+	// panelMaxTimer is the longest wait of one timer. Go's timers stop while
+	// the Mac sleeps, so a longer one would come late after the wake.
+	panelMaxTimer = 30 * time.Second
 )
 
 // panelSender makes the APNs requests of the panel, one request for each
@@ -111,7 +114,7 @@ type PanelScheduler struct {
 	closed  bool
 	sending bool
 	timer   stopper
-	timerAt time.Time
+	timerAt time.Time // when run must evaluate next
 
 	seeded  bool // the first agent snapshot came
 	current protocol.PanelState
@@ -195,8 +198,9 @@ func (s *PanelScheduler) HandleAgents(list []protocol.Agent) {
 }
 
 // SetConnected takes whether the server has a connection to Chasm. Without
-// one, the scheduler does not know the agents, so it sends only the end of a
-// panel without active agents. The panels then turn grey at their stale date.
+// one, the scheduler does not know the agents, so it starts and updates
+// nothing. It only ends a panel without active agents, or the panel of a
+// removed device. The panels then turn grey at their stale date.
 // After the connection comes back, it waits panelDebounce for the new list.
 func (s *PanelScheduler) SetConnected(connected bool) {
 	if s == nil {
@@ -224,7 +228,9 @@ func (s *PanelScheduler) ShowsOn(deviceID string) bool {
 
 // LiveActivityConfigChanged tells the scheduler that a device saved its Live
 // Activity configuration. If the panel runs, and the device can show it but
-// has none, the scheduler starts the panel on that device.
+// has none, the scheduler starts the panel on that device. If the device took
+// the token of another device ID, or turned Live Activities off, the scheduler
+// corrects the record of the panel.
 func (s *PanelScheduler) LiveActivityConfigChanged() {
 	if s == nil {
 		return
@@ -277,9 +283,20 @@ func (s *PanelScheduler) run() {
 	if s.sending || s.closed {
 		return
 	}
+	// An early evaluation is not harmless: it tries a failed start again
+	// before its time.
+	if s.now().Before(s.timerAt) {
+		s.armLocked(s.timerAt)
+		return
+	}
 	s.sending = true
 	for {
-		act, ok := s.nextLocked(s.now(), s.devices())
+		devices := s.devices()
+		if s.followDevicesLocked(devices) {
+			s.saveLocked()
+			continue
+		}
+		act, ok := s.nextLocked(s.now(), devices)
 		if !ok {
 			break
 		}
@@ -297,13 +314,19 @@ func (s *PanelScheduler) sendLocked(act panelAction) {
 	s.push(&act)
 	s.mu.Lock()
 	if s.applyLocked(act, s.now()) {
-		rec := s.rec.clone()
-		s.mu.Unlock()
-		if err := s.save(rec); err != nil {
-			slog.Warn("cannot save the panel record", "err", err)
-		}
-		s.mu.Lock()
+		s.saveLocked()
 	}
+}
+
+// saveLocked saves the record without the lock, so the caller must read the
+// devices again afterwards. The caller holds s.mu and has set s.sending.
+func (s *PanelScheduler) saveLocked() {
+	rec := s.rec.clone()
+	s.mu.Unlock()
+	if err := s.save(rec); err != nil {
+		slog.Warn("cannot save the panel record", "err", err)
+	}
+	s.mu.Lock()
 }
 
 // push makes the requests of act and fills in their results. The caller
@@ -507,8 +530,8 @@ func (s *PanelScheduler) pausedLocked() bool {
 	return s.lost || !s.resumeAt.IsZero()
 }
 
-// endAtLocked returns when the running panel must end: at the 8-hour limit,
-// or 10 minutes after the last agent stopped.
+// endAtLocked returns when the running panel must end: after panelMaxAge, or
+// panelEndDelay after the last agent stopped.
 func (s *PanelScheduler) endAtLocked() time.Time {
 	at := s.rec.Running.Started.Add(panelMaxAge)
 	if idle := s.idleSince.Add(panelEndDelay); !s.active && idle.Before(at) {
@@ -565,9 +588,10 @@ func (s *PanelScheduler) applyLocked(act panelAction, now time.Time) bool {
 		case act.kind == panelStart:
 			delete(s.tried, p.device.ID)
 			if s.rec.Running == nil {
-				s.rec.Running = &panelRun{Started: now, Devices: map[string]string{}}
+				s.rec.Running = &panelRun{Started: now, Devices: map[string]string{}, Tokens: map[string]string{}}
 			}
 			s.rec.Running.Devices[p.device.ID] = p.channel.env
+			s.rec.Running.Tokens[p.device.ID] = p.device.LiveActivity.Token
 			changed = true
 		case act.kind == panelEnd:
 			s.dropPanelsLocked(p.channel.env)
@@ -607,8 +631,41 @@ func (s *PanelScheduler) forgetChannelLocked(env string) {
 // dropPanelsLocked removes the panels that listen to the channel of env.
 func (s *PanelScheduler) dropPanelsLocked(env string) {
 	if s.rec.Running != nil {
-		maps.DeleteFunc(s.rec.Running.Devices, func(_, e string) bool { return e == env })
+		s.rec.Running.dropEnv(env)
 	}
+}
+
+// followDevicesLocked brings the running panel in step with what the devices
+// last reported, and reports whether the record changed. A panel moves to the
+// device ID that now has its push-to-start token. A device that cannot show
+// Live Activities has no panel, because iOS removes it when the owner turns
+// them off.
+func (s *PanelScheduler) followDevicesLocked(devices []pair.Device) bool {
+	run := s.rec.Running
+	if run == nil {
+		return false
+	}
+	changed := false
+	for _, d := range devices {
+		token := d.LiveActivity.Token
+		if old := run.deviceWithToken(token); old != "" && !s.hasPanelLocked(d.ID) {
+			slog.Info("the panel moved to a new device ID", "from", old, "to", d.ID)
+			run.Devices[d.ID], run.Tokens[d.ID] = run.Devices[old], token
+			run.drop(old)
+			changed = true
+		}
+		switch {
+		case !s.hasPanelLocked(d.ID):
+		case !d.LiveActivityEnabled:
+			slog.Info("iOS removed the panel, because Live Activities are off", "device", d.ID)
+			run.drop(d.ID)
+			changed = true
+		case token != "" && run.Tokens[d.ID] != token:
+			run.Tokens[d.ID] = token
+			changed = true
+		}
+	}
+	return changed
 }
 
 // noteChangeLocked starts the wait for an update when the panels do not show
@@ -627,13 +684,18 @@ func (s *PanelScheduler) unsentLocked() bool {
 // way, the goroutine that sends it evaluates afterwards, so no timer is
 // needed.
 func (s *PanelScheduler) wakeLocked(at time.Time) {
-	if s.sending || (s.timer != nil && !s.timerAt.After(at)) {
+	if s.sending {
 		return
+	}
+	if s.timer != nil && s.timerAt.Before(at) {
+		at = s.timerAt
 	}
 	s.armLocked(at)
 }
 
 // armLocked replaces the timer with one for at, or with none if at is zero.
+// The timer of a long wait ends early, after panelMaxTimer, and run then sets
+// it again.
 func (s *PanelScheduler) armLocked(at time.Time) {
 	if s.timer != nil {
 		s.timer.Stop()
@@ -643,7 +705,7 @@ func (s *PanelScheduler) armLocked(at time.Time) {
 		return
 	}
 	s.timerAt = at
-	s.timer = s.afterFunc(max(at.Sub(s.now()), 0), s.run)
+	s.timer = s.afterFunc(min(max(at.Sub(s.now()), 0), panelMaxTimer), s.run)
 }
 
 func logPanelPush(act panelAction, p panelPush) {

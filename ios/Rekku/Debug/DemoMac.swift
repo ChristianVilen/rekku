@@ -37,6 +37,9 @@
       var failsChanges = false
       var refusesSettings = false
       var failsModels = false
+      var approvalAfter: Duration = .seconds(5)
+      var repeatsApprovals = false
+      var failsContent = false
     }
 
     struct Refusal: Error {
@@ -94,6 +97,7 @@
 
     init(options: Options = .init()) {
       self.options = options
+      addProjectIDs()
       countLines()
       settings = makeSettings()
       for (agent, tasks) in Self.makeTasks() { chats[agent]?.state.tasks = tasks }
@@ -109,6 +113,7 @@
       server.push(.agents(AgentList(agents: agents)))
       server.push(.projects(ProjectList(projects: projects)))
       server.push(.setups(SetupList(setups: setups)))
+      server.push(.usage(Self.makeUsage()))
       server.push(.awake(awake))
       if !hasStarted {
         hasStarted = true
@@ -125,6 +130,7 @@
       play(loop, in: Self.workingAgent)
       play(Self.workBeforeApproval, in: Self.laterWaitingAgent)
       playMacAnswers()
+      playLateApproval()
       if let outdatedAfter = options.outdatedAfter {
         Task { [weak self] in
           try? await Task.sleep(for: outdatedAfter)
@@ -155,6 +161,40 @@
           let reason: AgentReason = request?.kind == .approval ? .approval : .question
           setStatus(
             request == nil ? .working : .waiting, reason: request == nil ? nil : reason, of: agent)
+        }
+      }
+    }
+
+    /// Some seconds after the chat of `lateApprovalAgent` opens, it asks for an approval. With
+    /// `repeatsApprovals`, the "Mac" answers each time, and the agent adds items and asks again.
+    private func playLateApproval() {
+      let agent = Self.lateApprovalAgent
+      Task { [weak self] in
+        while let self, !servers.contains(where: { $0.openAgent == agent }) {
+          try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard let self else { return }
+        try? await Task.sleep(for: options.approvalAfter)
+        for step in 0... {
+          // As from the real server, the tool call comes before its request.
+          var tool = add(
+            .tool, "Running \(Self.lateCommand)", state: .running, detail: true, to: agent)
+          await play(.ask(Self.lateApproval(step: step), .approval), in: agent)
+          guard options.repeatsApprovals else { return }
+          try? await Task.sleep(for: .seconds(2))
+          changeState(of: agent) { $0.requests = [] }
+          setStatus(.working, of: agent)
+          tool.state = .complete
+          update(tool, in: agent)
+          for number in 0..<Int.random(in: 0...20) {
+            try? await Task.sleep(for: .milliseconds(Int.random(in: 1...120)))
+            switch Int.random(in: 0..<10) {
+            case 0: add(.reply, Self.lateReply, to: agent)
+            case 1: add(.reply, Self.markdownSample, to: agent)
+            case 2: add(.reply, "Day \(number) is fine.", to: agent)
+            default: add(.tool, "Read oven-\(number).log", detail: true, to: agent)
+            }
+          }
         }
       }
     }

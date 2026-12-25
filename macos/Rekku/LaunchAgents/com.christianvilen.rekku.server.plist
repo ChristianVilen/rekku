@@ -10,6 +10,8 @@
   <array>
     <string>Contents/Helpers/rekku</string>
     <string>serve</string>
+    <string>-log-file</string>
+    <string>default</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

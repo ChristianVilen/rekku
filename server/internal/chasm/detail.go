@@ -3,6 +3,9 @@ package chasm
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
+	"unicode/utf8"
 
 	"rekku/internal/protocol"
 )
@@ -12,6 +15,9 @@ const (
 	maxDetail = 256 << 10
 	// fetchChunk is the most bytes that one ItemContent fetch asks for.
 	fetchChunk = 256 << 10
+	// chasmField is where chasmd cuts each text of an input and the prompt of
+	// a subagent (ROW_FIELD_BYTES in Chasm's source). It does not say so.
+	chasmField = 64 << 10
 )
 
 // errNoContent means that Chasm has no more content for an item than the
@@ -36,12 +42,15 @@ func (r *row) detail(ctx context.Context, fetch fetchText) ([]protocol.Section, 
 		for _, s := range call.sections(patch) {
 			d.add(s.Title, s.Format, s.Text)
 		}
+		// The patch of an edit takes the place of the input.
+		d.cut = d.cut || len(patch) == 0 && cutByChasm(call.input)
 		// The output of a file edit only says that it worked.
 		if b.Result != nil && !(len(patch) > 0 && b.Result.Outcome == "Success") {
 			d.result("Output", protocol.FormatCode, b.Result)
 		}
 	case "Subagent":
 		d.add("Prompt", protocol.FormatMarkdown, b.Prompt)
+		d.cut = d.cut || cutByChasm(b.Prompt)
 		if b.Result != nil {
 			d.result("Result", protocol.FormatMarkdown, b.Result)
 		}
@@ -61,6 +70,21 @@ func (r *row) detail(ctx context.Context, fetch fetchText) ([]protocol.Section, 
 		d.add("", protocol.FormatMarkdown, b.todosText())
 	}
 	return d.sections, d.cut, d.err
+}
+
+// cutByChasm reports whether a text in v is as long as chasmd leaves it. The
+// end of a cut text can be some bytes before the limit, because chasmd cuts
+// between two characters.
+func cutByChasm(v any) bool {
+	switch v := v.(type) {
+	case string:
+		return len(v) > chasmField-utf8.UTFMax
+	case []any:
+		return slices.ContainsFunc(v, cutByChasm)
+	case map[string]any:
+		return slices.ContainsFunc(slices.Collect(maps.Values(v)), cutByChasm)
+	}
+	return false
 }
 
 // detailBuilder collects sections until they reach the size limit.

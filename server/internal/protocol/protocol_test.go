@@ -105,6 +105,8 @@ var fixtureCases = map[string]func(data []byte) ([]byte, error){
 	"projects_empty":          roundTripServer,
 	"setups":                  roundTripServer,
 	"setups_empty":            roundTripServer,
+	"usage":                   roundTripServer,
+	"usage_empty":             roundTripServer,
 	"welcome":                 roundTripServer,
 	"chasm":                   roundTripServer,
 	"chasm_connecting":        roundTripServer,
@@ -233,7 +235,7 @@ func TestDecodeTypes(t *testing.T) {
 
 	since, subagentSince := int64(1796886808), int64(1796886750)
 	wantAgent := Agent{
-		Agent: "agent-orchard-1", Project: "orchard", Worktree: "orchard", Branch: "main",
+		Agent: "agent-orchard-1", Project: "orchard", ProjectID: "project-orchard", Worktree: "orchard", Branch: "main",
 		Status: AgentWaiting, Reason: ReasonApproval, Since: &since,
 		Title: "Add the harvest report", Kind: KindClaude, Model: "example-model",
 		Uncommitted: true, Commits: 3, Main: true, Added: 114, Deleted: 31,
@@ -294,6 +296,13 @@ func TestDecodeTypes(t *testing.T) {
 	wantProject := Project{Project: "project-orchard", Name: "orchard", Kind: KindClaude, Worktrees: true}
 	if got := decodeServer[Projects](t, "projects").Projects[0]; got != wantProject {
 		t.Errorf("project = %+v, want %+v", got, wantProject)
+	}
+	wantPlan := UsagePlan{Kind: KindAgy, At: 1796886000, Windows: []UsageWindow{
+		{Span: SpanFiveHours, Used: 0, Ends: 1796904000, Group: "Gemini Models"},
+	}}
+	plans := decodeServer[Usage](t, "usage").Plans
+	if !reflect.DeepEqual(plans[1], wantPlan) || plans[0].Windows[1].Span != SpanSevenDays {
+		t.Errorf("plans = %+v", plans)
 	}
 
 	msg, err = DecodeClient(readFixture(t, "load_diff_turn"))
@@ -536,6 +545,8 @@ func TestEmptyArraysEncodeAsArrays(t *testing.T) {
 		"agents":   Agents{},
 		"projects": Projects{},
 		"setups":   Setups{},
+		"plans":    Usage{},
+		"windows":  Usage{Plans: []UsagePlan{{}}},
 		"items":    Chat{},
 		"sections": ItemDetail{},
 		"requests": ChatState{},

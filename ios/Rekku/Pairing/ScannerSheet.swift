@@ -11,7 +11,7 @@ struct ScannerSheet: View {
 
   var body: some View {
     NavigationStack {
-      ScannerContent(access: access, onScan: onScan) { access = .denied }
+      ScannerContent(access: $access, onScan: onScan)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background, ignoresSafeAreaEdges: .all)
         .navigationTitle("Scan QR code")
@@ -27,9 +27,8 @@ struct ScannerSheet: View {
 }
 
 private struct ScannerContent: View {
-  let access: CameraAccess
+  @Binding var access: CameraAccess
   let onScan: (PairingLink) -> Void
-  let onCameraUnavailable: () -> Void
 
   @Environment(\.openURL) private var openURL
 
@@ -38,8 +37,17 @@ private struct ScannerContent: View {
     case .checking:
       ProgressView()
     case .ready:
-      QRScanner(onScan: onScan, onCameraUnavailable: onCameraUnavailable)
+      QRScanner(onScan: onScan) { access = CameraAccess.isAuthorized ? .failed : .denied }
         .ignoresSafeArea()
+    case .failed:
+      ContentUnavailableView {
+        Label("The scanner does not work now", systemImage: "exclamationmark.triangle")
+      } description: {
+        Text("Another app can use the camera. Try again, or paste the pairing link.")
+      } actions: {
+        Button("Try again") { access = .ready }
+          .buttonStyle(CardButtonStyle(look: .prominent))
+      }
     case .unsupported:
       ContentUnavailableView(
         "Scanning is not available", systemImage: "camera",
@@ -66,6 +74,12 @@ private enum CameraAccess {
   case ready
   case unsupported
   case denied
+  /// The scanner did not start or stopped, but the app has access to the camera.
+  case failed
+
+  static var isAuthorized: Bool {
+    AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+  }
 
   @MainActor
   static func check() async -> CameraAccess {

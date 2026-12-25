@@ -16,6 +16,11 @@ import (
 	"rekku/internal/atomicfile"
 )
 
+// deadlineCheck is the longest time between two checks of the manual timer.
+// Go's timers stop while the Mac sleeps, so one timer for the whole time would
+// end too late by the length of the sleep.
+const deadlineCheck = time.Minute
+
 // State is the current keep-awake state.
 type State struct {
 	Active       bool
@@ -75,8 +80,9 @@ func (c *osCaffeinate) Stop() {
 // state to awake.json. It counts the active agents only to report them. It is
 // safe for concurrent use.
 type Manager struct {
-	mu           sync.Mutex
-	caff         Caffeinate
+	mu   sync.Mutex
+	caff Caffeinate
+	// now is the wall clock, without a monotonic reading.
 	now          func() time.Time
 	stateFile    string
 	running      bool
@@ -98,13 +104,12 @@ type Manager struct {
 // New returns a Manager that runs caffeinate -i -w <pid> and writes state to
 // stateFile (if non-empty).
 func New(stateFile string) *Manager {
-	return newManager(&osCaffeinate{}, time.Now, stateFile)
+	// The monotonic clock of macOS stops while the Mac sleeps, so the
+	// deadline must compare in wall time.
+	return newManager(&osCaffeinate{}, func() time.Time { return time.Now().Round(0) }, stateFile)
 }
 
 func newManager(caff Caffeinate, now func() time.Time, stateFile string) *Manager {
-	if now == nil {
-		now = time.Now
-	}
 	m := &Manager{
 		caff:      caff,
 		now:       now,
@@ -155,11 +160,9 @@ func (m *Manager) SetManual(d time.Duration) State {
 	}
 	m.stopTimerLocked()
 	if d > 0 {
-		m.manualUntil = m.now().Add(d).UTC()
-		gen := m.timerGen
-		m.timer = time.AfterFunc(d, func() {
-			m.expireTimer(gen)
-		})
+		now := m.now()
+		m.manualUntil = now.Add(d).UTC()
+		m.armTimerLocked(d, now)
 	} else {
 		m.manualUntil = time.Time{}
 	}
@@ -202,9 +205,27 @@ func (m *Manager) Close() {
 	}
 }
 
-func (m *Manager) expireTimer(gen uint64) {
+// armTimerLocked sets the timer for the next check of the manual timer. left
+// is how long the Mac may still be awake until the end. It ends keep-awake
+// also when the wall clock went back.
+func (m *Manager) armTimerLocked(left time.Duration, now time.Time) {
+	gen := m.timerGen
+	wait := min(left, deadlineCheck, m.manualUntil.Sub(now))
+	m.timer = time.AfterFunc(wait, func() {
+		m.checkTimer(gen, left-wait)
+	})
+}
+
+// checkTimer ends the manual timer if its time is over, and sets the timer for
+// the next check if not.
+func (m *Manager) checkTimer(gen uint64, left time.Duration) {
 	m.mu.Lock()
 	if m.closed || m.timerGen != gen {
+		m.mu.Unlock()
+		return
+	}
+	if now := m.now(); left > 0 && now.Before(m.manualUntil) {
+		m.armTimerLocked(left, now)
 		m.mu.Unlock()
 		return
 	}

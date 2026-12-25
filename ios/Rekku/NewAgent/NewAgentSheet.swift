@@ -6,7 +6,7 @@ struct NewAgentSheet: View {
   let model: NewAgentModel
   let connection: ServerConnection
   /// The project of the open chat.
-  let openChatProject: String?
+  let openChatProject: AgentProject.ID?
 
   @Environment(\.dismiss) private var dismiss
   @State private var dictator = SpeechDictator()
@@ -19,7 +19,9 @@ struct NewAgentSheet: View {
       ScrollView {
         if let project {
           VStack(alignment: .leading, spacing: 20) {
-            NewAgentChoices(model: model, projects: connection.projects, project: project)
+            NewAgentChoices(
+              model: model, projects: connection.projects,
+              projectDetails: connection.detailsOfRepeatedProjects, project: project)
             ModelChoices(
               model: model, program: model.program(in: project), isReady: connection.isReady)
             FormPart(title: "First prompt") {
@@ -92,6 +94,7 @@ struct NewAgentSheet: View {
 private struct NewAgentChoices: View {
   @Bindable var model: NewAgentModel
   let projects: [Project]
+  let projectDetails: [ProjectID: String]
   let project: Project
 
   var body: some View {
@@ -99,8 +102,8 @@ private struct NewAgentChoices: View {
     let place = model.place(in: project)
     FormPart(title: "Project") {
       ProjectMenu(
-        projects: projects, name: project.name,
-        selection: Binding(get: { project.project }, set: { model.chosenProject = $0 }))
+        projects: projects, details: projectDetails, chosen: project,
+        onChoose: { model.chosenProject = $0 })
     }
     FormPart(title: "Agent") {
       ChoicePair {
@@ -156,16 +159,18 @@ struct FormPart<Content: View>: View {
 
 private struct ProjectMenu: View {
   let projects: [Project]
-  let name: String
-  @Binding var selection: ProjectID
+  /// Tells projects with the same name apart.
+  let details: [ProjectID: String]
+  let chosen: Project
+  let onChoose: (ProjectID) -> Void
 
   var body: some View {
-    ChoiceMenu(title: "Project", value: name) {
-      Picker("Project", selection: $selection) {
-        ForEach(projects) { project in
-          Text(verbatim: project.name)
-            .tag(project.project)
-        }
+    ChoiceMenu(title: "Project", value: chosen.name, detail: details[chosen.project]) {
+      ForEach(projects) { project in
+        MenuChoice(
+          name: project.name, detail: details[project.project],
+          isSelected: project.project == chosen.project
+        ) { onChoose(project.project) }
       }
     }
   }

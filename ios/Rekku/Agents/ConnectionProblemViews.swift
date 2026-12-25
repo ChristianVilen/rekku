@@ -60,7 +60,7 @@ struct NotPairedView: View {
       Label("This device is not paired", systemImage: "lock")
     } description: {
       Text(
-        "The Mac does not accept this device any more. Run `rekku pair` on the Mac, then pair again."
+        "The Mac does not accept this device any more. To pair again, click the Rekku icon in the menu bar of the Mac, then **Pair New Device…**"
       )
     } actions: {
       Button("Pair again", action: onPairAgain)

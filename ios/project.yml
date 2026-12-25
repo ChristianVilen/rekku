@@ -40,8 +40,9 @@ targets:
         codeSign: true
     scheme: {}
     # XcodeGen writes this file. It holds what the INFOPLIST_KEY_ settings cannot: the
-    # `rekku` URL scheme of the pairing link and the Live Activity links. The versions point at
-    # the project settings at the top.
+    # `rekku` URL scheme of the pairing link and the Live Activity links, and the single window:
+    # all windows would share one connection, and it follows only one chat. The versions point
+    # at the project settings at the top.
     info:
       path: Rekku/App/Info.plist
       properties:
@@ -51,6 +52,9 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER).pair
             CFBundleURLSchemes: [rekku]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations: {}
     entitlements:
       path: Rekku/App/Rekku.entitlements
       properties:
@@ -72,7 +76,6 @@ targets:
           Rekku transcribes your voice into prompts for your agents.
         INFOPLIST_KEY_NSSupportsLiveActivities: YES
         INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates: YES
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark

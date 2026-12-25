@@ -40,7 +40,7 @@ Go, from `server/`:
 - Test: `go test ./...`
 - Check format: `gofmt -l .`
 - Lint: `go vet ./...` and `go tool staticcheck ./...`
-- Run the server: `go run ./cmd/rekku serve` (`-v` shows the tsnet logs, `-debug` shows debug logs, `-chasm-bridge <path>` sets the `chasm` command that runs the bridge, by default `bin/chasm` in the state directory, and `-chasm-channel <name>` sets the Chasm channel, by default `stable`, the owner's live Chasm). In a second terminal: `go run ./cmd/rekku pair`, `devices`, `devices rm <id>`, `status`, `awake [duration|off]`.
+- Run the server: `go run ./cmd/rekku serve` (`-v` shows the tsnet logs, `-debug` shows debug logs, `-log-file <path>` writes the log to a file, where `default` is `~/Library/Logs/Rekku/server.log`, `-chasm-bridge <path>` sets the `chasm` command that runs the bridge, by default `bin/chasm` in the state directory, and `-chasm-channel <name>` sets the Chasm channel, by default `stable`, the owner's live Chasm). In a second terminal: `go run ./cmd/rekku pair`, `devices`, `devices rm <id>`, `status`, `awake [duration|off]`.
 - Auto-rebuild the server during development: `go run ./cmd/dev` (forwards flags such as `-v`, `-debug`, and `-chasm-channel <name>` to `rekku serve`, rebuilds into a temp binary on Go file changes, and keeps the running server alive if a rebuild fails).
 - A server from `go run` has no push topic. If the APNs key is in the Keychain, set `REKKU_APNS_TOPIC` to the bundle ID of the iOS app. Without it, the server logs a warning and sends no pushes. `just install-mac` builds the topic in.
 - To keep a test away from the real state in `~/Library/Application Support/Rekku/`, set `REKKU_STATE_DIR` to another directory.

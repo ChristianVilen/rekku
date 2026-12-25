@@ -11,9 +11,11 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"tailscale.com/client/local"
+	"tailscale.com/ipn"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 
@@ -22,6 +24,9 @@ import (
 
 // Version is the version of the rekku server and CLI.
 const Version = "0.1.0"
+
+// idleTimeout is how long a connection stays open between two requests.
+const idleTimeout = 2 * time.Minute
 
 // Server is the HTTPS server on the tailnet.
 type Server struct {
@@ -39,14 +44,15 @@ type Server struct {
 
 // Start joins the tailnet as the device rekku, with the tsnet state in dir,
 // and opens the HTTPS listener. If the state is not logged in, tsnet prints
-// a login URL and Start waits for the login until ctx ends. The WebSocket
-// connections use hub. verbose turns on the tsnet logs.
-func Start(ctx context.Context, dir string, store *pair.Store, hub *Hub, verbose bool) (*Server, error) {
-	ts := &tsnet.Server{Hostname: "rekku", Dir: dir, Logf: func(string, ...any) {}}
+// a login URL, and Start gives the URL to onSignIn and waits for the login
+// until ctx ends. The WebSocket connections use hub. verbose turns on the
+// tsnet logs.
+func Start(ctx context.Context, dir string, store *pair.Store, hub *Hub, onSignIn func(url string), verbose bool) (*Server, error) {
+	ts := &tsnet.Server{Hostname: "rekku", Dir: dir, Logf: func(string, ...any) {}, UserLogf: logOnce()}
 	if verbose {
 		ts.Logf = log.Printf
 	}
-	s, err := start(ctx, ts, store, hub)
+	s, err := start(ctx, ts, store, hub, onSignIn)
 	if err != nil {
 		ts.Close()
 		return nil, err
@@ -54,7 +60,50 @@ func Start(ctx context.Context, dir string, store *pair.Store, hub *Hub, verbose
 	return s, nil
 }
 
-func start(ctx context.Context, ts *tsnet.Server, store *pair.Store, hub *Hub) (*Server, error) {
+// logOnce returns a log function that leaves out a line that repeats the last
+// one. tsnet prints the login URL every 5 seconds until somebody logs in, which
+// would fill the log file.
+func logOnce() func(format string, args ...any) {
+	var mu sync.Mutex
+	last := ""
+	return func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		mu.Lock()
+		defer mu.Unlock()
+		if line != last {
+			last = line
+			log.Print(line)
+		}
+	}
+}
+
+// watchSignIn gives each login URL to onSignIn until ctx ends.
+func watchSignIn(ctx context.Context, lc *local.Client, onSignIn func(url string)) {
+	// The first message has the URL that is already there.
+	w, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
+	if err != nil {
+		return
+	}
+	defer w.Close()
+	for {
+		n, err := w.Next()
+		if err != nil {
+			return
+		}
+		if n.BrowseToURL != nil && *n.BrowseToURL != "" {
+			onSignIn(*n.BrowseToURL)
+		}
+	}
+}
+
+func start(ctx context.Context, ts *tsnet.Server, store *pair.Store, hub *Hub, onSignIn func(url string)) (*Server, error) {
+	lc, err := ts.LocalClient()
+	if err != nil {
+		return nil, fmt.Errorf("join the tailnet: %w", err)
+	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	go watchSignIn(watchCtx, lc, onSignIn)
 	st, err := ts.Up(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("join the tailnet: %w", err)
@@ -72,10 +121,6 @@ func start(ctx context.Context, ts *tsnet.Server, store *pair.Store, hub *Hub) (
 	domains := ts.CertDomains()
 	if len(domains) == 0 {
 		return nil, errors.New("the tailnet has no HTTPS name for rekku; turn on MagicDNS and HTTPS certificates in the Tailscale admin console")
-	}
-	lc, err := ts.LocalClient()
-	if err != nil {
-		return nil, err
 	}
 	ln, err := ts.ListenTLS("tcp", ":443")
 	if err != nil {
@@ -104,6 +149,7 @@ func start(ctx context.Context, ts *tsnet.Server, store *pair.Store, hub *Hub) (
 	s.http = &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       idleTimeout,
 		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 	return s, nil
@@ -146,15 +192,19 @@ func (s *Server) CloseDevice(id string) {
 	s.previews.closeDevice(id)
 }
 
-// Shutdown closes the previews, stops the HTTPS server, waits for running
-// requests until ctx ends, closes the WebSocket connections, and leaves the
-// tailnet.
+// Shutdown closes the previews and the WebSocket connections, stops the HTTPS
+// server, waits for running requests until ctx ends, and leaves the tailnet.
 func (s *Server) Shutdown(ctx context.Context) error {
-	err := s.previews.shutdown(ctx)
-	err = errors.Join(err, s.http.Shutdown(ctx))
 	// http.Server.Shutdown does not close the WebSocket connections,
 	// because they are hijacked. They must close before tsnet does, so that
-	// the phones get the going-away status.
-	err = errors.Join(err, s.hub.Shutdown(ctx))
-	return errors.Join(err, s.ts.Close())
+	// the phones get the going-away status. All three run at the same time, so
+	// that one slow request does not take the time of the others.
+	stops := []func(context.Context) error{s.previews.shutdown, s.http.Shutdown, s.hub.Shutdown}
+	errs := make([]error, len(stops))
+	var wg sync.WaitGroup
+	for i, stop := range stops {
+		wg.Go(func() { errs[i] = stop(ctx) })
+	}
+	wg.Wait()
+	return errors.Join(errors.Join(errs...), s.ts.Close())
 }

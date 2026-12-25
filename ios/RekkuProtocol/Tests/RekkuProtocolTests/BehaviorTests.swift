@@ -54,6 +54,10 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     (
       #"{"type":"setups","setups":[{"setup":"s","attempt":"t","project":"p","state":"x1"}]}"#, 1
     ),
+    (
+      #"{"type":"usage","plans":[{"kind":"x1","at":1,"windows":[{"span":"x2","used":3,"ends":4}]}]}"#,
+      2
+    ),
     (#"{"type":"changes","re":1,"files":[{"path":"a","change":"x1"}]}"#, 1),
     (#"{"type":"diff","re":1,"state":"x1"}"#, 1),
     (
@@ -198,6 +202,41 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     }
     #expect(list.projects.map(\.worktrees) == [true, true, false])
     #expect(list.projects.map(\.kind) == [.claude, .agy, nil])
+  }
+
+  @Test func `The project of an agent is in the list of projects`() throws {
+    let decoder = JSONDecoder()
+    guard
+      case .agents(let list) = try decoder.decode(
+        ServerMessage.self, from: loadFixture("agents")),
+      case .projects(let projects) = try decoder.decode(
+        ServerMessage.self, from: loadFixture("projects"))
+    else {
+      Issue.record("Not the messages of the lists")
+      return
+    }
+    let names = Dictionary(uniqueKeysWithValues: projects.projects.map { ($0.project, $0.name) })
+    for agent in list.agents {
+      #expect(names[try #require(agent.projectId)] == agent.project)
+    }
+  }
+
+  @Test func `The usage has the windows of each plan`() throws {
+    guard
+      case .usage(let usage) = try JSONDecoder().decode(
+        ServerMessage.self, from: loadFixture("usage"))
+    else {
+      Issue.record("Not a usage message")
+      return
+    }
+    #expect(usage.plans.map(\.kind) == [.claude, .agy])
+    #expect(usage.plans[0].windows.map(\.span) == [.fiveHours, .sevenDays])
+    #expect(usage.plans[0].windows.map(\.used) == [42, 104])
+    #expect(usage.plans[0].windows[0].group == nil)
+    #expect(usage.plans[1].atDate == Date(timeIntervalSince1970: 1_796_886_000))
+    let window = try #require(usage.plans[1].windows.first)
+    #expect(window.group == "Gemini Models")
+    #expect(window.endsDate == Date(timeIntervalSince1970: 1_796_904_000))
   }
 
   @Test func `The code of an unknown project is that of the protocol`() throws {

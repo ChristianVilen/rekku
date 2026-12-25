@@ -13,8 +13,8 @@ enum PairingState: Equatable {
   case failed(String)
 }
 
-/// The paired hosts, the pairing flow, and the connection to the first host. It connects while
-/// the app is active and connects again when the network changes.
+/// The paired Mac, the pairing flow, and the connection to the Mac. It connects while the app is
+/// active and connects again when the network changes.
 @MainActor
 @Observable
 final class AppModel {
@@ -32,7 +32,7 @@ final class AppModel {
   private(set) var newAgent: NewAgentModel?
   /// The images of the chats of the paired Mac.
   private(set) var images: ImageStore?
-  var pairing = PairingState.idle
+  private(set) var pairing = PairingState.idle
   /// A pairing link from outside the app that waits for the owner's answer.
   private(set) var pairingQuestion: PairingLink?
   /// A link or a notification tap that the UI must open. The connected screen opens it when it
@@ -132,7 +132,6 @@ final class AppModel {
     return model
   }
 
-  /// The host that the app shows. The app uses only the first one.
   var currentHost: PairedHost? { hosts.hosts.first }
 
   // MARK: - Links
@@ -164,6 +163,19 @@ final class AppModel {
     pairingQuestion = nil
   }
 
+  /// What the window over the app shows. Without a paired Mac, the welcome screen shows the
+  /// progress and the failure itself.
+  var pairingDialog: PairingDialog? {
+    if let pairingQuestion { return .question(pairingQuestion) }
+    guard currentHost != nil else { return nil }
+    switch pairing {
+    case .idle: return nil
+    // The window would cover the Tailscale sign-in.
+    case .inProgress(let host): return presentedSignInURL == nil ? .progress(host: host) : nil
+    case .failed(let message): return .failure(message)
+    }
+  }
+
   /// Pairs without a question. Only for a link that the owner scanned, pasted, or confirmed.
   func pair(with link: PairingLink) {
     pairingQuestion = nil
@@ -179,30 +191,44 @@ final class AppModel {
         let session = try await makePairingSession()
         let response = try await PairingClient(session: session).pair(
           link, deviceName: UIDevice.current.name)
+        try Task.checkCancellation()
         let host = PairedHost(host: link.host, deviceId: response.deviceId)
-        try hosts.add(host, token: response.token)
+        try hosts.replaceAll(with: host, token: response.token)
         pairing = .idle
         pairingTask = nil
         replaceConnection()
-      } catch is CancellationError {
-        pairingTask = nil
       } catch {
+        // Who cancelled the task has set `pairing`, and a newer task can run by now.
+        guard !Task.isCancelled else { return }
         pairing = .failed(error.localizedDescription)
         pairingTask = nil
       }
     }
   }
 
+  func cancelPairing() {
+    guard case .inProgress = pairing else { return }
+    stopPairing(as: .idle)
+  }
+
+  func dismissPairingFailure() {
+    guard case .failed = pairing else { return }
+    pairing = .idle
+  }
+
+  private func stopPairing(as state: PairingState) {
+    signInCancelTask?.cancel()
+    signInCancelTask = nil
+    pairingTask?.cancel()
+    pairingTask = nil
+    pairing = state
+  }
+
   /// Deletes the token and the host on this device. The server keeps the device until
   /// `rekku devices rm` removes it. Does not sign out of Tailscale.
   func unpair() {
-    guard let host = currentHost else { return }
-    pendingLink = nil
-    do {
-      try hosts.remove(host)
-    } catch {
-      logger.error("Could not delete the token: \(error.localizedDescription, privacy: .public)")
-    }
+    guard currentHost != nil else { return }
+    hosts.removeAll()
     replaceConnection()
   }
 
@@ -247,9 +273,7 @@ final class AppModel {
         self.signInCancelTask = nil
         guard self.presentedSignInURL == nil, case .inProgress = self.pairing else { return }
         guard case .needsLogin = self.tailnet?.state else { return }
-        self.pairingTask?.cancel()
-        self.pairingTask = nil
-        self.pairing = .failed("Tailscale sign-in was cancelled.")
+        self.stopPairing(as: .failed("Tailscale sign-in was cancelled."))
       }
     }
   }
@@ -307,6 +331,8 @@ final class AppModel {
   }
 
   private func replaceConnection() {
+    // It can name an agent of the old Mac.
+    pendingLink = nil
     endBackgroundGrace()
     disconnectAll()
     secondaryConnection = nil
@@ -403,10 +429,13 @@ final class AppModel {
     isActive = true
     endBackgroundGrace()
     push.refreshAuthorizationStatus()
-    if let tailnet, currentHost != nil, tailnet.state != .signedOut {
-      tailnet.start()
+    if let tailnet {
+      if currentHost != nil, tailnet.state != .signedOut {
+        tailnet.start()
+        updateSignInSheet()
+      }
+      // Also without a paired Mac, because the next pairing uses the same node.
       tailnet.verifyLoopback()
-      updateSignInSheet()
     }
     if canConnectToServer {
       connection?.resume()

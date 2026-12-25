@@ -76,6 +76,8 @@ type fakePanelSender struct {
 	entered  chan struct{}
 	inFlight int
 	overlap  bool
+	// duringStart runs one time, inside the next start.
+	duringStart func()
 }
 
 // begin records c, if not nil, and counts a request on its way. It returns
@@ -122,6 +124,10 @@ func (f *fakePanelSender) StartPanel(_ context.Context, token string, sandbox bo
 	device := strings.TrimPrefix(token, "la-")
 	err := f.begin(&panelCall{kind: "start", device: device, channel: channel, state: panelSummary(st)}, sandbox)
 	defer f.finish()
+	if during := f.duringStart; during != nil {
+		f.duringStart = nil
+		during()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return cmp.Or(err, f.startErr[device])
@@ -162,6 +168,8 @@ type panelHarness struct {
 	s        *PanelScheduler
 	devices  []pair.Device
 	statuses map[string]string
+	// cleared has the push-to-start tokens that left the store.
+	cleared []string
 
 	mu     sync.Mutex
 	stored panelRecord
@@ -186,11 +194,18 @@ func newPanelHarness(t *testing.T, stored panelRecord, devices ...pair.Device) *
 		stored:   stored,
 	}
 	h.s = newPanelScheduler(panelDeps{
-		now:        clock.Now,
-		afterFunc:  clock.AfterFunc,
-		devices:    func() []pair.Device { return slices.Clone(h.devices) },
-		clearToken: func(string, string) {},
-		sender:     h.sender,
+		now:       clock.Now,
+		afterFunc: clock.AfterFunc,
+		devices:   func() []pair.Device { return slices.Clone(h.devices) },
+		clearToken: func(id, token string) {
+			h.cleared = append(h.cleared, id+" "+token)
+			for i := range h.devices {
+				if d := &h.devices[i]; d.ID == id && d.LiveActivity.Token == token {
+					d.LiveActivity = pair.PushToken{}
+				}
+			}
+		},
+		sender: h.sender,
 		load: func() (panelRecord, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -257,6 +272,21 @@ func (h *panelHarness) set(agentStatus ...string) {
 func (h *panelHarness) remove(id string) {
 	h.devices = slices.DeleteFunc(h.devices, func(d pair.Device) bool { return d.ID == id })
 	h.s.DeviceRemoved(id)
+}
+
+// configure saves the Live Activity configuration of the device with the given
+// ID, as the store does: a token leaves each other device.
+func (h *panelHarness) configure(id, token string, enabled bool) {
+	for i := range h.devices {
+		d := &h.devices[i]
+		switch {
+		case d.ID == id:
+			d.LiveActivity.Token, d.LiveActivityEnabled = token, enabled
+		case d.LiveActivity.Token == token:
+			d.LiveActivity = pair.PushToken{}
+		}
+	}
+	h.s.LiveActivityConfigChanged()
 }
 
 // flush runs the timers that are due now, as a real timer of 0 runs at once.
@@ -507,7 +537,7 @@ func TestPanelAfterServerRestart(t *testing.T) {
 		h.set("a1", "working")
 		h.runUntil(time.Minute)
 		h.wantCalls(updateCall(3*time.Second, "1 working", true))
-		// The 8-hour limit counts from the stored start.
+		// panelMaxAge counts from the stored start.
 		h.runUntil(7 * time.Hour)
 		h.wantStartsAndEnds(
 			endCall(6*time.Hour+50*time.Minute, "1 working"),
@@ -560,6 +590,139 @@ func TestPanelNewDeviceWhileRunning(t *testing.T) {
 	h.s.LiveActivityConfigChanged()
 	h.flush()
 	h.wantCalls(calls...)
+}
+
+func TestPanelMovesWithItsToken(t *testing.T) {
+	// pairAgain pairs the phone of A a second time, as B.
+	pairAgain := func(h *panelHarness, token string, enabled bool) {
+		h.devices = append(h.devices, pair.Device{ID: "B", Name: "iPhone"})
+		h.configure("B", token, enabled)
+	}
+	t.Run("no second start, and no end when the old device goes", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(time.Minute)
+		pairAgain(h, "la-A", true)
+		h.flush()
+		h.wantStored("B")
+		if h.s.ShowsOn("A") || !h.s.ShowsOn("B") {
+			t.Errorf("shows on A = %v, on B = %v, want only B", h.s.ShowsOn("A"), h.s.ShowsOn("B"))
+		}
+		h.remove("A")
+		h.runUntil(11 * time.Minute)
+		h.wantCalls(startCall(0, "A", "1 working"), updateCall(10*time.Minute, "1 working", false))
+	})
+	t.Run("after a new token", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.configure("A", "la-A-2", true)
+		h.flush()
+		pairAgain(h, "la-A-2", true)
+		h.runUntil(time.Minute)
+		h.wantCalls(startCall(0, "A", "1 working"))
+		h.wantStored("B")
+	})
+	t.Run("after a restart, from a record without tokens", func(t *testing.T) {
+		h := newPanelHarness(t, runningRecord(testStart, "A"), iphone("A"))
+		h.set("a1", "working")
+		pairAgain(h, "la-A", true)
+		h.runUntil(time.Minute)
+		h.wantCalls(updateCall(3*time.Second, "1 working", true))
+		h.wantStored("B")
+	})
+	t.Run("while the start is on its way", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.sender.duringStart = func() { pairAgain(h, "la-A", true) }
+		h.set("a1", "working")
+		h.runUntil(time.Minute)
+		h.wantCalls(startCall(0, "A", "1 working"))
+		h.wantStored("B")
+	})
+	t.Run("the phone turned Live Activities off", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		pairAgain(h, "la-A", false)
+		h.runUntil(time.Hour)
+		h.wantCalls(startCall(0, "A", "1 working"))
+		h.wantStored()
+	})
+}
+
+func TestPanelTurnedOffAndOn(t *testing.T) {
+	h := newPanelHarness(t, panelRecord{}, iphone("A"), iphone("B"))
+	h.set("a1", "working")
+	h.runUntil(time.Minute)
+	h.configure("A", "la-A", false)
+	h.flush()
+	h.wantStored("B")
+	h.runUntil(2 * time.Minute)
+	h.configure("A", "la-A", true)
+	h.runUntil(3 * time.Minute)
+	h.wantCalls(
+		startCall(0, "A", "1 working"),
+		startCall(0, "B", "1 working"),
+		startCall(2*time.Minute, "A", "1 working"),
+	)
+	h.wantStored("A", "B")
+}
+
+func TestPanelRefusedTokenLeavesTheStore(t *testing.T) {
+	h := newPanelHarness(t, panelRecord{}, iphone("A"), iphone("B"))
+	h.sender.startErr["A"] = &apnsError{Status: 410, Reason: "Unregistered"}
+	h.sender.startErr["B"] = errors.New("network down")
+	h.set("a1", "working")
+	if want := []string{"A la-A"}; !slices.Equal(h.cleared, want) {
+		t.Errorf("cleared tokens = %v, want %v", h.cleared, want)
+	}
+	h.runUntil(time.Hour)
+	starts := 0
+	for _, c := range h.calls() {
+		if c.device == "A" {
+			starts++
+		}
+	}
+	if starts != 1 {
+		t.Errorf("%d starts with the refused token, want 1", starts)
+	}
+}
+
+func TestPanelAfterMacSleep(t *testing.T) {
+	t.Run("a change goes out after the usual wait", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(time.Minute)
+		h.clock.macSleep(2 * time.Hour)
+		h.set("a1", "waiting")
+		h.runUntil(2*time.Hour + 5*time.Minute)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(2*time.Hour+time.Minute+3*time.Second, "1 needs you", true),
+		)
+	})
+	t.Run("a grey panel gets an update without a new list", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(time.Minute)
+		h.clock.macSleep(2 * time.Hour)
+		h.runUntil(2*time.Hour + 5*time.Minute)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(2*time.Hour+time.Minute+30*time.Second, "1 working", true),
+		)
+	})
+	t.Run("a panel over its age is replaced", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(time.Minute)
+		h.clock.macSleep(9 * time.Hour)
+		h.runUntil(9*time.Hour + 5*time.Minute)
+		at := 9*time.Hour + time.Minute + 30*time.Second
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			endCall(at, "1 working"),
+			startCall(at, "A", "1 working"),
+		)
+	})
 }
 
 func TestPanelFailedStartIsTriedAgain(t *testing.T) {

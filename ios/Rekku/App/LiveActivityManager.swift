@@ -6,8 +6,8 @@ import os
 private let logger = Logger(
   subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "liveActivity")
 
-/// Keeps the push-to-start token of the Live Activity panel and tells the owner when the token
-/// or the permission changes. The server starts and updates the panel; the app only registers.
+/// Keeps the push-to-start token of the Live Activity panel and calls `onConfigChanged` when the
+/// token or the permission changes. The server starts and updates the panel; the app only registers.
 /// An iPad shows no panel, so on iPad this sends nothing.
 @MainActor
 final class LiveActivityManager {

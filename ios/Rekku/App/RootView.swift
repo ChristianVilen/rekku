@@ -31,16 +31,12 @@ struct RootView: View {
         )
         // Open chats belong to the connection, so a new one starts at the list.
         .id(ObjectIdentifier(connection))
-        .alert("Pairing failed", isPresented: $model.showsPairingFailure) {
-          Button("OK", role: .cancel) {}
-        } message: {
-          Text(model.pairingFailureMessage)
-        }
       } else {
         WelcomeView(
           pairing: model.pairing,
           tailnet: model.tailnet,
-          onPair: { model.pair(with: $0) })
+          onPair: { model.pair(with: $0) },
+          onCancel: { model.cancelPairing() })
       }
     }
     .sheet(item: $model.presentedSignInURL, onDismiss: { model.handleSignInSheetDismissed() }) {
@@ -50,9 +46,13 @@ struct RootView: View {
       }
       .ignoresSafeArea()
     }
-    .pairingQuestion(
-      model.pairingQuestion, currentHost: model.currentHost?.host,
-      onPair: { model.pair(with: $0) }, onCancel: { model.cancelPairingQuestion() }
+    .pairingDialog(
+      model.pairingDialog, currentHost: model.currentHost?.host, tailnet: model.tailnet,
+      actions: PairingDialogActions(
+        onPair: { model.pair(with: $0) },
+        onCancelQuestion: { model.cancelPairingQuestion() },
+        onCancelPairing: { model.cancelPairing() },
+        onDismissFailure: { model.dismissPairingFailure() })
     )
     .environment(\.imageStore, model.images)
     .onOpenURL { model.handleOpenURL($0) }
@@ -85,6 +85,8 @@ private struct ConnectedRootView: View {
   @State private var secondaryAgent: AgentID?
   /// The chat that must start dictation when it opens.
   @State private var dictationAgent: AgentID?
+  /// `true` when two chats fit beside the sidebar.
+  @State private var canSplit = false
   @State private var showsSettings = false
   @State private var showsNewAgent = false
   /// Here and not in a chat, so that the preview stays when the layout or the chat goes away.
@@ -134,7 +136,7 @@ private struct ConnectedRootView: View {
     .sheet(isPresented: $showsNewAgent) {
       NewAgentSheet(
         model: newAgent, connection: connection,
-        openChatProject: openAgent.flatMap(connection.agent)?.project)
+        openChatProject: openAgent.flatMap(connection.agent)?.projectGroup)
     }
     .fullScreenCover(item: $openPreview) { target in
       PreviewScreen(target: target, connection: connection, tailnet: tailnet)
@@ -168,6 +170,7 @@ private struct ConnectedRootView: View {
         openAgent = nil
         closeSecondaryChat()
         // They would hide the Tailscale sign-in.
+        showsSettings = false
         openPreview = nil
         openChanges = nil
         showsNewAgent = false
@@ -175,10 +178,8 @@ private struct ConnectedRootView: View {
   }
 
   /// Opens the sheet **New agent**, with a project or with what it had before.
-  private func openNewAgent(in project: String?) {
-    if let project = connection.projects.first(where: { $0.name == project }) {
-      newAgent.chosenProject = project.project
-    }
+  private func openNewAgent(in project: ProjectID?) {
+    if let project { newAgent.chosenProject = project }
     showsNewAgent = true
   }
 
@@ -262,7 +263,7 @@ private struct ConnectedRootView: View {
           onSignInToTailscale: onSignInToTailscale,
           selectedAgent: sidebarSelection,
           onOpen: { show($0) },
-          onOpenSecondary: openSecondaryChat,
+          onOpenSecondary: canSplit ? { openSecondaryChat($0) } : nil,
           onPairAgain: onUnpair,
           onOpenSettings: { showsSettings = true },
           onNewAgent: openNewAgent,
@@ -347,6 +348,7 @@ private struct ConnectedRootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
         }
+        .onChange(of: canSplit, initial: true) { _, canSplit in self.canSplit = canSplit }
       }
     }
   }
@@ -426,10 +428,10 @@ private struct SidebarView: View {
   let onSignInToTailscale: () -> Void
   @Binding var selectedAgent: AgentID?
   let onOpen: (AgentID) -> Void
-  let onOpenSecondary: (AgentID) -> Void
+  let onOpenSecondary: ((AgentID) -> Void)?
   let onPairAgain: () -> Void
   let onOpenSettings: () -> Void
-  let onNewAgent: (String?) -> Void
+  let onNewAgent: (ProjectID?) -> Void
   let onDictate: (AgentID) -> Void
   let onOpenPreview: (PreviewTarget) -> Void
   let onOpenChanges: (AgentID) -> Void
@@ -475,25 +477,6 @@ private struct AgentShortcuts: View {
     .opacity(0)
     .allowsHitTesting(false)
     .accessibilityHidden(true)
-  }
-}
-
-extension AppModel {
-  /// A pairing failure while a host is paired goes in an alert. The welcome screen shows its
-  /// own failures inline.
-  fileprivate var showsPairingFailure: Bool {
-    get {
-      guard case .failed = pairing else { return false }
-      return true
-    }
-    set {
-      if !newValue { pairing = .idle }
-    }
-  }
-
-  fileprivate var pairingFailureMessage: String {
-    guard case .failed(let message) = pairing else { return "" }
-    return message
   }
 }
 

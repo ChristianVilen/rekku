@@ -41,6 +41,9 @@ type Hub struct {
 	projects  []byte // the encoded projects message, nil before the first list
 	setups    []byte // the encoded setups message, nil before the first list
 	setupList []protocol.Setup
+	// usage is nil before the first list. It is not encoded, because the
+	// windows that ended are left out each time that it is sent.
+	usage []protocol.UsagePlan
 	// agentsSentAt is when the connections last got an agent list, and
 	// agentsTimer sends the changes that wait, or is nil.
 	agentsSentAt time.Time
@@ -142,6 +145,9 @@ func (h *Hub) sendListsLocked(c *conn) {
 	if h.setups != nil {
 		c.queue.setSetups(h.setups)
 	}
+	if h.usage != nil {
+		c.queue.setUsage(usageMessage(h.usage))
+	}
 }
 
 // SetProjects takes a new project list and gives it to each connection.
@@ -165,6 +171,34 @@ func (h *Hub) SetSetups(list []protocol.Setup) {
 	for c := range h.conns {
 		c.queue.setSetups(data)
 	}
+}
+
+// SetUsage takes the new usage of the owner's plans and gives it to each
+// connection. The hub keeps plans, so the caller must not change it.
+func (h *Hub) SetUsage(plans []protocol.UsagePlan) {
+	if plans == nil {
+		plans = []protocol.UsagePlan{}
+	}
+	data := usageMessage(plans)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.usage = plans
+	for c := range h.conns {
+		c.queue.setUsage(data)
+	}
+}
+
+// usageMessage returns the encoded usage message, without the windows that
+// ended.
+func usageMessage(plans []protocol.UsagePlan) []byte {
+	now := time.Now().Unix()
+	current := slices.Clone(plans)
+	for i := range current {
+		current[i].Windows = slices.DeleteFunc(slices.Clone(current[i].Windows), func(w protocol.UsageWindow) bool {
+			return w.Ends <= now
+		})
+	}
+	return mustEncode(protocol.Usage{Plans: current})
 }
 
 // setupAgent returns the agent of a setup, or an empty string.
@@ -277,13 +311,14 @@ func awakeMessage(st power.State) protocol.Awake {
 	return msg
 }
 
-// CloseDevice closes each connection of the device. It does not wait until
-// the connections end.
+// CloseDevice closes each connection of the device, and refuses its messages
+// at once. It does not wait until the connections end.
 func (h *Hub) CloseDevice(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for c := range h.conns {
 		if c.device == id {
+			c.removed.Store(true)
 			go c.ws.Close(websocket.StatusPolicyViolation, "device removed")
 		}
 	}

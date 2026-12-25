@@ -5,6 +5,8 @@ import SwiftUI
 struct DetailScreen: View {
   let title: String
   let detail: ChatItemModel.Detail?
+  /// Loads the content again after it failed. Not necessary when `detail` cannot fail.
+  var onLoadDetail: () -> Void = {}
 
   @Environment(\.dismiss) private var dismiss
 
@@ -15,9 +17,8 @@ struct DetailScreen: View {
         case .loading, nil:
           ProgressView()
         case .failed(let message):
-          ContentUnavailableView(
-            "Cannot show the content", systemImage: "exclamationmark.triangle",
-            description: Text(message))
+          LoadProblemView(
+            title: "Cannot show the content", message: message, onRetry: onLoadDetail)
         case .loaded(let sections, let isCut):
           LoadedDetail(sections: sections, isCut: isCut)
         }

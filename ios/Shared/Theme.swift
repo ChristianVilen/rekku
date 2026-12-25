@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The colours of Catppuccin Frappé by role. The roles are those of `build_dark` in Chasm's
+/// The colours of Catppuccin Frappé by role. The roles are those of `build` in Chasm's
 /// `scheme/catppuccin.rs`. The app has no light mode.
 enum Theme {
   // MARK: Surfaces
@@ -15,6 +15,8 @@ enum Theme {
   /// use `soft` there.
   static let raised = Color(hex: 0x414559)
   static let border = Color(hex: 0x51576D)
+  /// The shadow of a floating card, and what dims the app behind a dialog. Use it with an opacity.
+  static let shade = Color(hex: 0x000000)
 
   // MARK: Text
 

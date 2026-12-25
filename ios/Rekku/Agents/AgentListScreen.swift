@@ -10,7 +10,7 @@ struct AgentListScreen: View {
   var onSignInToTailscale: (() -> Void)? = nil
   let onPairAgain: () -> Void
   let onOpenSettings: () -> Void
-  var onNewAgent: (String?) -> Void = { _ in }
+  var onNewAgent: (ProjectID?) -> Void = { _ in }
   var onOpen: (AgentID) -> Void = { _ in }
   var onDictate: (AgentID) -> Void = { _ in }
   var onOpenPreview: (PreviewTarget) -> Void = { _ in }
@@ -51,7 +51,7 @@ struct AgentListContent: View {
   let onOpenPreview: (PreviewTarget) -> Void
   let onOpenChanges: (AgentID) -> Void
   /// Opens the sheet **New agent**, with a project or with what it had before.
-  let onNewAgent: (String?) -> Void
+  let onNewAgent: (ProjectID?) -> Void
   let onPairAgain: () -> Void
 
   var body: some View {
@@ -69,7 +69,7 @@ struct AgentListContent: View {
           projects: projects,
           snoozed: connection.snoozedAgents,
           setups: connection.setupsWithoutAgent,
-          startableProjects: Set(connection.projects.map(\.name)),
+          startableProjects: connection.projects,
           outbox: actions,
           canAct: connection.isReady,
           selection: selection,

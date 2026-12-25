@@ -122,7 +122,7 @@ private struct EffortMenu: View {
 }
 
 /// A row of a menu, with a check mark when it is selected.
-private struct MenuChoice: View {
+struct MenuChoice: View {
   let name: String
   var detail: String? = nil
   let isSelected: Bool

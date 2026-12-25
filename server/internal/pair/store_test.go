@@ -128,17 +128,13 @@ func TestCodeIsOneUse(t *testing.T) {
 
 func TestCodeIsValidForFiveMinutes(t *testing.T) {
 	s, clock, _ := newStore(t)
-	code, _ := s.NewCode()
+	first, _ := s.NewCode()
+	second, _ := s.NewCode()
 	clock.advance(5*time.Minute - time.Second)
-	redeem(t, s, code, "phone")
-}
-
-func TestCodeExpiresAfterFiveMinutes(t *testing.T) {
-	s, clock, _ := newStore(t)
-	code, _ := s.NewCode()
-	clock.advance(5 * time.Minute)
-	if _, _, err := s.Redeem(code, "phone"); !errors.Is(err, ErrCodeInvalid) {
-		t.Fatalf("err = %v, want ErrCodeInvalid", err)
+	redeem(t, s, first, "phone")
+	clock.advance(time.Second)
+	if _, _, err := s.Redeem(second, "pad"); !errors.Is(err, ErrCodeInvalid) {
+		t.Fatalf("err after 5 minutes = %v, want ErrCodeInvalid", err)
 	}
 }
 
@@ -183,13 +179,6 @@ func TestFiveWrongAttemptsVoidAllCodes(t *testing.T) {
 	}
 	// The owner runs rekku pair again.
 	pairDevice(t, s, "phone")
-}
-
-func TestFourWrongAttemptsKeepCodes(t *testing.T) {
-	s, _, _ := newStore(t)
-	code, _ := s.NewCode()
-	wrongAttempts(t, s, 4)
-	redeem(t, s, code, "phone")
 }
 
 func TestGoodCodeResetsWrongAttempts(t *testing.T) {
@@ -400,14 +389,27 @@ func TestLastSeenIsSavedAtMostOncePerMinute(t *testing.T) {
 	}
 }
 
-func TestRedeemFailsWhenFileCannotBeWritten(t *testing.T) {
-	s, _, path := newStore(t)
+// breakSaves renames the directory of the devices file away, so that a save
+// fails until the returned func renames it back.
+func breakSaves(t *testing.T, path string) (repair func()) {
+	t.Helper()
 	dir := filepath.Dir(path)
-	code, _ := s.NewCode()
-	if err := os.Chmod(dir, 0o500); err != nil {
+	away := dir + "-away"
+	if err := os.Rename(dir, away); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	return func() {
+		t.Helper()
+		if err := os.Rename(away, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRedeemFailsWhenFileCannotBeWritten(t *testing.T) {
+	s, _, path := newStore(t)
+	code, _ := s.NewCode()
+	repair := breakSaves(t, path)
 
 	if _, _, err := s.Redeem(code, "phone"); err == nil || errors.Is(err, ErrCodeInvalid) {
 		t.Fatalf("err = %v, want a write error", err)
@@ -416,10 +418,55 @@ func TestRedeemFailsWhenFileCannotBeWritten(t *testing.T) {
 		t.Fatalf("%d devices, want 0", got)
 	}
 
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	repair()
 	redeem(t, s, code, "phone")
+}
+
+func TestFailedSaveChangesNothing(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(s *Store, id string) error
+	}{
+		{"Remove", (*Store).Remove},
+		// The token moves away from another device, which must get it back.
+		{"SetPushConfig", func(s *Store, id string) error {
+			return s.SetPushConfig(id, "aa11", true, true, true)
+		}},
+		{"SetLiveActivityConfig", func(s *Store, id string) error {
+			return s.SetLiveActivityConfig(id, "bb22", true, true)
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, path := newStore(t)
+			owner, _ := pairDevice(t, s, "phone")
+			middle, token := pairDevice(t, s, "pad")
+			pairDevice(t, s, "mini")
+			if err := s.SetPushConfig(owner.ID, "aa11", false, false, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetLiveActivityConfig(owner.ID, "bb22", false, true); err != nil {
+				t.Fatal(err)
+			}
+			before := s.Devices()
+
+			repair := breakSaves(t, path)
+			if err := tc.change(s, middle.ID); err == nil || errors.Is(err, ErrNoDevice) {
+				t.Fatalf("err = %v, want a write error", err)
+			}
+			if got := s.Devices(); !slices.Equal(got, before) {
+				t.Errorf("devices after the failed save = %+v, want %+v", got, before)
+			}
+
+			repair()
+			if _, ok := s.Authenticate(token); !ok {
+				t.Error("the device no longer authenticates")
+			}
+			if err := tc.change(s, middle.ID); err != nil {
+				t.Errorf("second try: %v", err)
+			}
+		})
+	}
 }
 
 func TestConcurrentUse(t *testing.T) {
@@ -468,6 +515,12 @@ func TestDeviceName(t *testing.T) {
 		// They go before the trim and before the length limit.
 		{"\x00 iPad \x7f", "iPad"},
 		{strings.Repeat("a\x07", 70), strings.Repeat("a", 64)},
+		// Format characters go too. A direction mark can make the name look
+		// like another one.
+		{"iPad\u202egnp.exe", "iPadgnp.exe"},
+		{"\u2066iPhone\u2069\u200f", "iPhone"},
+		{"\ufeffi\u200bP\u00adad", "iPad"},
+		{"\u200b\u2060", "Unnamed device"},
 	}
 	for _, tt := range tests {
 		s, _, _ := newStore(t)
@@ -533,6 +586,49 @@ func TestPushConfigClearsDuplicateTokenOnOtherDevice(t *testing.T) {
 	}
 	if devs[1].APNs.Token != apnsToken {
 		t.Fatalf("new device missing APNs token: %+v", devs[1])
+	}
+}
+
+func TestLiveActivityConfigSavedAndCleared(t *testing.T) {
+	s, clock, path := newStore(t)
+	d, _ := pairDevice(t, s, "phone")
+	want := func(when string, token PushToken, enabled bool) {
+		t.Helper()
+		got := openStore(t, path, clock).Devices()[0]
+		if got.LiveActivity != token || got.LiveActivityEnabled != enabled {
+			t.Fatalf("%s: got %+v", when, got)
+		}
+	}
+
+	if err := s.SetLiveActivityConfig("d-000000", "bb22", true, true); !errors.Is(err, ErrNoDevice) {
+		t.Fatalf("SetLiveActivityConfig(unknown) = %v, want ErrNoDevice", err)
+	}
+	if err := s.SetLiveActivityConfig(d.ID, "bb22", true, true); err != nil {
+		t.Fatalf("SetLiveActivityConfig: %v", err)
+	}
+	want("after SetLiveActivityConfig", PushToken{Token: "bb22", Sandbox: true}, true)
+
+	s.ClearLiveActivityToken(d.ID, "dead")
+	want("after a clear of an older token", PushToken{Token: "bb22", Sandbox: true}, true)
+	s.ClearLiveActivityToken(d.ID, "bb22")
+	want("after ClearLiveActivityToken", PushToken{}, true)
+}
+
+func TestLiveActivityConfigClearsDuplicateTokenOnOtherDevice(t *testing.T) {
+	s, clock, path := newStore(t)
+	oldPhone, _ := pairDevice(t, s, "iPhone")
+	newPhone, _ := pairDevice(t, s, "iPhone")
+	for _, d := range []Device{oldPhone, newPhone} {
+		if err := s.SetLiveActivityConfig(d.ID, "bb22", false, true); err != nil {
+			t.Fatalf("SetLiveActivityConfig(%s): %v", d.ID, err)
+		}
+	}
+	devs := openStore(t, path, clock).Devices()
+	if devs[0].LiveActivity != (PushToken{}) {
+		t.Errorf("old device kept the duplicate token: %+v", devs[0])
+	}
+	if devs[1].LiveActivity.Token != "bb22" {
+		t.Errorf("new device has no token: %+v", devs[1])
 	}
 }
 

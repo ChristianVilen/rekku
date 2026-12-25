@@ -124,13 +124,13 @@ A message that makes an agent do something also has a string field `action`. The
 
 The phone sends an action again for at most 60 seconds after the tap. After that, it shows the action as not sent and lets the owner decide.
 
-The server runs the actions of a connection at the same time and does not keep their order. The phone therefore keeps the prompts of one agent in order: it sends the next prompt only after it has the answer to the one before, or after it gave up on that one. `setModel`, `setEffort`, and `setMode` are in the same order, so that a prompt runs with the settings that the owner chose before it.
+The server runs the actions of a connection at the same time and does not keep their order. The phone therefore keeps the prompts of one agent in order: it sends the next prompt only after it has the answer to the one before, or after it gave up on that one. `setModel`, `setEffort`, and `setMode` are in the same order, so that a prompt runs with the settings that the owner chose before it. If one of these three was still on its way when the owner sent the prompt, and it then fails, the phone does not send the prompt. Otherwise the agent could, for example, still run in the mode `bypass`.
 
 ## Connection sequence
 
 1. The phone opens `GET /v1/ws` with its device token.
 2. The phone sends [`hello`](#hello).
-3. The server sends [`welcome`](#welcome), then [`chasm`](#chasm), then [`agents`](#agents), [`projects`](#projects), and [`setups`](#setups), then [`awake`](#awake). Until the server has the first data from Chasm, it leaves out `agents`, `projects`, and `setups`. It sends them when Chasm connects.
+3. The server sends [`welcome`](#welcome), then [`chasm`](#chasm), then [`agents`](#agents), [`projects`](#projects), and [`setups`](#setups), then [`usage`](#usage) and [`awake`](#awake). Until the server has the first data from Chasm, it leaves out `agents`, `projects`, `setups`, and `usage`. It sends them when Chasm connects.
 4. The server sends each of these messages again when its content changes. Each message holds the full content.
 5. The phone sends [`openChat`](#openchat) to follow one agent. One connection has at most one open chat.
 
@@ -560,7 +560,7 @@ Register the device for the Live Activity panel. The phone sends this after `wel
 | `id` | integer | The request number. |
 | `token` | string, optional | The ActivityKit push-to-start token in hexadecimal, at most 256 characters. The server stores it in lowercase. Absent if iOS gave the app no token. |
 | `sandbox` | boolean, optional | `true` when the app uses the APNs sandbox environment (debug builds). Absent or `false` for production. |
-| `enabled` | boolean | `true` when the **Live Activity** switch in Settings is on and iOS lets the app show Live Activities. |
+| `enabled` | boolean | `true` when iOS lets the app show Live Activities. |
 
 The server keeps the values for each device and answers `ok`. It starts a panel only on a device that has a token and has `enabled` set to `true`. The content of the panel is a [panel state](#panel-state).
 
@@ -628,7 +628,8 @@ Each agent object:
 | Field | Type | Meaning |
 |---|---|---|
 | `agent` | string | The agent ID. |
-| `project` | string | The project name. The app groups agents by this field. |
+| `project` | string | The project name. |
+| `projectId` | string, optional | The project ID, as `project` in [`projects`](#projects). The app groups agents by this field, because two projects can have the same name. When it is absent, the app groups by the name. |
 | `worktree` | string | The name of the worktree's directory. |
 | `branch` | string, optional | The git branch. |
 | `status` | string | `waiting`, `working`, `done`, or `idle`. See the table below. |
@@ -655,7 +656,7 @@ Each preview object:
 | `port` | integer | The port on the Mac. |
 | `command` | string, optional | The command that runs, for example `npm run dev`, at most 200 Unicode code points. |
 
-Agents with the same `project` and `worktree` share one worktree, and have the same `branch`, `uncommitted`, `commits`, `main`, `added`, and `deleted`.
+Agents with the same `projectId` and `worktree` share one worktree, and have the same `branch`, `uncommitted`, `commits`, `main`, `added`, and `deleted`.
 
 The order of the array is the order on the screen, and it does not depend on the status. It is the order of Chasm's sidebar on the Mac: first the projects, then the worktrees of a project, then the agents of a worktree. Agents of one project are next to each other, and so are agents of one worktree.
 
@@ -808,7 +809,7 @@ The answer to `openItem`.
 | `re` | integer | The `id` of the request. |
 | `item` | string | The item ID. |
 | `sections` | array | The content, in the order to show it. |
-| `cut` | boolean, optional | `true` when the server left out a part, because the content is larger than 256 KiB. |
+| `cut` | boolean, optional | `true` when a part is left out, because the content is larger than 256 KiB, or because Chasm itself cut a text of the input or the prompt of a subagent at 64 KiB. |
 
 Each section object:
 
@@ -817,7 +818,7 @@ Each section object:
 | `title` | string, optional | For example `Command` or `Output`. |
 | `format` | string | `markdown`, `code`, or `diff`. The app shows an unknown format as `code`. |
 | `text` | string | The text. |
-| `cut` | boolean, optional | `true` when `text` is only the first 32 KiB of a longer text. Only a section of a request has it. The owner can see the whole text only on the Mac. |
+| `cut` | boolean, optional | `true` when `text` is only the start of a longer text. Only a section of a request has it. The owner can see the whole text only on the Mac. |
 
 ### `chatState`
 
@@ -851,8 +852,8 @@ Each request object:
 | `request` | string | The request ID. |
 | `kind` | string | `approval`, `question`, or `unsupported`. The app shows an unknown kind as `unsupported`. The owner can only deny an `unsupported` request or interrupt the turn. |
 | `title` | string | One line, for example `Run a command` or the name of the tool. |
-| `sections` | array, optional | For an `approval`, what the tool call does, as in [`itemDetail`](#itemdetail). |
-| `always` | string, optional | For an `approval`, what the owner allows with `always`, for example `git push *`. Absent when Chasm offers no such choice. |
+| `sections` | array, optional | For an `approval`, what the tool call does, as in [`itemDetail`](#itemdetail). When the first section does not show each field that is set, a second section `Also set` has one line `name: value` for each other field. A long value ends with ` …`. All sections together have at most 32 KiB. |
+| `always` | string, optional | For an `approval`, what the owner allows with `always`, for example `git push *`. It can have a second line with a warning. Absent when Chasm offers no such choice. |
 | `takesReason` | boolean, optional | `true` when the agent gets the `reason` of `deny`. |
 | `questions` | array, optional | For a `question`, the question objects. |
 
@@ -871,7 +872,7 @@ Each queued object:
 | Field | Type | Meaning |
 |---|---|---|
 | `prompt` | string | The `action` of the `prompt` message that sent it. A prompt from the Mac has such an ID too. |
-| `text` | string | The text of the prompt. It can be empty when the prompt has `images`. |
+| `text` | string | The text of the prompt, only to show it. At most the first 4 KiB, and then ` …`. It can be empty when the prompt has `images`. |
 | `images` | array, optional | The [image objects](#images) of the prompt. |
 | `mode` | string | `steer` or `queue`. |
 | `state` | string | `queued`; `sending`; `unsure` when Chasm cannot tell if the agent got the prompt; `failed` when the agent did not get it. |
@@ -996,6 +997,31 @@ The answer to `loadDiff`.
 | `state` | string | `text` when `text` has the diff; `binary`; `tooLarge` when the diff is too large for Chasm; `unchanged` when the content is the same, for example after a rename. The app shows an unknown state as `tooLarge`. |
 | `text` | string, optional | The diff: for each changed part, a line `@@ -1,2 +1,3 @@` and then its lines, each with `+`, `-`, or a space before it. At most 256 KiB. |
 | `cut` | boolean, optional | `true` when `text` is only the start of the diff. |
+
+### `usage`
+
+How much of the owner's plans is used, as Chasm's status bar shows it. The numbers come from the agents, so they change only while an agent works. The message has no account names and no email addresses.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `plans` | array | One object for each kind of agent that reported its usage. The array can be empty. |
+
+Each plan object:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kind` | string | `claude` or `agy`, as in an agent object. |
+| `at` | integer | The time of the report. |
+| `windows` | array | One object for each limit of the plan. The server leaves out a limit that ended before it sent the message. |
+
+Each window object:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `span` | string | How long the limit lasts: `fiveHours` or `sevenDays`. The app leaves out a window with an unknown value. |
+| `used` | integer | The used part in percent. It can be more than 100. |
+| `ends` | integer | The time when the limit starts again from 0. When the agent did not report it, it is `at` plus the length of the span. The app hides the window after this time. |
+| `group` | string, optional | The models that the limit is for, for example `Gemini Models`. Absent when it is for all models. |
 
 ### `awake`
 

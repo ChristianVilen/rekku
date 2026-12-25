@@ -11,8 +11,8 @@ struct ChatTranscript: View {
 
   @State private var position = ScrollPosition(idType: ItemID.self)
   @State private var followsEnd = true
-  @State private var tail: TranscriptTail
-  @State private var scrollGuard = ScrollGuard()
+  /// The oldest item that shows. `nil` for all items.
+  @State private var firstShown: ItemID?
   /// The oldest item at the tap on "Load older". The view returns to it when older items arrive.
   @State private var itemBelowButton: ItemID?
   /// The newest item that the owner had on the screen before the chat went on without them. `nil`
@@ -20,25 +20,23 @@ struct ChatTranscript: View {
   @State private var lastSeenItem: ItemID?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  init(chat: ChatModel, topOverlayHeight: CGFloat, isEndVisible: Binding<Bool>) {
-    self.chat = chat
-    self.topOverlayHeight = topOverlayHeight
-    _isEndVisible = isEndVisible
-    _tail = State(initialValue: TranscriptTail(items: chat.items))
-  }
+  /// The app gets slow when many more items show.
+  private static let maxShown = 200
+  /// How many items stay when there are more than `maxShown`.
+  private static let keptCount = 100
+  private static let olderCount = 60
 
   var body: some View {
+    let shownItems = chat.items[firstShownIndex...]
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 12) {
-        if chat.hasOlder {
-          LoadOlderButton(isLoading: chat.isLoadingOlder, action: loadOlder)
+      // Not a lazy stack. That only estimates the height of the rows that are not on the screen, and
+      // a wrong estimate puts the end of the chat where nothing is: then the chat is empty.
+      VStack(alignment: .leading, spacing: 12) {
+        if chat.hasOlder || shownItems.startIndex > 0 {
+          LoadOlderButton(
+            isLoading: chat.isLoadingOlder, hasFailed: chat.hasOlderFailed, action: loadOlder)
         }
-        let tailIndex = tail.startIndex(in: chat.items)
-        ForEach(chat.items[..<tailIndex], content: row)
-        VStack(alignment: .leading, spacing: 12) {
-          ForEach(chat.items[tailIndex...], content: row)
-        }
-        .scrollTargetLayout()
+        ForEach(shownItems, content: row)
       }
       .scrollTargetLayout()
       .padding(.top, 12)
@@ -63,17 +61,10 @@ struct ChatTranscript: View {
     }
     // Also when the controls under the chat grow, which `defaultScrollAnchor` does not handle.
     .onScrollGeometryChange(for: EndPosition.self, of: \.endPosition) { _, end in
-      scrollGuard.isAway = end.isAway
-      guard followsEnd, end.isAway else { return }
-      if scrollGuard.allowsScroll(to: end.offset) {
-        position.scrollTo(edge: .bottom)
-      }
-      scrollGuard.checkLater {
-        if followsEnd { position.scrollTo(edge: .bottom) }
-      }
+      if followsEnd, end.isAway { position.scrollTo(edge: .bottom) }
     }
     // Both in one value: the older items arrive in the same update that ends the load.
-    .onChange(of: OlderItems(first: chat.items.first?.id, isLoading: chat.isLoadingOlder)) {
+    .onChange(of: OlderItems(first: shownItems.first?.id, isLoading: chat.isLoadingOlder)) {
       _, older in
       guard let itemBelowButton, !older.isLoading else { return }
       self.itemBelowButton = nil
@@ -83,7 +74,9 @@ struct ChatTranscript: View {
     .onChange(of: chat.items.last?.id) { previous, _ in
       // The new item itself can push the end off the screen, and then it counts as new.
       if !followsEnd, lastSeenItem == nil { lastSeenItem = previous }
-      if followsEnd { tail.shorten(for: chat.items) }
+      if followsEnd, shownItems.count > Self.maxShown {
+        firstShown = shownItems.suffix(Self.keptCount).first?.id
+      }
       // The owner's own prompt, which can arrive while the owner reads older items.
       guard let last = chat.items.last?.item, last.kind == .prompt, last.from == nil else { return }
       followsEnd = true
@@ -128,9 +121,19 @@ struct ChatTranscript: View {
     }
   }
 
+  private var firstShownIndex: Int {
+    guard let firstShown else { return 0 }
+    return chat.items.firstIndex { $0.id == firstShown } ?? 0
+  }
+
   private func loadOlder() {
-    let firstItem = chat.items.first?.id
-    guard chat.loadOlder() else { return }
+    let index = firstShownIndex
+    let firstItem = chat.items.isEmpty ? nil : chat.items[index].id
+    if index > 0 {
+      firstShown = index > Self.olderCount ? chat.items[index - Self.olderCount].id : nil
+    } else if !chat.loadOlder() {
+      return
+    }
     followsEnd = false
     itemBelowButton = firstItem
   }
@@ -139,66 +142,6 @@ struct ChatTranscript: View {
 private struct OlderItems: Equatable {
   let first: ItemID?
   let isLoading: Bool
-}
-
-/// The newest items, which a plain stack shows and not the lazy one. A lazy stack only estimates
-/// the height of its rows, and with little space for the chat it often scrolled past the real end,
-/// where nothing is. The place where the tail starts changes rarely, because a row that moves
-/// between the stacks forgets that it is open.
-private struct TranscriptTail {
-  private static let shortCount = 12
-  private static let maxCount = 40
-
-  private var start: ItemID?
-
-  @MainActor
-  init(items: [ChatItemModel]) {
-    start = items.suffix(Self.shortCount).first?.id
-  }
-
-  @MainActor
-  func startIndex(in items: [ChatItemModel]) -> Int {
-    items.lastIndex { $0.id == start } ?? max(items.count - Self.shortCount, 0)
-  }
-
-  @MainActor
-  mutating func shorten(for items: [ChatItemModel]) {
-    let index = items.lastIndex { $0.id == start }
-    guard index.map({ items.count - $0 > Self.maxCount }) ?? true else { return }
-    self = TranscriptTail(items: items)
-  }
-}
-
-/// Stops an endless layout. When the chat has very little height, for example with the keyboard and
-/// a request open, the lazy stack can estimate another height after each scroll and jump between
-/// two values. Each value then asks for a new scroll. So the same end gets one scroll in half a
-/// second. A scroll that it refused can leave the view past the end, where the chat is empty, so it
-/// looks again when the layout is quiet.
-@MainActor
-private final class ScrollGuard {
-  /// `true` when the view was not at the end at its last change.
-  var isAway = false
-  private var recentEnds: [Int: ContinuousClock.Instant] = [:]
-  private var check: Task<Void, Never>?
-
-  /// Calls `scroll` when the view is still away from the end after the layout is quiet.
-  func checkLater(scroll: @escaping @MainActor () -> Void) {
-    guard check == nil else { return }
-    check = Task {
-      try? await Task.sleep(for: .milliseconds(150))
-      check = nil
-      if isAway { scroll() }
-    }
-  }
-
-  func allowsScroll(to end: CGFloat) -> Bool {
-    let now = ContinuousClock.now
-    recentEnds = recentEnds.filter { now - $0.value < .milliseconds(500) }
-    let key = Int(end.rounded())
-    guard recentEnds[key] == nil else { return false }
-    recentEnds[key] = now
-    return true
-  }
 }
 
 private struct EndPosition: Equatable {
@@ -252,6 +195,7 @@ private struct JumpToEndButton: View {
 
 private struct LoadOlderButton: View {
   let isLoading: Bool
+  let hasFailed: Bool
   let action: () -> Void
 
   var body: some View {
@@ -259,6 +203,14 @@ private struct LoadOlderButton: View {
       ZStack {
         if isLoading {
           ProgressView()
+        } else if hasFailed {
+          VStack(spacing: 2) {
+            Text("The older items did not load.")
+              .font(.footnote)
+              .foregroundStyle(Theme.muted)
+            Text("Try again")
+              .foregroundStyle(Theme.accent)
+          }
         } else {
           Text("Load older")
             .foregroundStyle(Theme.accent)

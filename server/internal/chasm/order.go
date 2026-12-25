@@ -201,9 +201,10 @@ type card struct {
 }
 
 // cards returns the worktrees with agents, in the order of Chasm's sidebar
-// (chasm/crates/chasm-app/src/sidebar/focus.rs, sorted manually). Two cases
-// differ: Chasm puts the quiet worktrees of a project last, and it sorts the
-// projects that the owner did not list by when their work began, not by name.
+// (crates/chasm-app/src/sidebar/focus.rs in Chasm's source, sorted manually).
+// Two cases differ: Chasm puts the quiet worktrees of a project last, and it
+// sorts the projects that the owner did not list by when their work began, not
+// by name.
 //
 // The cards also have the sessions that the phone does not show, because
 // those decide where Chasm puts a worker.

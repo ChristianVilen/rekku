@@ -43,6 +43,35 @@ type panelRun struct {
 	// while the panel runs but each device lost its panel and waits for a
 	// new start.
 	Devices map[string]string `json:"devices"`
+	// Tokens maps the ID of each device in Devices to the last push-to-start
+	// token that the device reported. A phone that is paired again gets a new
+	// device ID, and only its token shows that it has the panel already.
+	Tokens map[string]string `json:"tokens,omitempty"`
+}
+
+func (r *panelRun) drop(deviceID string) {
+	delete(r.Devices, deviceID)
+	delete(r.Tokens, deviceID)
+}
+
+// dropEnv removes the panels that listen to the channel of env.
+func (r *panelRun) dropEnv(env string) {
+	for id, e := range r.Devices {
+		if e == env {
+			r.drop(id)
+		}
+	}
+}
+
+// deviceWithToken returns the ID of the device whose panel belongs to the
+// push-to-start token, or "".
+func (r *panelRun) deviceWithToken(token string) string {
+	for id := range r.Devices {
+		if token != "" && r.Tokens[id] == token {
+			return id
+		}
+	}
+	return ""
 }
 
 // shown reports whether a device shows the panel.
@@ -53,7 +82,11 @@ func (r panelRecord) shown() bool {
 func (r panelRecord) clone() panelRecord {
 	c := panelRecord{Channels: maps.Clone(r.Channels)}
 	if r.Running != nil {
-		c.Running = &panelRun{Started: r.Running.Started, Devices: maps.Clone(r.Running.Devices)}
+		c.Running = &panelRun{
+			Started: r.Running.Started,
+			Devices: maps.Clone(r.Running.Devices),
+			Tokens:  maps.Clone(r.Running.Tokens),
+		}
 	}
 	return c
 }
@@ -70,7 +103,14 @@ func (r panelRecord) normalized() panelRecord {
 		if r.Running.Devices == nil {
 			r.Running.Devices = map[string]string{}
 		}
-		maps.DeleteFunc(r.Running.Devices, func(_, env string) bool { return r.Channels[env] == "" })
+		if r.Running.Tokens == nil {
+			r.Running.Tokens = map[string]string{}
+		}
+		for _, env := range r.Running.Devices {
+			if r.Channels[env] == "" {
+				r.Running.dropEnv(env)
+			}
+		}
 	}
 	return r
 }

@@ -1,10 +1,29 @@
+import AppKit
 import Darwin
 import Foundation
 import Observation
 
+enum ServerState: Equatable {
+  case stopped
+  case requiresApproval
+  /// The link signs the server in to Tailscale. It is there only if the server waits for that.
+  case starting(signIn: URL?)
+  case notResponding
+  case running
+}
+
 @MainActor
 @Observable
 final class MenuBarModel {
+  /// Keep in sync with logToFile in server/cmd/rekku/logfile.go.
+  static let logFile = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Logs/Rekku/server.log")
+
+  private enum AgentChange {
+    case starting
+    case stopping
+  }
+
   private let client: any ControlClientProtocol
   private let launchAgent: any LaunchAgentControlling
   private let stateDirectory: URL
@@ -16,6 +35,8 @@ final class MenuBarModel {
   private(set) var agentState: LaunchAgentState
   private(set) var isLoading = false
   private(set) var errorMessage: String?
+  private var agentChange: AgentChange?
+  private var isNotResponding = false
 
   @ObservationIgnored private var refreshGeneration: UInt64 = 0
   @ObservationIgnored private var activeRefreshes = 0
@@ -23,9 +44,28 @@ final class MenuBarModel {
   @ObservationIgnored private var directorySource: (any DispatchSourceFileSystemObject)?
   @ObservationIgnored private var debounceRefreshTask: Task<Void, Never>?
   @ObservationIgnored private var manualExpiryTask: Task<Void, Never>?
+  @ObservationIgnored private var followUpTask: Task<Void, Never>?
+
+  var serverState: ServerState {
+    if let serverStatus {
+      return serverStatus.isStarting ? .starting(signIn: serverStatus.signInURL) : .running
+    }
+    if agentChange == .starting {
+      return .starting(signIn: nil)
+    }
+    if isNotResponding {
+      return .notResponding
+    }
+    return agentState == .requiresApproval ? .requiresApproval : .stopped
+  }
 
   var isServerRunning: Bool {
-    serverStatus != nil
+    serverState == .running
+  }
+
+  /// True while the app starts or stops the server.
+  var isChangingAgent: Bool {
+    agentChange != nil
   }
 
   init(
@@ -72,79 +112,101 @@ final class MenuBarModel {
   }
 
   func refresh() async {
-    let generation = bumpGeneration()
-    agentState = launchAgent.status
+    errorMessage = nil
     beginLoading()
     defer { endLoading() }
+    await fetchState()
+  }
 
+  private func fetchState() async {
+    let generation = bumpGeneration()
+    agentState = launchAgent.status
     do {
-      async let fetchedStatus = client.status()
+      let status = try await client.status()
+      guard generation == refreshGeneration else { return }
+      if isMonitoring && directorySource == nil {
+        startDirectoryWatcher()
+      }
+      if status.isStarting {
+        clearServerState()
+        serverStatus = status
+        errorMessage = nil
+        scheduleFollowUp()
+        return
+      }
+
       async let fetchedAwake = client.awakeStatus()
       async let fetchedDevices = client.devices()
-
-      let (status, awakeStatus, deviceList) = try await (
-        fetchedStatus, fetchedAwake, fetchedDevices
-      )
+      let (awakeStatus, deviceList) = try await (fetchedAwake, fetchedDevices)
       guard generation == refreshGeneration else { return }
       serverStatus = status
       awake = awakeStatus
       devices = deviceList
+      isNotResponding = false
       errorMessage = nil
 
       if let existingCode = pairCode, existingCode.expires <= Date() {
         pairCode = nil
       }
-      if isMonitoring && directorySource == nil {
-        startDirectoryWatcher()
-      }
       updateManualExpiryTimer()
-    } catch ControlError.notRunning {
-      guard generation == refreshGeneration else { return }
-      clearServerState()
-      errorMessage = nil
     } catch {
       guard generation == refreshGeneration else { return }
-      errorMessage = error.localizedDescription
+      if !handleNoAnswer(error) {
+        clearServerState()
+        isNotResponding = true
+        errorMessage = error.localizedDescription
+        scheduleFollowUp()
+      }
     }
   }
 
   func startServer() async {
+    guard agentChange == nil else { return }
     errorMessage = nil
+    agentChange = .starting
     beginLoading()
-    defer { endLoading() }
+    defer {
+      agentChange = nil
+      endLoading()
+    }
 
     do {
       try launchAgent.register()
-      agentState = launchAgent.status
-      if agentState == .requiresApproval {
+    } catch {
+      // An agent that is registered already throws too.
+      guard launchAgent.status == .enabled else {
+        agentState = launchAgent.status
+        errorMessage = error.localizedDescription
         return
       }
-      let deadline = ContinuousClock.now + .seconds(15)
-      while ContinuousClock.now < deadline {
-        if (try? await client.status()) != nil {
-          break
-        }
-        if ContinuousClock.now >= deadline {
-          break
-        }
-        try? await Task.sleep(for: .milliseconds(250))
-      }
-    } catch {
-      agentState = launchAgent.status
-      errorMessage = error.localizedDescription
+    }
+    agentState = launchAgent.status
+    if agentState == .requiresApproval {
       return
+    }
+    let deadline = ContinuousClock.now + .seconds(15)
+    while ContinuousClock.now < deadline {
+      if (try? await client.status()) != nil {
+        break
+      }
+      try? await Task.sleep(for: .milliseconds(250))
     }
 
     await refresh()
   }
 
   func stopServer() async {
+    guard agentChange == nil else { return }
     agentState = launchAgent.status
     guard agentState == .enabled else { return }
 
     errorMessage = nil
+    agentChange = .stopping
     beginLoading()
-    defer { endLoading() }
+    defer {
+      agentChange = nil
+      endLoading()
+    }
 
     do {
       try await launchAgent.unregister()
@@ -163,10 +225,8 @@ final class MenuBarModel {
     errorMessage = nil
     do {
       pairCode = try await client.pair()
-    } catch ControlError.notRunning {
-      clearServerState()
     } catch {
-      errorMessage = error.localizedDescription
+      handleFailure(error)
     }
   }
 
@@ -181,12 +241,9 @@ final class MenuBarModel {
       try await client.removeDevice(id: id)
       guard generation == refreshGeneration else { return }
       await refresh()
-    } catch ControlError.notRunning {
-      guard generation == refreshGeneration else { return }
-      clearServerState()
     } catch {
       guard generation == refreshGeneration else { return }
-      errorMessage = error.localizedDescription
+      handleFailure(error)
     }
   }
 
@@ -198,12 +255,9 @@ final class MenuBarModel {
       guard generation == refreshGeneration else { return }
       awake = updated
       updateManualExpiryTimer()
-    } catch ControlError.notRunning {
-      guard generation == refreshGeneration else { return }
-      clearServerState()
     } catch {
       guard generation == refreshGeneration else { return }
-      errorMessage = error.localizedDescription
+      handleFailure(error)
     }
   }
 
@@ -215,17 +269,50 @@ final class MenuBarModel {
       guard generation == refreshGeneration else { return }
       awake = updated
       updateManualExpiryTimer()
-    } catch ControlError.notRunning {
-      guard generation == refreshGeneration else { return }
-      clearServerState()
     } catch {
       guard generation == refreshGeneration else { return }
-      errorMessage = error.localizedDescription
+      handleFailure(error)
     }
   }
 
   func openLoginItems() {
     launchAgent.openSystemSettings()
+  }
+
+  func showLog() {
+    if !NSWorkspace.shared.open(Self.logFile) {
+      errorMessage = "There is no log yet at \(Self.logFile.path)."
+    }
+  }
+
+  private func handleFailure(_ error: any Error) {
+    if !handleNoAnswer(error) {
+      errorMessage = error.localizedDescription
+    }
+  }
+
+  /// Clears the old state if the server did not answer at all, and reports whether that is so.
+  private func handleNoAnswer(_ error: any Error) -> Bool {
+    let error = error as? ControlError
+    guard error == .notRunning || error == .timedOut else { return false }
+    clearServerState()
+    // launchd keeps the server of an enabled agent running, so it must answer.
+    isNotResponding = error == .timedOut || agentState == .enabled
+    if isNotResponding {
+      scheduleFollowUp()
+    }
+    return true
+  }
+
+  /// Looks again soon, because nothing tells the app that the server is ready.
+  private func scheduleFollowUp() {
+    guard isMonitoring else { return }
+    followUpTask?.cancel()
+    followUpTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(3))
+      guard !Task.isCancelled else { return }
+      await self?.fetchState()
+    }
   }
 
   private func bumpGeneration() -> UInt64 {
@@ -294,6 +381,7 @@ final class MenuBarModel {
     awake = nil
     devices = []
     pairCode = nil
+    isNotResponding = false
     updateManualExpiryTimer()
   }
 }
