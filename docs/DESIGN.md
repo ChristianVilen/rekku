@@ -32,7 +32,7 @@ The Chasm app does not take part. It is one client of `chasmd`, and the bridge i
 - One owner and one Mac. Each owner builds the app with their own Apple Developer account, because APNs accepts a push only from a key of the team that signed the app. Ready-made apps for everyone would need a push relay.
 - The main use is to check and reply. See which agents need you, answer a prompt, approve a step, or type a short command. Long editing sessions are not a goal.
 - One SwiftUI app for iPhone and iPad. The minimum is iOS 26.
-- One host. The app stores hosts as a list, so a second host is a small change.
+- One host. A new pairing replaces the Mac before it and deletes its token from the phone.
 
 ## Connection and trust
 
@@ -40,8 +40,8 @@ The Chasm app does not take part. It is one client of `chasmd`, and the bridge i
 - The server gets a real HTTPS certificate with `tsnet` `ListenTLS`, because iOS requires HTTPS. MagicDNS and HTTPS certificates must be on in the tailnet.
 - The phone embeds a user-space Tailscale node with `TailscaleKit` (`tailscale/libtailscale`), instead of relying on the Tailscale iOS app. This keeps the phone free of a system VPN, and Tailscale runs only while Rekku runs. One embedded node serves all hosts, so all hosts must belong to the same tailnet. The node is non-ephemeral (`rekku-iphone` or `rekku-ipad`) and keeps its state in Application Support, excluded from backup with file protection `completeUntilFirstUserAuthentication` so the node key cannot move to another device through a backup. Both pairing and the WebSocket always go through the embedded node's SOCKS5 proxy, with no fallback to the system route.
 - Each request must pass two checks. The caller's Tailscale login, from `WhoIs`, must be the owner's login. The request must also carry a valid device token. A pairing request carries a pairing code instead, and the preview of a dev server carries a cookie for one device and one port.
-- To pair, run `rekku pair`. It prints a QR code that holds the server address and a one-time code. The phone trades the code for a device token, keeps the token in the Keychain (this device only, after first unlock), and sends its APNs token.
-- Any web page or app can open a `rekku://pair` link, so the app asks before it pairs with a link from outside. Otherwise a hostile link could move the phone to another server, which would then get the owner's prompts. The question shows the whole host name, and a second link does not replace an open question. It is a card in its own window and not a system alert, because an alert hides the end of a long host name when the text is large. A code that the owner scans or pastes in the app needs no question.
+- To pair, click the Rekku icon in the menu bar of the Mac, then **Pair New Device…**. The QR code holds the server address and a one-time code. `rekku pair` prints the same kind of code in a terminal. The phone trades the code for a device token, keeps the token in the Keychain (this device only, after first unlock), and sends its APNs token.
+- Any web page or app can open a `rekku://pair` link, so the app asks before it pairs with a link from outside. Otherwise a hostile link could move the phone to another server, which would then get the owner's prompts. The question shows the whole host name, and a second link does not replace an open question. It is a card in its own window and not a system alert, because an alert hides the end of a long host name when the text is large. The progress, with **Cancel**, and a failure show in the same window, so they are visible also above an open sheet. A code that the owner scans or pastes in the app needs no question.
 - `rekku devices` lists the paired devices and removes one. When a device is removed, the server also closes the open WebSocket of that device.
 - The owner is the user who added the `rekku` device to the tailnet, so the server has no setting for the owner's login.
 - The server keeps only a SHA-256 hash of each device token, in `devices.json` (mode 0600). A pairing code works one time, for 5 minutes, and 5 wrong codes in a row void all pending codes.
@@ -55,6 +55,7 @@ We rejected SSH to macOS Remote Login. Notifications and keep-awake need a progr
 
 - On iPhone, the flow is the agent list, then one chat in full screen. A swipe sideways across the compose box goes to another agent of the same project. When another agent starts to wait while a chat is open, a notice at the top opens it with a tap.
 - On iPad, the sidebar can be hidden (`⌘\`) and has a draggable divider. One or two chats fill the rest. A second chat has its own WebSocket, because one connection has only one open chat. A hardware keyboard sends Command-1 to Command-9 to change agents, Command-Return to send, and Option-Return to queue.
+- The iPad app has one window. All windows would share one connection, and that connection follows one chat. Split View and window resizing work with the one window.
 - The app sends all actions over the first WebSocket, because the second one closes with its chat. An action goes on after the owner leaves the chat. If the Mac does not answer within 60 seconds, a card shows the action as not sent, with its text. The card has **Try again**, but not for **Allow** or for **Deny** without a reason. The request card offers those again, and a second button could send an old **Allow** against a new **Deny**.
 - Input:
   - Voice dictation as the primary way to prompt, using Apple's `SpeechAnalyzer` with `DictationTranscriber`. Speech stays on the device. It knows the project, worktree, and branch names. iOS downloads the speech model when it is not there yet, and the box shows the progress. After **Stop** or a release, the app waits up to 1.5 s for the last words before it sends. If a request opens in that time, the text stays in the box. Only one chat dictates at a time. When the compose box is empty, the main button is a mic button. A tap starts hands-free dictation. The owner can also hold it to talk: slide up to lock, slide left to cancel, release to send.
@@ -125,6 +126,8 @@ The owner decided the Live Activity on 2026-12-17. It is M9. The panel, its layo
 - Go is for the backend only. All UI is Swift.
 - In v1, one Go binary, `rekku`, is both the server and the CLI. launchd runs the server. The CLI has `pair`, `devices`, `status`, and `awake`.
 - In M7, `Rekku.app` is a SwiftUI menu-bar app. It carries the Go binary in `Contents/Helpers/rekku` and registers it as a launch agent with `SMAppService`. It shows the QR code, the paired devices, and the keep-awake state, and it talks to the server over a Unix socket. The server keeps running when the app quits.
+- The server answers `status` on the socket before it joins the tailnet. So the menu can say that the server starts, or show **Sign in to Tailscale** when the server needs a new sign-in. When the launch agent is on but the server does not answer, the menu shows **Not Responding** and **Show Log**.
+- The launch agent writes its log to `~/Library/Logs/Rekku/server.log` (mode 0600). At a start, the server moves a log over 5 MB to `server.log.1`. The server removes the APNs URL, which has the device token, and quoted text of the bridge from errors before it logs them.
 
 ## Tech stack
 

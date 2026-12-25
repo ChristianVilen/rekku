@@ -154,6 +154,14 @@ Rekku works without pushes. To get them, give the server a push key of your Appl
 2. Install the Mac app and restart the server with `just install-mac`.
 3. Run `just gen`, then run the scheme **Rekku** from Xcode again.
 
+## If the phone cannot reach the Mac
+
+The Tailscale sign-in of the server can expire.
+
+1. On the Mac, click the Rekku icon in the menu bar. Click **Stop**, then **Start**.
+2. If the menu shows **Sign in to Tailscale**, click it and sign in with the same Tailscale account as before.
+3. If the menu shows **Not Responding**, click **Show Log**. The log is in `~/Library/Logs/Rekku/server.log`. A server that you start in Terminal writes its log to the terminal instead.
+
 ## After a Chasm update
 
 When Chasm has a new version, the app shows "Chasm was updated, run `just chasm-bridge`". Run that command again. If it says that the fork does not support your Chasm version yet, look for [an open issue](https://github.com/ChristianVilen/rekku/issues) or open one.

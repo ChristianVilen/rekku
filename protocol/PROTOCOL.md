@@ -809,7 +809,7 @@ The answer to `openItem`.
 | `re` | integer | The `id` of the request. |
 | `item` | string | The item ID. |
 | `sections` | array | The content, in the order to show it. |
-| `cut` | boolean, optional | `true` when the server left out a part, because the content is larger than 256 KiB. |
+| `cut` | boolean, optional | `true` when a part is left out, because the content is larger than 256 KiB, or because Chasm itself cut a text of the input or the prompt of a subagent at 64 KiB. |
 
 Each section object:
 
@@ -818,7 +818,7 @@ Each section object:
 | `title` | string, optional | For example `Command` or `Output`. |
 | `format` | string | `markdown`, `code`, or `diff`. The app shows an unknown format as `code`. |
 | `text` | string | The text. |
-| `cut` | boolean, optional | `true` when `text` is only the first 32 KiB of a longer text. Only a section of a request has it. The owner can see the whole text only on the Mac. |
+| `cut` | boolean, optional | `true` when `text` is only the start of a longer text. Only a section of a request has it. The owner can see the whole text only on the Mac. |
 
 ### `chatState`
 
@@ -852,8 +852,8 @@ Each request object:
 | `request` | string | The request ID. |
 | `kind` | string | `approval`, `question`, or `unsupported`. The app shows an unknown kind as `unsupported`. The owner can only deny an `unsupported` request or interrupt the turn. |
 | `title` | string | One line, for example `Run a command` or the name of the tool. |
-| `sections` | array, optional | For an `approval`, what the tool call does, as in [`itemDetail`](#itemdetail). |
-| `always` | string, optional | For an `approval`, what the owner allows with `always`, for example `git push *`. Absent when Chasm offers no such choice. |
+| `sections` | array, optional | For an `approval`, what the tool call does, as in [`itemDetail`](#itemdetail). When the first section does not show each field that is set, a second section `Also set` has one line `name: value` for each other field. A long value ends with ` …`. All sections together have at most 32 KiB. |
+| `always` | string, optional | For an `approval`, what the owner allows with `always`, for example `git push *`. It can have a second line with a warning. Absent when Chasm offers no such choice. |
 | `takesReason` | boolean, optional | `true` when the agent gets the `reason` of `deny`. |
 | `questions` | array, optional | For a `question`, the question objects. |
 
@@ -872,7 +872,7 @@ Each queued object:
 | Field | Type | Meaning |
 |---|---|---|
 | `prompt` | string | The `action` of the `prompt` message that sent it. A prompt from the Mac has such an ID too. |
-| `text` | string | The text of the prompt. It can be empty when the prompt has `images`. |
+| `text` | string | The text of the prompt, only to show it. At most the first 4 KiB, and then ` …`. It can be empty when the prompt has `images`. |
 | `images` | array, optional | The [image objects](#images) of the prompt. |
 | `mode` | string | `steer` or `queue`. |
 | `state` | string | `queued`; `sending`; `unsure` when Chasm cannot tell if the agent got the prompt; `failed` when the agent did not get it. |
