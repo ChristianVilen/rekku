@@ -51,7 +51,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, pair.ErrCodeInvalid) {
 		writeJSON(w, http.StatusForbidden, protocol.HTTPError{
 			Code:    protocol.ErrorPairCodeInvalid,
-			Message: "The pairing code is wrong, used, or too old. Run rekku pair again.",
+			Message: "The pairing code is wrong, used, or too old. Click the Rekku icon in the menu bar of your Mac, then Pair New Device…",
 		})
 		return
 	}
