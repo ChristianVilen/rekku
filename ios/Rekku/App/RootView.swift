@@ -85,6 +85,8 @@ private struct ConnectedRootView: View {
   @State private var secondaryAgent: AgentID?
   /// The chat that must start dictation when it opens.
   @State private var dictationAgent: AgentID?
+  /// `true` when two chats fit beside the sidebar.
+  @State private var canSplit = false
   @State private var showsSettings = false
   @State private var showsNewAgent = false
   /// Here and not in a chat, so that the preview stays when the layout or the chat goes away.
@@ -262,7 +264,7 @@ private struct ConnectedRootView: View {
           onSignInToTailscale: onSignInToTailscale,
           selectedAgent: sidebarSelection,
           onOpen: { show($0) },
-          onOpenSecondary: openSecondaryChat,
+          onOpenSecondary: canSplit ? { openSecondaryChat($0) } : nil,
           onPairAgain: onUnpair,
           onOpenSettings: { showsSettings = true },
           onNewAgent: openNewAgent,
@@ -347,6 +349,7 @@ private struct ConnectedRootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
           }
         }
+        .onChange(of: canSplit, initial: true) { _, canSplit in self.canSplit = canSplit }
       }
     }
   }
@@ -426,7 +429,7 @@ private struct SidebarView: View {
   let onSignInToTailscale: () -> Void
   @Binding var selectedAgent: AgentID?
   let onOpen: (AgentID) -> Void
-  let onOpenSecondary: (AgentID) -> Void
+  let onOpenSecondary: ((AgentID) -> Void)?
   let onPairAgain: () -> Void
   let onOpenSettings: () -> Void
   let onNewAgent: (String?) -> Void
