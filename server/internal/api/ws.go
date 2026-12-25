@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -57,6 +58,11 @@ type conn struct {
 
 	// chat is the open chat, or nil. Only the handler goroutine uses it.
 	chat *openChat
+
+	// removed means that the device is not paired any more.
+	removed atomic.Bool
+	// writing is true while write runs.
+	writing atomic.Bool
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -167,6 +173,10 @@ func (c *conn) readHello() (protocol.Hello, error) {
 
 // handle answers one text message.
 func (c *conn) handle(data []byte) {
+	// The close can take seconds, because its frame waits for a running write.
+	if c.removed.Load() {
+		return
+	}
 	msg, err := protocol.DecodeClient(data)
 	if errors.Is(err, protocol.ErrUnknownType) {
 		return
@@ -340,6 +350,8 @@ func (c *conn) writeNow(msg protocol.ServerMessage) error {
 func (c *conn) write(data []byte) error {
 	ctx, cancel := context.WithTimeout(c.ctx, writeTimeout)
 	defer cancel()
+	c.writing.Store(true)
+	defer c.writing.Store(false)
 	if err := c.ws.Write(ctx, websocket.MessageText, data); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
@@ -356,9 +368,21 @@ func (c *conn) pingLoop() {
 			return
 		case <-ticker.C:
 		}
+		// A write that hangs ends the connection after writeTimeout.
+		if c.writing.Load() {
+			continue
+		}
 		ctx, cancel := context.WithTimeout(c.ctx, pingTimeout)
 		err := c.ws.Ping(ctx)
+		// The library gives a ping only 5 seconds to go out. When it stops
+		// before pingTimeout, a write that started in the meantime was in the
+		// way, and the phone never got the ping. A missing pong takes until
+		// pingTimeout.
+		unsent := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
 		cancel()
+		if unsent {
+			continue
+		}
 		if err != nil {
 			c.cancel(fmt.Errorf("ping: %w", err))
 			return
