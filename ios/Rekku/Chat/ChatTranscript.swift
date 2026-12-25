@@ -33,7 +33,8 @@ struct ChatTranscript: View {
       // a wrong estimate puts the end of the chat where nothing is: then the chat is empty.
       VStack(alignment: .leading, spacing: 12) {
         if chat.hasOlder || shownItems.startIndex > 0 {
-          LoadOlderButton(isLoading: chat.isLoadingOlder, action: loadOlder)
+          LoadOlderButton(
+            isLoading: chat.isLoadingOlder, hasFailed: chat.hasOlderFailed, action: loadOlder)
         }
         ForEach(shownItems, content: row)
       }
@@ -194,6 +195,7 @@ private struct JumpToEndButton: View {
 
 private struct LoadOlderButton: View {
   let isLoading: Bool
+  let hasFailed: Bool
   let action: () -> Void
 
   var body: some View {
@@ -201,6 +203,14 @@ private struct LoadOlderButton: View {
       ZStack {
         if isLoading {
           ProgressView()
+        } else if hasFailed {
+          VStack(spacing: 2) {
+            Text("The older items did not load.")
+              .font(.footnote)
+              .foregroundStyle(Theme.muted)
+            Text("Try again")
+              .foregroundStyle(Theme.accent)
+          }
         } else {
           Text("Load older")
             .foregroundStyle(Theme.accent)
