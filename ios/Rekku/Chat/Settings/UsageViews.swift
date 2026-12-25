@@ -1,0 +1,203 @@
+import RekkuProtocol
+import SwiftUI
+
+/// How full a limit of a plan is.
+enum UsageLevel {
+  case normal, near, full
+
+  /// Chasm warns from the same percentage.
+  private static let nearLimit = 90
+
+  init(used: Int) {
+    self = used >= 100 ? .full : used >= Self.nearLimit ? .near : .normal
+  }
+
+  var color: Color {
+    switch self {
+    case .normal: Theme.accent
+    case .near: Theme.waiting
+    case .full: Theme.failure
+    }
+  }
+
+  /// `nil` while there is nothing to warn about.
+  var warning: String? {
+    switch self {
+    case .normal: nil
+    case .near: String(localized: "Near the limit")
+    case .full: String(localized: "Limit reached")
+    }
+  }
+}
+
+extension UsageSpan {
+  /// `nil` for a value that the app does not know.
+  var name: String? {
+    switch self {
+    case .fiveHours: String(localized: "5 hours")
+    case .sevenDays: String(localized: "7 days")
+    case .unknown: nil
+    }
+  }
+
+  fileprivate var shortName: String {
+    switch self {
+    case .fiveHours: String(localized: "5h")
+    case .sevenDays: String(localized: "7d")
+    case .unknown(let value): value
+    }
+  }
+}
+
+extension UsageWindow {
+  fileprivate var level: UsageLevel { UsageLevel(used: used) }
+
+  fileprivate var percent: String { (Double(used) / 100).formatted(.percent) }
+}
+
+extension PlanUsage {
+  /// One window for each span: the one for all models, else the fullest.
+  fileprivate var mainWindows: [UsageWindow] {
+    [UsageSpan.fiveHours, .sevenDays].compactMap { span in
+      let candidates = windows.filter { $0.span == span }
+      return candidates.first { $0.group == nil } ?? candidates.max { $0.used < $1.used }
+    }
+  }
+}
+
+/// The used parts of the plan in the navigation bar of a chat, for example "5h 42% · 7d 18%".
+struct UsageSummary: View {
+  let plan: PlanUsage
+  let onOpen: () -> Void
+
+  var body: some View {
+    Button(action: onOpen) {
+      HStack(spacing: 5) {
+        ForEach(plan.mainWindows, id: \.span) { window in
+          if window.span != plan.mainWindows.first?.span {
+            Text(verbatim: "·")
+              .foregroundStyle(Theme.muted)
+          }
+          UsageFigure(window: window)
+        }
+      }
+      .font(.caption)
+      .monospacedDigit()
+      .lineLimit(1)
+      .fixedSize()
+      .frame(minHeight: 44)
+      .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    // As in `ChatHeader`.
+    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    .accessibilityLabel("Plan usage")
+    .accessibilityValue(Text(verbatim: spokenValue))
+    .accessibilityHint("Opens the limits in the agent settings")
+  }
+
+  private var spokenValue: String {
+    plan.mainWindows.map { window in
+      [window.span.name, String(localized: "\(window.percent) used"), window.level.warning]
+        .compactMap(\.self).joined(separator: ", ")
+    }
+    .joined(separator: "; ")
+  }
+}
+
+private struct UsageFigure: View {
+  let window: UsageWindow
+
+  var body: some View {
+    let level = window.level
+    HStack(spacing: 3) {
+      if level.warning != nil {
+        Image(systemName: "exclamationmark.triangle.fill")
+          .imageScale(.small)
+          .foregroundStyle(level.color)
+      }
+      Text(verbatim: window.span.shortName)
+        .foregroundStyle(Theme.muted)
+      Text(verbatim: window.percent)
+        .fontWeight(.semibold)
+        .foregroundStyle(level == .normal ? Theme.soft : level.color)
+    }
+  }
+}
+
+/// The limits of the plan in the settings of an agent.
+struct UsageSection: View {
+  let plan: PlanUsage
+
+  var body: some View {
+    Section {
+      // The protocol gives a window no ID, and an agent could report two for the same models.
+      ForEach(plan.windows.enumerated(), id: \.offset) { _, window in
+        UsageRow(window: window)
+      }
+    } header: {
+      Text("Plan usage")
+    } footer: {
+      let age = Text(.currentDate, format: ShortAge(start: plan.atDate))
+      Text("Last report: \(age). The numbers change only while an agent works.")
+    }
+    .themedRows()
+  }
+}
+
+private struct UsageRow: View {
+  let window: UsageWindow
+
+  var body: some View {
+    let level = window.level
+    let name = [window.span.name, window.group].compactMap(\.self).joined(separator: " · ")
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .firstTextBaseline) {
+        Text(verbatim: name)
+          .foregroundStyle(Theme.strong)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Text("\(window.percent) used")
+          .monospacedDigit()
+          .foregroundStyle(level == .normal ? Theme.soft : level.color)
+          .fixedSize()
+      }
+      UsageBar(fraction: Double(window.used) / 100, color: level.color)
+      VStack(alignment: .leading, spacing: 2) {
+        if let warning = level.warning {
+          // A `Label` would move the separator of the row to its title.
+          HStack(spacing: 5) {
+            Image(systemName: "exclamationmark.triangle.fill")
+              .accessibilityHidden(true)
+            Text(verbatim: warning)
+          }
+          .foregroundStyle(level.color)
+        }
+        Text("Resets \(resetTime)")
+          .foregroundStyle(Theme.muted)
+      }
+      .font(.footnote)
+    }
+    .padding(.vertical, 2)
+    .accessibilityElement(children: .combine)
+  }
+
+  private var resetTime: String {
+    SnoozeChoice.timeText(window.endsDate, now: .now, calendar: .current)
+  }
+}
+
+private struct UsageBar: View {
+  let fraction: Double
+  let color: Color
+
+  var body: some View {
+    GeometryReader { geometry in
+      Capsule()
+        .fill(color)
+        .frame(width: geometry.size.width * min(max(fraction, 0), 1))
+    }
+    .frame(height: 6)
+    .background(Theme.raised, in: .capsule)
+    .accessibilityHidden(true)
+  }
+}

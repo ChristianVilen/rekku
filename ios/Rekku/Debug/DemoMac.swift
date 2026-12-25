@@ -110,6 +110,7 @@
       server.push(.agents(AgentList(agents: agents)))
       server.push(.projects(ProjectList(projects: projects)))
       server.push(.setups(SetupList(setups: setups)))
+      server.push(.usage(Self.makeUsage()))
       server.push(.awake(awake))
       if !hasStarted {
         hasStarted = true

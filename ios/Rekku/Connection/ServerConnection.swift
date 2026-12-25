@@ -47,6 +47,9 @@ final class ServerConnection {
   private(set) var setups: [Setup] = []
   /// The keep-awake state of the Mac. `nil` until the first `awake` message.
   private(set) var awake: Awake?
+  /// How much of the owner's plans is used. It has only windows that did not end yet, and only plans
+  /// that have such a window.
+  private var plans: [PlanUsage] = []
   private var agentsByID: [AgentID: Agent] = [:]
 
   /// `true` when an action can reach Chasm. Buttons that send an action are off without it.
@@ -60,6 +63,11 @@ final class ServerConnection {
 
   /// `true` when **New agent** can do something.
   var canStartAgent: Bool { isReady && !projects.isEmpty }
+
+  /// The limits of the plan that agents of this kind use.
+  func usage(of kind: AgentKind) -> PlanUsage? {
+    plans.first { $0.kind == kind }
+  }
 
   /// The branches of each project that has the same name as another one, as far as it has agents.
   var detailsOfRepeatedProjects: [ProjectID: String] {
@@ -113,6 +121,8 @@ final class ServerConnection {
   /// one does nothing.
   @ObservationIgnored private var chatGeneration = 0
   @ObservationIgnored private var displayStateTask: Task<Void, Never>?
+  /// Waits for the end of the next window in `plans`.
+  @ObservationIgnored private var usageTask: Task<Void, Never>?
 
   init(makeTransport: @escaping @MainActor () async throws -> any ServerTransport) {
     self.makeTransport = makeTransport
@@ -283,6 +293,8 @@ final class ServerConnection {
       onAgentsChanged?()
     case .awake(let state):
       if state != awake { awake = state }
+    case .usage(let usage):
+      show(usage.plans)
     case .chat, .chatOlder, .chatUpdate, .chatText, .chatState, .settings, .commands:
       chat?.receive(message)
     case .error(let error):
@@ -291,8 +303,25 @@ final class ServerConnection {
       )
       // An error that answers no request means that the server cannot follow the open chat.
       if let chat { fail(chat, message: error.message) }
-    case .welcome, .ok, .itemDetail, .preview, .changes, .diff, .models, .usage, .unknown:
+    case .welcome, .ok, .itemDetail, .preview, .changes, .diff, .models, .unknown:
       break
+    }
+  }
+
+  /// Leaves out the windows that ended, now and again each time when the next one ends.
+  private func show(_ latest: [PlanUsage]) {
+    let current = latest.compactMap { plan in
+      var plan = plan
+      plan.windows.removeAll { $0.span.name == nil || $0.endsDate <= .now }
+      return plan.windows.isEmpty ? nil : plan
+    }
+    if current != plans { plans = current }
+    usageTask?.cancel()
+    guard let end = current.flatMap(\.windows).map(\.endsDate).min() else { return }
+    usageTask = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(end.timeIntervalSinceNow))
+      guard let self, !Task.isCancelled else { return }
+      show(plans)
     }
   }
 

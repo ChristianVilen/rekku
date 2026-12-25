@@ -32,6 +32,8 @@ struct ChatScreen: View {
   @State private var showsSettings = false
   /// The height between the navigation bar and the keyboard.
   @State private var height: CGFloat = 600
+  @State private var width: CGFloat = 0
+  @ScaledMetric(relativeTo: .caption) private var minWidthForUsage = 560.0
   /// The height of the banners that float over the chat.
   @State private var topOverlayHeight: CGFloat = 0
   @Environment(\.scenePhase) private var scenePhase
@@ -107,6 +109,7 @@ struct ChatScreen: View {
         }
       }
       .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+      .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
       .overlay { InterruptFlashOverlay(trigger: interruptCount) }
       .background(Theme.background, ignoresSafeAreaEdges: .all)
       .foregroundStyle(Theme.text)
@@ -120,7 +123,7 @@ struct ChatScreen: View {
       .sheet(isPresented: $showsSettings) {
         AgentSettingsSheet(
           settings: chat.settings, agentTitle: agent?.chatTitle ?? "", kind: agent?.kind,
-          canAct: chat.canAct)
+          usage: agent.flatMap { connection.usage(of: $0.kind) }, canAct: chat.canAct)
       }
       .onAppear { chat.open() }
       .onDisappear {
@@ -176,9 +179,16 @@ struct ChatScreen: View {
     }
     if let agent {
       ToolbarItem(placement: .principal) {
-        ChatHeader(agent: agent, isBypassing: chat.settings.isBypassing) { showsSettings = true }
+        ChatHeader(agent: agent, settings: chat.settings) { showsSettings = true }
           .disabled(chat.problem != nil)
       }
+    }
+    if let agent, let usage = connection.usage(of: agent.kind), hasRoomForUsage {
+      ToolbarItem(placement: .topBarTrailing) {
+        UsageSummary(plan: usage) { showsSettings = true }
+          .disabled(chat.problem != nil)
+      }
+      .sharedBackgroundVisibility(.hidden)
     }
     if connection.displayState != .connected, connection.displayState != .idle {
       ToolbarItem(placement: .topBarTrailing) {
@@ -206,6 +216,12 @@ struct ChatScreen: View {
         }
       }
     }
+  }
+
+  /// In a narrower chat, the usage would take the space of the title and the model. The text of the
+  /// navigation bar stops to grow at `xxLarge`.
+  private var hasRoomForUsage: Bool {
+    width >= min(minWidthForUsage, 720)
   }
 
   private func reportVisibility() {
