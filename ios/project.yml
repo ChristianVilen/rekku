@@ -17,7 +17,7 @@ settings:
     # The app and its widget extension must have the same versions.
     MARKETING_VERSION: "0.1"
     # `just testflight` bumps this line.
-    CURRENT_PROJECT_VERSION: "21"
+    CURRENT_PROJECT_VERSION: "22"
 
 packages:
   RekkuProtocol:
