@@ -83,12 +83,12 @@ final class NewAgentModel {
 
   /// The project that the sheet shows: the one that the owner chose, else the last one that the
   /// owner used, else that of the open chat, else the first.
-  func project(openChatProject: String?) -> Project? {
+  func project(openChatProject: AgentProject.ID?) -> Project? {
     let projects = connection.projects
     let last = UserDefaults.standard.string(forKey: Self.lastProjectKey)
     return projects.first { $0.project == chosenProject }
       ?? projects.first { $0.project.rawValue == last }
-      ?? projects.first { $0.name == openChatProject }
+      ?? openChatProject.flatMap(projects.project(for:))
       ?? projects.first
   }
 

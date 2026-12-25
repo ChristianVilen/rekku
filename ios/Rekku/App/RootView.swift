@@ -136,7 +136,7 @@ private struct ConnectedRootView: View {
     .sheet(isPresented: $showsNewAgent) {
       NewAgentSheet(
         model: newAgent, connection: connection,
-        openChatProject: openAgent.flatMap(connection.agent)?.project)
+        openChatProject: openAgent.flatMap(connection.agent)?.projectGroup)
     }
     .fullScreenCover(item: $openPreview) { target in
       PreviewScreen(target: target, connection: connection, tailnet: tailnet)
@@ -178,10 +178,8 @@ private struct ConnectedRootView: View {
   }
 
   /// Opens the sheet **New agent**, with a project or with what it had before.
-  private func openNewAgent(in project: String?) {
-    if let project = connection.projects.first(where: { $0.name == project }) {
-      newAgent.chosenProject = project.project
-    }
+  private func openNewAgent(in project: ProjectID?) {
+    if let project { newAgent.chosenProject = project }
     showsNewAgent = true
   }
 
@@ -433,7 +431,7 @@ private struct SidebarView: View {
   let onOpenSecondary: ((AgentID) -> Void)?
   let onPairAgain: () -> Void
   let onOpenSettings: () -> Void
-  let onNewAgent: (String?) -> Void
+  let onNewAgent: (ProjectID?) -> Void
   let onDictate: (AgentID) -> Void
   let onOpenPreview: (PreviewTarget) -> Void
   let onOpenChanges: (AgentID) -> Void

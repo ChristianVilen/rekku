@@ -3,22 +3,38 @@ import RekkuProtocol
 /// One project of the agent list, with its worktrees. The order is the order of the server, which
 /// is the order of Chasm's sidebar. It never depends on the status.
 struct AgentProject: Equatable, Identifiable {
+  /// Two projects can have the same name, so the name counts only without a project ID.
+  enum ID: Hashable {
+    case project(ProjectID)
+    case name(String)
+  }
+
+  let id: ID
   let name: String
   fileprivate(set) var worktrees: [AgentWorktree] = []
 
-  var id: String { name }
-
-  init(name: String) { self.name = name }
+  init(id: ID, name: String) {
+    self.id = id
+    self.name = name
+  }
 
   var agents: [Agent] { worktrees.flatMap(\.agents) }
+
+  /// The branches of its agents. It tells two projects with the same name apart, because the server
+  /// sends nothing else that does.
+  var branchList: String {
+    worktrees.compactMap(\.agents.first?.branchTitle).joined(separator: ", ")
+  }
 
   /// Groups the agents by project and by worktree. A group has the place of its first agent.
   static func projects(for agents: [Agent]) -> [AgentProject] {
     var projects: [AgentProject] = []
     for agent in agents {
-      let place = projects.firstIndex { $0.name == agent.project }
+      let place = projects.firstIndex { $0.id == agent.projectGroup }
       let index = place ?? projects.endIndex
-      if place == nil { projects.append(AgentProject(name: agent.project)) }
+      if place == nil {
+        projects.append(AgentProject(id: agent.projectGroup, name: agent.project))
+      }
 
       if let worktree = projects[index].worktrees.firstIndex(where: { $0.name == agent.worktree }) {
         projects[index].worktrees[worktree].agents.append(agent)
@@ -38,6 +54,13 @@ struct AgentWorktree: Equatable, Identifiable {
   var id: String { name }
 }
 
+extension Agent {
+  /// The project under which the app shows the agent.
+  var projectGroup: AgentProject.ID {
+    projectId.map { .project($0) } ?? .name(project)
+  }
+}
+
 extension [AgentProject] {
   var agents: [Agent] { flatMap(\.agents) }
 
@@ -46,5 +69,25 @@ extension [AgentProject] {
     let agents = agents
     let start = agents.firstIndex { $0.agent == current }.map { $0 + 1 } ?? 0
     return (agents[start...] + agents[..<start]).first { $0.status == status }?.agent
+  }
+}
+
+extension [Project] {
+  /// The project in which a new agent of this group starts. `nil` when that is not certain.
+  func project(for id: AgentProject.ID) -> Project? {
+    switch id {
+    case .project(let project): return first { $0.project == project }
+    case .name(let name):
+      let matches = filter { $0.name == name }
+      return matches.count == 1 ? matches.first : nil
+    }
+  }
+}
+
+extension Sequence<String> {
+  /// The names that are there more than once.
+  var repeated: Set<String> {
+    var seen: Set<String> = []
+    return Set(filter { !seen.insert($0).inserted })
   }
 }

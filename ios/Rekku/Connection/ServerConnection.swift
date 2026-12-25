@@ -61,6 +61,18 @@ final class ServerConnection {
   /// `true` when **New agent** can do something.
   var canStartAgent: Bool { isReady && !projects.isEmpty }
 
+  /// The branches of each project that has the same name as another one, as far as it has agents.
+  var detailsOfRepeatedProjects: [ProjectID: String] {
+    let repeatedNames = projects.map(\.name).repeated
+    guard !repeatedNames.isEmpty else { return [:] }
+    let groups = AgentProject.projects(for: (agentProjects?.agents ?? []) + snoozedAgents)
+    var details: [ProjectID: String] = [:]
+    for group in groups where repeatedNames.contains(group.name) {
+      if case .project(let id) = group.id { details[id] = group.branchList }
+    }
+    return details
+  }
+
   /// The agent that the `newAgent` message with this action started.
   func agent(startedBy action: ActionID) -> Agent? {
     agentsByID.values.first { $0.startedBy == action }

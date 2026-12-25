@@ -94,6 +94,7 @@
 
     init(options: Options = .init()) {
       self.options = options
+      addProjectIDs()
       countLines()
       settings = makeSettings()
       for (agent, tasks) in Self.makeTasks() { chats[agent]?.state.tasks = tasks }

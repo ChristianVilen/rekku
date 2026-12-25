@@ -215,7 +215,7 @@ struct ChatScreen: View {
   /// The agents of the same project, in the order of the list. A snoozed agent has no place there.
   private func siblings(of agent: Agent?) -> [SiblingAgent] {
     guard let agent, !agent.snoozed,
-      let project = connection.agentProjects?.first(where: { $0.name == agent.project })
+      let project = connection.agentProjects?.first(where: { $0.id == agent.projectGroup })
     else { return [] }
     return project.agents.map {
       SiblingAgent(

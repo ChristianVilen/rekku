@@ -7,8 +7,8 @@ struct AgentTree: View {
   let snoozed: [Agent]
   /// The setups of new worktrees that have no agent yet. The chat of an agent shows its own setup.
   let setups: [Setup]
-  /// The names of the projects in which the owner can start an agent.
-  let startableProjects: Set<String>
+  /// The projects in which the owner can start an agent.
+  let startableProjects: [Project]
   let outbox: ActionOutbox
   /// `false` without a connection to the server and to Chasm.
   let canAct: Bool
@@ -21,7 +21,7 @@ struct AgentTree: View {
   let onOpenPreview: (PreviewTarget) -> Void
   let onOpenChanges: (AgentID) -> Void
   /// Opens the sheet **New agent** with this project.
-  let onNewAgent: (String) -> Void
+  let onNewAgent: (ProjectID) -> Void
 
   @State private var openSetup: SetupID?
   @State private var folded = FoldedProjects.shared
@@ -34,26 +34,40 @@ struct AgentTree: View {
     let actions = AgentListActions(
       outbox: outbox, canAct: canAct, onRename: { renamedAgent = $0 },
       onOpenPreview: onOpenPreview, onOpenChanges: onOpenChanges)
+    let shownProjects = projects + setups.projects(without: projects, known: startableProjects)
+    let repeatedNames = shownProjects.map(\.name).repeated
+    // A setup has only the name of its project. Of two projects with that name, the first gets it.
+    let setupsByProject = Dictionary(grouping: setups) { setup in
+      shownProjects.first { $0.name == setup.project }?.id
+    }
     List(selection: selection) {
       AgentSummary(projects: projects, current: selected, onOpen: onOpen)
-      ForEach(projects + setups.projects(without: projects)) { project in
-        let projectSetups = setups.filter { $0.project == project.name }
+      ForEach(shownProjects) { project in
+        let projectSetups = setupsByProject[project.id] ?? []
+        let isFolded = folded.contains(project)
+        let startable = startableProjects.project(for: project.id)
         ProjectRow(
           name: project.name,
+          // Under an open project, the branches have their own rows.
+          detail: isFolded && repeatedNames.contains(project.name) ? project.branchList : nil,
           agentCount: project.agents.count,
           waitingCount: project.agents.count { $0.status == .waiting }
             + projectSetups.count { $0.state == .stopped },
-          isFolded: folded.contains(project.name)
+          isFolded: isFolded
         ) {
-          withAnimation(.spring(duration: 0.25, bounce: 0)) { folded.toggle(project.name) }
+          withAnimation(.spring(duration: 0.25, bounce: 0)) {
+            folded.toggle(project, in: shownProjects)
+          }
         }
         .contextMenu {
-          Button("New agent", systemImage: "plus") { onNewAgent(project.name) }
-            .disabled(!canAct || !startableProjects.contains(project.name))
+          Button("New agent", systemImage: "plus") {
+            if let startable { onNewAgent(startable.project) }
+          }
+          .disabled(!canAct || startable == nil)
         }
         .modifier(PlainListRow())
         .selectionDisabled()
-        if !folded.contains(project.name) {
+        if !isFolded {
           ForEach(project.worktrees) { worktree in
             WorktreeRows(
               worktree: worktree, selected: selected, actions: actions, onOpen: onOpen,
@@ -118,10 +132,15 @@ struct AgentTree: View {
 
 extension [Setup] {
   /// The projects of these setups that have no row in the list yet.
-  fileprivate func projects(without others: [AgentProject]) -> [AgentProject] {
+  fileprivate func projects(
+    without others: [AgentProject], known: [Project]
+  ) -> [AgentProject] {
     var names = Set(others.map(\.name))
     return compactMap { setup in
-      names.insert(setup.project).inserted ? AgentProject(name: setup.project) : nil
+      guard names.insert(setup.project).inserted else { return nil }
+      let project = known.first { $0.name == setup.project }?.project
+      return AgentProject(
+        id: project.map { .project($0) } ?? .name(setup.project), name: setup.project)
     }
   }
 }
@@ -205,6 +224,8 @@ extension Int {
 
 private struct ProjectRow: View {
   let name: String
+  /// Tells the project apart from another one with the same name.
+  var detail: String? = nil
   var symbolName: String? = nil
   let agentCount: Int
   let waitingCount: Int
@@ -226,10 +247,18 @@ private struct ProjectRow: View {
             .foregroundStyle(Theme.faint)
             .accessibilityHidden(true)
         }
-        Text(name)
-          .font(.headline)
-          .foregroundStyle(Theme.strong)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(name)
+            .font(.headline)
+            .foregroundStyle(Theme.strong)
+          if let detail, !detail.isEmpty {
+            Text(verbatim: detail)
+              .font(.footnote)
+              .foregroundStyle(Theme.muted)
+              .lineLimit(1)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         if isFolded {
           FoldedCounts(agentCount: agentCount, waitingCount: waitingCount)
         }
