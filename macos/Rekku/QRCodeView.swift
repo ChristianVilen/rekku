@@ -12,7 +12,7 @@ struct QRCodeView: View {
         .interpolation(.none)
         .resizable()
         .scaledToFit()
-        .frame(width: 176, height: 176)
+        .frame(width: 256, height: 256)
         .padding(12)
         .background(.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     } else {
@@ -21,7 +21,7 @@ struct QRCodeView: View {
         systemImage: "qrcode",
         description: Text("Could not generate pairing QR code.")
       )
-      .frame(width: 200, height: 200)
+      .frame(width: 280, height: 280)
     }
   }
 

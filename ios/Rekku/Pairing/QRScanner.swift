@@ -28,6 +28,8 @@ struct QRScanner: UIViewControllerRepresentable {
     }
     do {
       try scanner.startScanning()
+      // Without zoom, people hold the phone closer to the code than the camera can focus.
+      scanner.zoomFactor = min(max(2, scanner.minZoomFactor), scanner.maxZoomFactor)
     } catch {
       context.coordinator.didFail = true
       let onCameraUnavailable = onCameraUnavailable
