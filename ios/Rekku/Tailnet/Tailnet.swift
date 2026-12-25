@@ -66,6 +66,12 @@ final class Tailnet {
     }
   }
 
+  /// A node that `bootNode` made for nothing, with the local API for its logout.
+  private struct UnusedNode {
+    let node: TailscaleNode
+    let loopback: TailscaleNode.LoopbackConfig
+  }
+
   private(set) var state: TailnetState = .idle
   /// `nil` while there is no node. Observe it to notice a restart of the node.
   private(set) var proxy: TailnetProxy?
@@ -77,11 +83,13 @@ final class Tailnet {
   @ObservationIgnored private var node: TailscaleNode?
   @ObservationIgnored private var loopback: TailscaleNode.LoopbackConfig?
   @ObservationIgnored private var proxySessionValue: URLSession?
-  @ObservationIgnored private var startTask: Task<Void, Never>?
+  @ObservationIgnored private var startTask: Task<UnusedNode?, Never>?
   @ObservationIgnored private var busTask: Task<Void, Never>?
   @ObservationIgnored private var upTask: Task<Void, Never>?
   @ObservationIgnored private var pendingTeardown: Task<Void, Never>?
   @ObservationIgnored private var interactiveLoginRequested = false
+  /// `true` when `verifyLoopback` did nothing because of a sign-in. `markRunning` then checks.
+  @ObservationIgnored private var needsLoopbackCheck = false
   @ObservationIgnored private var busReceivedNotify = false
   @ObservationIgnored private var restartBackoffCount = 0
   @ObservationIgnored private var runningWaiters:
@@ -120,15 +128,14 @@ final class Tailnet {
       break
     }
 
-    generation += 1
+    // A node whose `up()` failed is still there.
+    let teardown = tearDownNode()
     let currentGen = generation
-    interactiveLoginRequested = false
     restartBackoffCount = 0
     setState(.starting)
 
-    startTask?.cancel()
     startTask = Task { [weak self] in
-      await self?.bootNode(generation: currentGen)
+      await self?.bootNode(generation: currentGen, after: teardown)
     }
   }
 
@@ -165,9 +172,20 @@ final class Tailnet {
   /// Logs out the current node, closes it, and deletes its persistent state directory.
   /// Any subsequent `start()` waits for this teardown to finish before creating a new node.
   func signOut() {
+    tearDownNode(signsOut: true)
+    restartBackoffCount = 0
+    failWaiters(with: Failure.signedOut)
+    setState(.signedOut)
+  }
+
+  /// Takes the current node out of use and closes it, also a node that `bootNode` still makes. Two
+  /// nodes must not share the state directory, so the next `bootNode` must wait for the returned
+  /// task.
+  @discardableResult
+  private func tearDownNode(signsOut: Bool = false) -> Task<Void, Never> {
     let oldNode = node
     let oldLoopback = loopback
-    let oldSession = proxySessionValue
+    let oldStart = startTask
     let previousTeardown = pendingTeardown
 
     generation += 1
@@ -179,28 +197,26 @@ final class Tailnet {
     // Cancel our handle and do not await the old upTask.
     upTask?.cancel()
     upTask = nil
+    proxySessionValue?.invalidateAndCancel()
 
     node = nil
     loopback = nil
     proxySessionValue = nil
     proxy = nil
     interactiveLoginRequested = false
-    restartBackoffCount = 0
-    failWaiters(with: Failure.signedOut)
-    setState(.signedOut)
+    needsLoopbackCheck = false
 
-    oldSession?.invalidateAndCancel()
-
-    pendingTeardown = Task {
+    let teardown = Task {
       await previousTeardown?.value
-      if let oldLoopback {
-        await Self.postLocalAPI(endpoint: "logout", timeout: 5, loopback: oldLoopback)
+      let unused = await oldStart?.value
+      for (node, loopback) in [(oldNode, oldLoopback), (unused?.node, unused?.loopback)] {
+        guard let node else { continue }
+        if signsOut, let loopback {
+          await Self.postLocalAPI(endpoint: "logout", timeout: 5, loopback: loopback)
+        }
+        await Self.close(node)
       }
-      if let oldNode {
-        await Task.detached {
-          try? await oldNode.close()
-        }.value
-      }
+      guard signsOut else { return }
       do {
         let dir = try Self.stateDirectoryURL()
         if FileManager.default.fileExists(atPath: dir.path(percentEncoded: false)) {
@@ -213,6 +229,12 @@ final class Tailnet {
         )
       }
     }
+    pendingTeardown = teardown
+    return teardown
+  }
+
+  private nonisolated static func close(_ node: TailscaleNode) async {
+    await Task.detached { try? await node.close() }.value
   }
 
   /// Requests a fresh interactive login URL if the node needs login and none is currently loaded.
@@ -232,6 +254,11 @@ final class Tailnet {
   /// The IPN bus watch does not notice when its own connection stays open.
   func verifyLoopback() {
     guard let loopback else { return }
+    // A new node would need a new login page, and the owner can be on the page of this one.
+    guard loginURL == nil else {
+      needsLoopbackCheck = true
+      return
+    }
     let currentGen = generation
     Task {
       let error = await Self.probeLocalAPI(loopback: loopback)
@@ -254,9 +281,13 @@ final class Tailnet {
     onStateChanged?(old, newState)
   }
 
-  private func bootNode(generation currentGen: Int) async {
-    await pendingTeardown?.value
-    guard !Task.isCancelled, self.generation == currentGen else { return }
+  /// Returns the node that it made when `tearDownNode` ran in the meantime. The teardown then closes
+  /// it.
+  private func bootNode(
+    generation currentGen: Int, after teardown: Task<Void, Never>
+  ) async -> UnusedNode? {
+    await teardown.value
+    guard !Task.isCancelled, self.generation == currentGen else { return nil }
 
     do {
       let stateDir = try Self.prepareStateDirectory()
@@ -271,21 +302,23 @@ final class Tailnet {
         try TailscaleNode(config: config, logger: TailscaleLogSink())
       }.value
 
-      guard !Task.isCancelled, self.generation == currentGen else {
-        await Task.detached { try? await createdNode.close() }.value
-        return
-      }
-
       logger.notice(
         "Tailscale node started (sinceLaunchMs=\(LaunchClock.elapsedMilliseconds(), privacy: .public))"
       )
 
-      let (session, loopbackConfig) = try await Self.makeProxySession(for: createdNode)
+      let session: URLSession
+      let loopbackConfig: TailscaleNode.LoopbackConfig
+      do {
+        // Also after a sign-out, because the logout needs the loopback listener.
+        (session, loopbackConfig) = try await Self.makeProxySession(for: createdNode)
+      } catch {
+        await Self.close(createdNode)
+        throw error
+      }
 
       guard !Task.isCancelled, self.generation == currentGen else {
         session.invalidateAndCancel()
-        await Task.detached { try? await createdNode.close() }.value
-        return
+        return UnusedNode(node: createdNode, loopback: loopbackConfig)
       }
 
       self.node = createdNode
@@ -312,12 +345,13 @@ final class Tailnet {
         }
       }
     } catch {
-      guard !Task.isCancelled, self.generation == currentGen else { return }
+      guard !Task.isCancelled, self.generation == currentGen else { return nil }
       logger.error(
         "Tailscale node failed to start: \(error.localizedDescription, privacy: .public)")
       failWaiters(with: error)
       setState(.failed(error.localizedDescription))
     }
+    return nil
   }
 
   private func handleUpCompleted(generation currentGen: Int) {
@@ -337,6 +371,20 @@ final class Tailnet {
   private func markRunning(generation currentGen: Int) {
     guard self.generation == currentGen else { return }
     interactiveLoginRequested = false
+
+    if needsLoopbackCheck, let loopback {
+      Task {
+        let error = await Self.probeLocalAPI(loopback: loopback)
+        guard self.generation == currentGen else { return }
+        needsLoopbackCheck = false
+        if Self.isDeadLoopbackError(error) {
+          restartNode(generation: currentGen)
+        } else {
+          markRunning(generation: currentGen)
+        }
+      }
+      return
+    }
 
     if loggedNodeRunningForGeneration != currentGen {
       loggedNodeRunningForGeneration = currentGen
@@ -420,24 +468,8 @@ final class Tailnet {
   private func restartNode(generation currentGen: Int) {
     guard self.generation == currentGen, state != .signedOut else { return }
 
-    let oldNode = node
-    let oldSession = proxySessionValue
-    let previousTeardown = pendingTeardown
-
-    generation += 1
+    let teardown = tearDownNode()
     let newGen = generation
-    startTask?.cancel()
-    startTask = nil
-    busTask?.cancel()
-    busTask = nil
-    upTask?.cancel()
-    upTask = nil
-
-    node = nil
-    loopback = nil
-    proxySessionValue = nil
-    proxy = nil
-    interactiveLoginRequested = false
 
     let backoffSeconds =
       restartBackoffCount == 0 ? 0 : min(1 << min(restartBackoffCount - 1, 4), 15)
@@ -447,22 +479,12 @@ final class Tailnet {
       "Tailscale loopback listener stopped responding; restarting node (backoffSeconds=\(backoffSeconds, privacy: .public))."
     )
     setState(.starting)
-    oldSession?.invalidateAndCancel()
-
-    pendingTeardown = Task {
-      await previousTeardown?.value
-      if let oldNode {
-        await Task.detached {
-          try? await oldNode.close()
-        }.value
-      }
-    }
 
     startTask = Task { [weak self] in
       if backoffSeconds > 0 {
         try? await Task.sleep(for: .seconds(backoffSeconds))
       }
-      await self?.bootNode(generation: newGen)
+      return await self?.bootNode(generation: newGen, after: teardown)
     }
   }
 

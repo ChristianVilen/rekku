@@ -1,6 +1,6 @@
 import Foundation
 
-/// The link in the QR code of `rekku pair`: `rekku://pair?host=<host>&code=<code>`.
+/// The link in the QR code that the Mac shows: `rekku://pair?host=<host>&code=<code>`.
 ///
 /// The scanner, the URL scheme, and the pasted text all make one of these.
 struct PairingLink: Equatable, Sendable {

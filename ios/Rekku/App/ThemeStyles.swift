@@ -9,7 +9,7 @@ extension View {
           .strokeBorder(border, lineWidth: 1)
           .allowsHitTesting(false)
       }
-      .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+      .shadow(color: Theme.shade.opacity(0.25), radius: 8, y: 3)
   }
 
   /// The colours of a form or a list in a sheet. Put it on the `Form` or the `List`, and

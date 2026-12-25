@@ -32,7 +32,6 @@ enum PickedImage: Transferable {
 struct PreparedImage: Sendable {
   let file: Data
   let type: ImageType
-  /// The image for the screen.
   let preview: UIImage
 }
 

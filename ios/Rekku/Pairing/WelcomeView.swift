@@ -5,6 +5,7 @@ struct WelcomeView: View {
   let pairing: PairingState
   var tailnet: Tailnet? = nil
   let onPair: (PairingLink) -> Void
+  let onCancel: () -> Void
 
   @State private var showsScanner = false
 
@@ -21,7 +22,7 @@ struct WelcomeView: View {
         .buttonStyle(CardButtonStyle(look: .prominent))
         .disabled(isPairing)
         PasteLinkForm(isPairing: isPairing, onPair: onPair)
-        PairingStatusView(pairing: pairing, tailnet: tailnet)
+        PairingStatusView(pairing: pairing, tailnet: tailnet, onCancel: onCancel)
       }
       .padding(24)
       .frame(maxWidth: 520)
@@ -35,6 +36,10 @@ struct WelcomeView: View {
         onPair(link)
       }
     }
+    .onChange(of: isPairing) {
+      // The Camera app can open a link while the scanner is open, which would hide the progress.
+      if isPairing { showsScanner = false }
+    }
   }
 }
 
@@ -47,9 +52,11 @@ private struct WelcomeHeader: View {
       Text(verbatim: "Rekku")
         .font(.largeTitle.bold())
         .foregroundStyle(Theme.strong)
-      Text("Run `rekku pair` on your Mac. Then scan the QR code that it shows.")
-        .multilineTextAlignment(.center)
-        .foregroundStyle(Theme.muted)
+      Text(
+        "Click the Rekku icon in the menu bar of your Mac, then **Pair New Device…**, and scan the QR code that it shows."
+      )
+      .multilineTextAlignment(.center)
+      .foregroundStyle(Theme.muted)
     }
     .padding(.top, 24)
   }
@@ -107,9 +114,42 @@ private struct PasteLinkForm: View {
   }
 }
 
+/// What the pairing waits for, with **Cancel**.
+struct PairingProgress: View {
+  let host: String
+  let tailnet: Tailnet?
+  let onCancel: () -> Void
+
+  var body: some View {
+    VStack(spacing: 16) {
+      ProgressView {
+        text
+          .multilineTextAlignment(.center)
+      }
+      Button("Cancel", role: .cancel, action: onCancel)
+        .buttonStyle(CardButtonStyle())
+        .keyboardShortcut(.cancelAction)
+    }
+  }
+
+  private var text: Text {
+    switch tailnet?.state {
+    case .needsApproval:
+      Text(
+        "Approve \(tailnet?.hostname ?? "this device") in the Tailscale admin console to pair with \(host)."
+      )
+    case .needsLogin:
+      Text("Signing in to Tailscale…")
+    default:
+      Text("Pairing with \(host)")
+    }
+  }
+}
+
 private struct PairingStatusView: View {
   let pairing: PairingState
   let tailnet: Tailnet?
+  let onCancel: () -> Void
 
   var body: some View {
     VStack {
@@ -117,23 +157,7 @@ private struct PairingStatusView: View {
       case .idle:
         EmptyView()
       case .inProgress(let host):
-        let tailnetState = tailnet?.state
-        if tailnetState == .needsApproval {
-          ProgressView {
-            Text(
-              "Approve \(tailnet?.hostname ?? "this device") in the Tailscale admin console to pair with \(host)."
-            )
-            .multilineTextAlignment(.center)
-          }
-        } else if case .needsLogin = tailnetState {
-          ProgressView {
-            Text("Signing in to Tailscale…")
-          }
-        } else {
-          ProgressView {
-            Text("Pairing with \(host)")
-          }
-        }
+        PairingProgress(host: host, tailnet: tailnet, onCancel: onCancel)
       case .failed(let message):
         Label {
           VStack(alignment: .leading, spacing: 4) {
@@ -160,16 +184,17 @@ extension PairingState {
 
 #if DEBUG
   #Preview("Idle") {
-    WelcomeView(pairing: .idle, onPair: { _ in })
+    WelcomeView(pairing: .idle, onPair: { _ in }, onCancel: {})
   }
 
   #Preview("Pairing") {
-    WelcomeView(pairing: .inProgress(host: PairedHost.demo.host), onPair: { _ in })
+    WelcomeView(
+      pairing: .inProgress(host: PairedHost.demo.host), onPair: { _ in }, onCancel: {})
   }
 
   #Preview("Failed") {
     WelcomeView(
-      pairing: .failed("The pairing code expired. Run `rekku pair` again on your Mac."),
-      onPair: { _ in })
+      pairing: .failed("The pairing code is wrong, used, or too old."), onPair: { _ in },
+      onCancel: {})
   }
 #endif

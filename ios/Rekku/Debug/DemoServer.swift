@@ -12,14 +12,20 @@
 
   extension AppModel {
     /// A model backed by a `DemoMac` and an in-memory `HostStore`, for `-demo` and previews.
-    static func demo(options: DemoMac.Options = .init(), paired: Bool = true) -> AppModel {
+    static func demo(
+      options: DemoMac.Options = .init(), paired: Bool = true, pairingTime: Duration = .zero
+    ) -> AppModel {
       let hosts = HostStore(backing: .memory)
       if paired {
-        try? hosts.add(.demo, token: "demo")
+        try? hosts.replaceAll(with: .demo, token: "demo")
       }
       let mac = DemoMac(options: options)
       return AppModel(
         hosts: hosts,
+        makePairingSession: {
+          try await Task.sleep(for: pairingTime)
+          throw Tailnet.Failure.notRunning
+        },
         // A new folder for each start, so that the app loads the images of the demo again.
         imageFiles: ImageFileCache(
           folder: .temporaryDirectory.appending(path: "demo-images-\(UUID().uuidString)")),
@@ -51,6 +57,8 @@
     /// - `-demoRefuseSettings`: Chasm refuses each change of the model, the effort, and the mode.
     /// - `-demoFailModels`: in **New agent**, each second load of the models fails, starting with the
     ///   first.
+    /// - `-demoSlowPairing <seconds>`: each pairing takes that time before it fails. It always fails,
+    ///   because the demo has no Tailscale.
     /// - `-demoDictation`: dictation "hears" invented words, because the simulator has no speech
     ///   recognition.
     static func demoIfRequested() -> AppModel? {
@@ -76,7 +84,8 @@
           removesWorktree: arguments.contains("-demoRemoveWorktree"),
           failsChanges: arguments.contains("-demoFailChanges"),
           refusesSettings: arguments.contains("-demoRefuseSettings"),
-          failsModels: arguments.contains("-demoFailModels")))
+          failsModels: arguments.contains("-demoFailModels")),
+        pairingTime: seconds(after: "-demoSlowPairing") ?? .zero)
     }
   }
 
