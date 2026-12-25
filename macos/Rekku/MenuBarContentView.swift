@@ -7,12 +7,14 @@ struct MenuBarContentView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       ServerSectionView(
+        serverState: model.serverState,
         serverStatus: model.serverStatus,
         agentState: model.agentState,
-        isLoading: model.isLoading,
+        isChangingAgent: model.isChangingAgent,
         onStart: { Task { await model.startServer() } },
         onStop: { Task { await model.stopServer() } },
-        onOpenLoginItems: { model.openLoginItems() }
+        onOpenLoginItems: { model.openLoginItems() },
+        onShowLog: { model.showLog() }
       )
 
       if let errorMessage = model.errorMessage {
@@ -65,12 +67,14 @@ struct MenuBarContentView: View {
 }
 
 private struct ServerSectionView: View {
+  let serverState: ServerState
   let serverStatus: ServerStatus?
   let agentState: LaunchAgentState
-  let isLoading: Bool
+  let isChangingAgent: Bool
   let onStart: () -> Void
   let onStop: () -> Void
   let onOpenLoginItems: () -> Void
+  let onShowLog: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -82,7 +86,7 @@ private struct ServerSectionView: View {
         VStack(alignment: .leading, spacing: 2) {
           Text(statusTitle)
             .font(.headline)
-          if let serverStatus {
+          if serverState == .running, let serverStatus {
             Text(serverStatus.host)
               .font(.caption)
               .foregroundStyle(.secondary)
@@ -95,34 +99,60 @@ private struct ServerSectionView: View {
         actionButton
       }
 
-      if let serverStatus {
-        HStack(spacing: 12) {
-          if !serverStatus.owner.isEmpty {
-            Label(serverStatus.owner, systemImage: "person")
-              .lineLimit(1)
-              .truncationMode(.middle)
-          }
-          Spacer(minLength: 4)
-          Text("v\(serverStatus.version) · PID \(String(serverStatus.pid))")
-            .monospacedDigit()
+      switch serverState {
+      case .running:
+        if let serverStatus {
+          runningDetails(serverStatus)
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-
-        if let chasmWarning {
-          Text(chasmWarning)
-            .font(.caption)
-            .foregroundStyle(.orange)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-        }
-      } else if agentState == .requiresApproval {
-        Text("Enable Rekku in Login Items & Extensions so the background server can start.")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
+      case .starting(let signIn?):
+        explanation("Sign in with your own Tailscale account to start the server.")
+        Link("Sign in to Tailscale", destination: signIn)
+          .buttonStyle(.borderedProminent)
+          .controlSize(.small)
+      case .starting(nil):
+        explanation("The server connects to Tailscale.")
+      case .notResponding:
+        explanation("The server does not answer. The log can say why.")
+        Button("Show Log", action: onShowLog)
+          .controlSize(.small)
+      case .requiresApproval:
+        explanation(
+          "Enable Rekku in Login Items & Extensions so the background server can start.")
+      case .stopped:
+        EmptyView()
       }
     }
+  }
+
+  @ViewBuilder
+  private func runningDetails(_ serverStatus: ServerStatus) -> some View {
+    HStack(spacing: 12) {
+      if !serverStatus.owner.isEmpty {
+        Label(serverStatus.owner, systemImage: "person")
+          .lineLimit(1)
+          .truncationMode(.middle)
+      }
+      Spacer(minLength: 4)
+      Text("v\(serverStatus.version) · PID \(String(serverStatus.pid))")
+        .monospacedDigit()
+    }
+    .font(.caption)
+    .foregroundStyle(.secondary)
+
+    if let chasmWarning {
+      Text(chasmWarning)
+        .font(.caption)
+        .foregroundStyle(.orange)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private func explanation(_ text: LocalizedStringKey) -> some View {
+    Text(text)
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
   }
 
   private var chasmWarning: String? {
@@ -139,45 +169,46 @@ private struct ServerSectionView: View {
   }
 
   private var statusColor: Color {
-    if serverStatus != nil {
-      return .green
+    switch serverState {
+    case .running: .green
+    case .starting, .requiresApproval: .orange
+    case .notResponding: .red
+    case .stopped: .secondary
     }
-    if agentState == .requiresApproval {
-      return .orange
-    }
-    return .secondary
   }
 
   private var statusTitle: String {
-    if serverStatus != nil {
-      return "Server Running"
+    switch serverState {
+    case .running: "Server Running"
+    case .starting(nil): "Server Starting"
+    case .starting: "Sign-In Required"
+    case .notResponding: "Not Responding"
+    case .requiresApproval: "Approval Required"
+    case .stopped: "Server Stopped"
     }
-    if agentState == .requiresApproval {
-      return "Approval Required"
-    }
-    return "Server Stopped"
   }
 
   @ViewBuilder
   private var actionButton: some View {
-    if serverStatus != nil {
-      if agentState == .enabled {
-        Button("Stop", action: onStop)
-          .controlSize(.small)
-          .disabled(isLoading)
-      } else {
+    if agentState == .enabled {
+      Button("Stop", action: onStop)
+        .controlSize(.small)
+        .disabled(isChangingAgent)
+    } else {
+      switch serverState {
+      case .running, .starting, .notResponding:
         Text("Running externally")
           .font(.caption)
           .foregroundStyle(.secondary)
+      case .requiresApproval:
+        Button("Open Login Items", action: onOpenLoginItems)
+          .controlSize(.small)
+      case .stopped:
+        Button("Start", action: onStart)
+          .controlSize(.small)
+          .buttonStyle(.borderedProminent)
+          .disabled(isChangingAgent)
       }
-    } else if agentState == .requiresApproval {
-      Button("Open Login Items", action: onOpenLoginItems)
-        .controlSize(.small)
-    } else {
-      Button("Start", action: onStart)
-        .controlSize(.small)
-        .buttonStyle(.borderedProminent)
-        .disabled(isLoading)
     }
   }
 }
@@ -513,6 +544,38 @@ private struct MenuBarFooterView: View {
         expires: Date().addingTimeInterval(280),
         url: "rekku://pair?host=rekku.tail1234.ts.net&code=K7M2P9QX"
       )
+    )
+    MenuBarContentView(model: model)
+  }
+
+  #Preview("Sign in") {
+    let status = ServerStatus(
+      version: "0.1.0",
+      pid: 48210,
+      started: Date(),
+      host: "",
+      owner: "",
+      devices: 0,
+      state: "starting",
+      signInURL: URL(string: "https://login.tailscale.com/a/example")
+    )
+    let model = MenuBarModel(
+      client: MockControlClient(serverStatus: status),
+      launchAgent: MockLaunchAgent(status: .enabled),
+      serverStatus: status,
+      awake: nil,
+      devices: []
+    )
+    MenuBarContentView(model: model)
+  }
+
+  #Preview("Not responding") {
+    let model = MenuBarModel(
+      client: MockControlClient(serverStatus: nil),
+      launchAgent: MockLaunchAgent(status: .enabled),
+      serverStatus: nil,
+      awake: nil,
+      devices: []
     )
     MenuBarContentView(model: model)
   }

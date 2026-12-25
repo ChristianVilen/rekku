@@ -10,6 +10,11 @@ struct ServerStatus: Decodable, Equatable, Sendable {
   let devices: Int
   var chasm: String?
   var chasmMessage: String?
+  /// `running`, or `starting` while the server waits for Tailscale. An older server sends none.
+  var state: String?
+  var signInURL: URL?
+
+  var isStarting: Bool { state == "starting" }
 }
 
 struct PairCode: Decodable, Equatable, Sendable {
@@ -33,6 +38,7 @@ struct AwakeStatus: Decodable, Equatable, Sendable {
 
 enum ControlError: Error, Equatable, LocalizedError, Sendable {
   case notRunning
+  case timedOut
   case server(String)
   case invalidResponse
   case io(String)
@@ -41,6 +47,8 @@ enum ControlError: Error, Equatable, LocalizedError, Sendable {
     switch self {
     case .notRunning:
       "The rekku server is not running."
+    case .timedOut:
+      "The rekku server did not respond in time."
     case .server(let message):
       message
     case .invalidResponse:
@@ -262,7 +270,7 @@ struct UnixControlClient: ControlClientProtocol {
         let code = errno
         if code == EINTR { continue }
         if code == EAGAIN || code == EWOULDBLOCK {
-          throw ControlError.io("The rekku server did not respond in time.")
+          throw ControlError.timedOut
         }
         throw ControlError.io(Self.posixMessage("Failed reading from server", code: code))
       }
