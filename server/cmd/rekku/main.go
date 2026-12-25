@@ -15,10 +15,13 @@ const usage = `Usage: rekku <command> [arguments]
 
 Commands:
   serve [-v] [-debug] [-chasm-bridge <path>] [-chasm-channel <name>]
+        [-log-file <path>]
                     Run the server. -v shows the tsnet logs. -debug shows
                     debug logs. -chasm-bridge is the chasm binary with the
                     bridge (default: bin/chasm in the state directory).
                     -chasm-channel is the Chasm channel (default: stable).
+                    -log-file sends the log to a file. The path "default" is
+                    ~/Library/Logs/Rekku/server.log.
   pair              Show a QR code that pairs a new device.
   devices           List the paired devices.
   devices rm <id>   Remove a paired device.

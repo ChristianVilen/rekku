@@ -11,9 +11,11 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"tailscale.com/client/local"
+	"tailscale.com/ipn"
 	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 
@@ -39,14 +41,14 @@ type Server struct {
 
 // Start joins the tailnet as the device rekku, with the tsnet state in dir,
 // and opens the HTTPS listener. If the state is not logged in, tsnet prints
-// a login URL and Start waits for the login until ctx ends. The WebSocket
-// connections use hub. verbose turns on the tsnet logs.
-func Start(ctx context.Context, dir string, store *pair.Store, hub *Hub, verbose bool) (*Server, error) {
-	ts := &tsnet.Server{Hostname: "rekku", Dir: dir, Logf: func(string, ...any) {}}
+// a login URL, gives it to onSignIn, and Start waits for the login until ctx
+// ends. The WebSocket connections use hub. verbose turns on the tsnet logs.
+func Start(ctx context.Context, dir string, store *pair.Store, hub *Hub, onSignIn func(url string), verbose bool) (*Server, error) {
+	ts := &tsnet.Server{Hostname: "rekku", Dir: dir, Logf: func(string, ...any) {}, UserLogf: logOnce()}
 	if verbose {
 		ts.Logf = log.Printf
 	}
-	s, err := start(ctx, ts, store, hub)
+	s, err := start(ctx, ts, store, hub, onSignIn)
 	if err != nil {
 		ts.Close()
 		return nil, err
@@ -54,7 +56,50 @@ func Start(ctx context.Context, dir string, store *pair.Store, hub *Hub, verbose
 	return s, nil
 }
 
-func start(ctx context.Context, ts *tsnet.Server, store *pair.Store, hub *Hub) (*Server, error) {
+// logOnce returns a log function that leaves out a line that repeats the last
+// one. tsnet prints the login URL every 5 seconds until somebody logs in, which
+// would fill the log file.
+func logOnce() func(format string, args ...any) {
+	var mu sync.Mutex
+	last := ""
+	return func(format string, args ...any) {
+		line := fmt.Sprintf(format, args...)
+		mu.Lock()
+		defer mu.Unlock()
+		if line != last {
+			last = line
+			log.Print(line)
+		}
+	}
+}
+
+// watchSignIn gives each login URL to onSignIn until ctx ends.
+func watchSignIn(ctx context.Context, lc *local.Client, onSignIn func(url string)) {
+	// The first message has the URL that is already there.
+	w, err := lc.WatchIPNBus(ctx, ipn.NotifyInitialState)
+	if err != nil {
+		return
+	}
+	defer w.Close()
+	for {
+		n, err := w.Next()
+		if err != nil {
+			return
+		}
+		if n.BrowseToURL != nil && *n.BrowseToURL != "" {
+			onSignIn(*n.BrowseToURL)
+		}
+	}
+}
+
+func start(ctx context.Context, ts *tsnet.Server, store *pair.Store, hub *Hub, onSignIn func(url string)) (*Server, error) {
+	lc, err := ts.LocalClient()
+	if err != nil {
+		return nil, fmt.Errorf("join the tailnet: %w", err)
+	}
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	go watchSignIn(watchCtx, lc, onSignIn)
 	st, err := ts.Up(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("join the tailnet: %w", err)
@@ -72,10 +117,6 @@ func start(ctx context.Context, ts *tsnet.Server, store *pair.Store, hub *Hub) (
 	domains := ts.CertDomains()
 	if len(domains) == 0 {
 		return nil, errors.New("the tailnet has no HTTPS name for rekku; turn on MagicDNS and HTTPS certificates in the Tailscale admin console")
-	}
-	lc, err := ts.LocalClient()
-	if err != nil {
-		return nil, err
 	}
 	ln, err := ts.ListenTLS("tcp", ":443")
 	if err != nil {
