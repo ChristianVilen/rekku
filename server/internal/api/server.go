@@ -191,15 +191,19 @@ func (s *Server) CloseDevice(id string) {
 	s.previews.closeDevice(id)
 }
 
-// Shutdown closes the previews, stops the HTTPS server, waits for running
-// requests until ctx ends, closes the WebSocket connections, and leaves the
-// tailnet.
+// Shutdown closes the previews and the WebSocket connections, stops the HTTPS
+// server, waits for running requests until ctx ends, and leaves the tailnet.
 func (s *Server) Shutdown(ctx context.Context) error {
-	err := s.previews.shutdown(ctx)
-	err = errors.Join(err, s.http.Shutdown(ctx))
 	// http.Server.Shutdown does not close the WebSocket connections,
 	// because they are hijacked. They must close before tsnet does, so that
-	// the phones get the going-away status.
-	err = errors.Join(err, s.hub.Shutdown(ctx))
-	return errors.Join(err, s.ts.Close())
+	// the phones get the going-away status. All three run at the same time, so
+	// that one slow request does not take the time of the others.
+	stops := []func(context.Context) error{s.previews.shutdown, s.http.Shutdown, s.hub.Shutdown}
+	errs := make([]error, len(stops))
+	var wg sync.WaitGroup
+	for i, stop := range stops {
+		wg.Go(func() { errs[i] = stop(ctx) })
+	}
+	wg.Wait()
+	return errors.Join(errors.Join(errs...), s.ts.Close())
 }
