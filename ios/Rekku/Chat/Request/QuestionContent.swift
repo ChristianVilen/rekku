@@ -14,7 +14,8 @@ struct SingleChoiceContent: View {
       .foregroundStyle(Theme.strong)
       .accessibilityAddTraits(.isHeader)
     VStack(spacing: 10) {
-      ForEach(question.options, id: \.label) { option in
+      // Two options can have the same label.
+      ForEach(question.options.enumerated(), id: \.offset) { _, option in
         Button {
           onChoose(option.label)
         } label: {
@@ -123,7 +124,7 @@ private struct QuestionFields: View {
             .foregroundStyle(Theme.muted)
         }
       }
-      ForEach(question.options, id: \.label) { option in
+      ForEach(question.options.enumerated(), id: \.offset) { _, option in
         let isChosen = choice.labels.contains(option.label)
         Button {
           form.toggle(option.label, of: index)

@@ -34,13 +34,15 @@ final class ActionOutbox {
     case notSent
     /// The server refused the action, for the reason in the message.
     case refused(String)
-    /// The first prompt of a new agent did not go out, because a setting before it failed.
+    /// The prompt did not go out, because a setting that the owner chose before it failed.
     case settingFailed
+    case tooLong
 
     var message: String {
       switch self {
       case .settingFailed:
-        "Not sent, because the agent did not get the model or the effort that you chose."
+        "Not sent, because the agent did not get the model, the effort, or the mode that you chose."
+      case .tooLong: "Not sent, because the text is longer than 256 KiB. Make it shorter."
       case .notSent: "No answer from the Mac. It may not have arrived."
       case .refused(let message): message
       }

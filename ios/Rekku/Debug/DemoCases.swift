@@ -75,7 +75,12 @@
           ],
           request: OpenRequest(
             request: RequestID(rawValue: "r-photos"), kind: .approval, title: "Run a command",
-            sections: [DetailSection(title: "Command", format: .code, text: longCommand)],
+            sections: [
+              DetailSection(title: "Command", format: .code, text: longCommand),
+              DetailSection(
+                title: "Also set", format: .code,
+                text: "description: Make them \u{202E}smaller 👩‍💻\nrun_in_background: true"),
+            ],
             always: "python3 tools/resize.py --quality 80 --folder *", takesReason: true)),
         chat(
           twoRequestsAgent,
