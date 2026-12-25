@@ -124,13 +124,13 @@ A message that makes an agent do something also has a string field `action`. The
 
 The phone sends an action again for at most 60 seconds after the tap. After that, it shows the action as not sent and lets the owner decide.
 
-The server runs the actions of a connection at the same time and does not keep their order. The phone therefore keeps the prompts of one agent in order: it sends the next prompt only after it has the answer to the one before, or after it gave up on that one. `setModel`, `setEffort`, and `setMode` are in the same order, so that a prompt runs with the settings that the owner chose before it.
+The server runs the actions of a connection at the same time and does not keep their order. The phone therefore keeps the prompts of one agent in order: it sends the next prompt only after it has the answer to the one before, or after it gave up on that one. `setModel`, `setEffort`, and `setMode` are in the same order, so that a prompt runs with the settings that the owner chose before it. If one of these three was still on its way when the owner sent the prompt, and it then fails, the phone does not send the prompt. Otherwise the agent could, for example, still run in the mode `bypass`.
 
 ## Connection sequence
 
 1. The phone opens `GET /v1/ws` with its device token.
 2. The phone sends [`hello`](#hello).
-3. The server sends [`welcome`](#welcome), then [`chasm`](#chasm), then [`agents`](#agents), [`projects`](#projects), and [`setups`](#setups), then [`awake`](#awake). Until the server has the first data from Chasm, it leaves out `agents`, `projects`, and `setups`. It sends them when Chasm connects.
+3. The server sends [`welcome`](#welcome), then [`chasm`](#chasm), then [`agents`](#agents), [`projects`](#projects), and [`setups`](#setups), then [`usage`](#usage) and [`awake`](#awake). Until the server has the first data from Chasm, it leaves out `agents`, `projects`, `setups`, and `usage`. It sends them when Chasm connects.
 4. The server sends each of these messages again when its content changes. Each message holds the full content.
 5. The phone sends [`openChat`](#openchat) to follow one agent. One connection has at most one open chat.
 
@@ -628,7 +628,8 @@ Each agent object:
 | Field | Type | Meaning |
 |---|---|---|
 | `agent` | string | The agent ID. |
-| `project` | string | The project name. The app groups agents by this field. |
+| `project` | string | The project name. |
+| `projectId` | string, optional | The project ID, as `project` in [`projects`](#projects). The app groups agents by this field, because two projects can have the same name. When it is absent, the app groups by the name. |
 | `worktree` | string | The name of the worktree's directory. |
 | `branch` | string, optional | The git branch. |
 | `status` | string | `waiting`, `working`, `done`, or `idle`. See the table below. |
@@ -655,7 +656,7 @@ Each preview object:
 | `port` | integer | The port on the Mac. |
 | `command` | string, optional | The command that runs, for example `npm run dev`, at most 200 Unicode code points. |
 
-Agents with the same `project` and `worktree` share one worktree, and have the same `branch`, `uncommitted`, `commits`, `main`, `added`, and `deleted`.
+Agents with the same `projectId` and `worktree` share one worktree, and have the same `branch`, `uncommitted`, `commits`, `main`, `added`, and `deleted`.
 
 The order of the array is the order on the screen, and it does not depend on the status. It is the order of Chasm's sidebar on the Mac: first the projects, then the worktrees of a project, then the agents of a worktree. Agents of one project are next to each other, and so are agents of one worktree.
 
@@ -996,6 +997,31 @@ The answer to `loadDiff`.
 | `state` | string | `text` when `text` has the diff; `binary`; `tooLarge` when the diff is too large for Chasm; `unchanged` when the content is the same, for example after a rename. The app shows an unknown state as `tooLarge`. |
 | `text` | string, optional | The diff: for each changed part, a line `@@ -1,2 +1,3 @@` and then its lines, each with `+`, `-`, or a space before it. At most 256 KiB. |
 | `cut` | boolean, optional | `true` when `text` is only the start of the diff. |
+
+### `usage`
+
+How much of the owner's plans is used, as Chasm's status bar shows it. The numbers come from the agents, so they change only while an agent works. The message has no account names and no email addresses.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `plans` | array | One object for each kind of agent that reported its usage. The array can be empty. |
+
+Each plan object:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `kind` | string | `claude` or `agy`, as in an agent object. |
+| `at` | integer | The time of the report. |
+| `windows` | array | One object for each limit of the plan. The server leaves out a limit that ended before it sent the message. |
+
+Each window object:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `span` | string | How long the limit lasts: `fiveHours` or `sevenDays`. The app leaves out a window with an unknown value. |
+| `used` | integer | The used part in percent. It can be more than 100. |
+| `ends` | integer | The time when the limit starts again from 0. When the agent did not report it, it is `at` plus the length of the span. The app hides the window after this time. |
+| `group` | string, optional | The models that the limit is for, for example `Gemini Models`. Absent when it is for all models. |
 
 ### `awake`
 
