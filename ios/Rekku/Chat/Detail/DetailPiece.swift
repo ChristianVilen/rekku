@@ -24,6 +24,8 @@ struct DetailPiece: Identifiable, Equatable, Sendable {
   private static let charactersPerPiece = 2_000
   /// The most list items, table rows, or blocks of a quote in one piece.
   private static let blocksPerPiece = 20
+  /// More than in the chat, because a long table becomes many pieces.
+  private static let maxTableCells = 100_000
 
   static func pieces(of sections: [DetailSection]) -> [DetailPiece] {
     var pieces: [DetailPiece] = []
@@ -52,7 +54,7 @@ struct DetailPiece: Identifiable, Equatable, Sendable {
   private static func blocks(of section: DetailSection) -> [[Content]] {
     switch section.format {
     case .markdown:
-      MarkdownParser.blocks(in: section.text).map(contents(of:))
+      MarkdownParser.blocks(in: section.text, maxCells: maxTableCells).map(contents(of:))
     case .diff:
       [lines(of: section.text).map { .diff(DiffLine($0)) }]
     case .code, .unknown:
