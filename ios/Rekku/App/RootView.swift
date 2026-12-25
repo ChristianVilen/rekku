@@ -31,16 +31,12 @@ struct RootView: View {
         )
         // Open chats belong to the connection, so a new one starts at the list.
         .id(ObjectIdentifier(connection))
-        .alert("Pairing failed", isPresented: $model.showsPairingFailure) {
-          Button("OK", role: .cancel) {}
-        } message: {
-          Text(model.pairingFailureMessage)
-        }
       } else {
         WelcomeView(
           pairing: model.pairing,
           tailnet: model.tailnet,
-          onPair: { model.pair(with: $0) })
+          onPair: { model.pair(with: $0) },
+          onCancel: { model.cancelPairing() })
       }
     }
     .sheet(item: $model.presentedSignInURL, onDismiss: { model.handleSignInSheetDismissed() }) {
@@ -50,9 +46,13 @@ struct RootView: View {
       }
       .ignoresSafeArea()
     }
-    .pairingQuestion(
-      model.pairingQuestion, currentHost: model.currentHost?.host,
-      onPair: { model.pair(with: $0) }, onCancel: { model.cancelPairingQuestion() }
+    .pairingDialog(
+      model.pairingDialog, currentHost: model.currentHost?.host, tailnet: model.tailnet,
+      actions: PairingDialogActions(
+        onPair: { model.pair(with: $0) },
+        onCancelQuestion: { model.cancelPairingQuestion() },
+        onCancelPairing: { model.cancelPairing() },
+        onDismissFailure: { model.dismissPairingFailure() })
     )
     .environment(\.imageStore, model.images)
     .onOpenURL { model.handleOpenURL($0) }
@@ -170,6 +170,7 @@ private struct ConnectedRootView: View {
         openAgent = nil
         closeSecondaryChat()
         // They would hide the Tailscale sign-in.
+        showsSettings = false
         openPreview = nil
         openChanges = nil
         showsNewAgent = false
@@ -478,25 +479,6 @@ private struct AgentShortcuts: View {
     .opacity(0)
     .allowsHitTesting(false)
     .accessibilityHidden(true)
-  }
-}
-
-extension AppModel {
-  /// A pairing failure while a host is paired goes in an alert. The welcome screen shows its
-  /// own failures inline.
-  fileprivate var showsPairingFailure: Bool {
-    get {
-      guard case .failed = pairing else { return false }
-      return true
-    }
-    set {
-      if !newValue { pairing = .idle }
-    }
-  }
-
-  fileprivate var pairingFailureMessage: String {
-    guard case .failed(let message) = pairing else { return "" }
-    return message
   }
 }
 

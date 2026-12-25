@@ -1,10 +1,13 @@
 import Foundation
 import Observation
+import os
 
-/// The paired hosts. The list goes in `UserDefaults`, and each token goes in the Keychain with
-/// the host name as the account.
+private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "hosts")
+
+/// The paired host. It goes in `UserDefaults`, and its token goes in the Keychain with the host
+/// name as the account.
 ///
-/// The list can hold more than one host. The app shows the first one.
+/// The saved form is a list, but the app supports one Mac, so the list has at most one host.
 @MainActor
 @Observable
 final class HostStore {
@@ -27,26 +30,41 @@ final class HostStore {
       let data = defaults.data(forKey: Self.defaultsKey)
     {
       hosts = (try? JSONDecoder().decode([PairedHost].self, from: data)) ?? []
+      // Older versions kept the host before when the owner paired with another Mac.
+      if hosts.count > 1 { keepOnly(hosts.first) }
     }
   }
 
-  /// Puts the host first in the list. A host with the same name is replaced.
-  func add(_ host: PairedHost, token: String) throws {
+  /// Makes `host` the only host. When the token cannot be saved, the old host stays.
+  func replaceAll(with host: PairedHost, token: String) throws {
     switch backing {
     case .persistent(_, let keychain): try keychain.set(token, account: host.host)
     case .memory: memoryTokens[host.host] = token
     }
-    hosts.removeAll { $0.host == host.host }
-    hosts.insert(host, at: 0)
-    save()
+    keepOnly(host)
   }
 
-  func remove(_ host: PairedHost) throws {
-    hosts.removeAll { $0.host == host.host }
+  func removeAll() {
+    keepOnly(nil)
+  }
+
+  private func keepOnly(_ host: PairedHost?) {
+    let others = hosts.filter { $0.host != host?.host }
+    hosts = host.map { [$0] } ?? []
     save()
+    for other in others { deleteToken(of: other) }
+  }
+
+  private func deleteToken(of host: PairedHost) {
     switch backing {
-    case .persistent(_, let keychain): try keychain.delete(account: host.host)
-    case .memory: memoryTokens[host.host] = nil
+    case .persistent(_, let keychain):
+      do {
+        try keychain.delete(account: host.host)
+      } catch {
+        logger.error("Could not delete a token: \(error.localizedDescription, privacy: .public)")
+      }
+    case .memory:
+      memoryTokens[host.host] = nil
     }
   }
 
