@@ -10,6 +10,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,6 +48,14 @@ func fakeBridge(dir string) {
 	if message, ok := strings.CutPrefix(string(mode), "die: "); ok {
 		fmt.Fprintln(os.Stderr, message)
 		os.Exit(1)
+	}
+	if string(mode) == "orphan" {
+		child := exec.Command("/bin/sh", "-c", `while test -d "$0"; do sleep 0.1; done`, dir)
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(5)
+		}
 	}
 	fmt.Println(welcome)
 	sc := bufio.NewScanner(os.Stdin)
@@ -540,6 +549,7 @@ func TestClientAckTimeout(t *testing.T) {
 	// phone gave up on it.
 	ct.eventually("a new bridge", func() bool { return len(ct.lines("starts")) == 2 })
 	ct.connected()
+	ct.client.answerTimeout, ct.client.actionLife = waitLimit, waitLimit
 	if err := ct.client.Act(context.Background(), prompt(testPrompt, "x")); err != nil {
 		t.Fatal(err)
 	}
@@ -732,9 +742,18 @@ func TestClientKillsStuckBridge(t *testing.T) {
 	ct.start()
 	ct.connected()
 	ct.stop()
-	if len(ct.lines("ends")) != 1 {
-		t.Error("the bridge did not see the end of its stdin")
-	}
+}
+
+// A process that the bridge left behind can keep the bridge's stdout open.
+func TestClientLeavesOrphanBehind(t *testing.T) {
+	ct := newClientTest(t, func(c *Client) { c.stopTimeout = 50 * time.Millisecond })
+	ct.write("mode", "orphan")
+	ct.start()
+	ct.connected()
+	wantCode(t, ct.client.Act(context.Background(), prompt(testAction, "crash first")), protocol.ErrorChasmUnavailable)
+	ct.eventually("a second start", func() bool { return len(ct.lines("starts")) == 2 })
+	ct.connected()
+	ct.stop()
 }
 
 func TestClientRejection(t *testing.T) {

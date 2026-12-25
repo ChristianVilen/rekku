@@ -19,10 +19,14 @@ const stopTimeout = 3 * time.Second
 type process struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
+	stdout *os.File
 	stderr *tailBuffer
-	// lines gives the lines of stdout until it closes.
-	lines       func(yield func([]byte) bool)
+	// lines gives the lines of stdout until it closes, or until a short time
+	// after the end of the process.
+	lines func(yield func([]byte) bool)
+	// ended closes when the process has ended. After that, err is its result.
 	ended       chan struct{}
+	err         error
 	stopOnce    sync.Once
 	stopTimeout time.Duration
 
@@ -51,13 +55,21 @@ func startProcess(bridge, channel string, stopTimeout time.Duration) (*process, 
 	if p.stdin, err = cmd.StdinPipe(); err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// Not cmd.StdoutPipe, because Wait would close it before the last lines
+	// are read.
+	stdout, childStdout, err := os.Pipe()
 	if err != nil {
+		p.stdin.Close()
 		return nil, err
 	}
-	if err := cmd.Start(); err != nil {
+	cmd.Stdout = childStdout
+	err = cmd.Start()
+	childStdout.Close()
+	if err != nil {
+		stdout.Close()
 		return nil, err
 	}
+	p.stdout = stdout
 	p.lines = func(yield func([]byte) bool) {
 		sc := bufio.NewScanner(stdout)
 		sc.Buffer(make([]byte, 0, 64<<10), maxLine)
@@ -71,6 +83,13 @@ func startProcess(bridge, channel string, stopTimeout time.Duration) (*process, 
 		}
 	}
 	go p.write()
+	go func() {
+		p.err = cmd.Wait()
+		// A child that the bridge left behind can keep stdout open, and must
+		// not hold up the reader of lines.
+		_ = stdout.SetReadDeadline(time.Now().Add(stopTimeout))
+		close(p.ended)
+	}()
 	return p, nil
 }
 
@@ -124,9 +143,9 @@ func (p *process) stop() {
 // wait waits for the end of the process, after lines has ended.
 func (p *process) wait() error {
 	p.stop()
-	err := p.cmd.Wait()
-	close(p.ended)
-	return err
+	<-p.ended
+	p.stdout.Close()
+	return p.err
 }
 
 // tailBuffer keeps the end of what is written to it.

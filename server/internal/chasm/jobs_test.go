@@ -201,6 +201,18 @@ func TestClientKeepsPreviewsOverRestart(t *testing.T) {
 	}
 }
 
+func TestClientDropsPreviewsWithoutJobs(t *testing.T) {
+	ct := newClientTest(t, nil)
+	ct.start()
+	ct.connected()
+	ct.say(jobsLine(jobsSub, 1, job(ownedByAgent, "", "vite", webPage(5173))))
+	ct.eventually("the preview", func() bool { _, p := ct.previews(); return len(p) == 1 })
+	// An older bridge can take the place of the one that knew the topic.
+	ct.write("mode", "refuse Jobs")
+	_ = ct.client.Act(context.Background(), prompt(testAction, "crash first"))
+	ct.eventually("a list without the preview", func() bool { _, p := ct.previews(); return len(p) == 0 })
+}
+
 func TestClientWithoutJobs(t *testing.T) {
 	ct := newClientTest(t, nil)
 	ct.write("mode", "refuse Jobs")

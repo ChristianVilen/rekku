@@ -96,7 +96,8 @@ type subscription struct {
 	// apply takes a message of the topic, and reports whether it can have
 	// changed the lists for the phone.
 	apply func(msg variant) bool
-	// refused, if set, runs when the bridge does not take the subscription.
+	// refused, if set, runs when the bridge does not take the subscription. It
+	// can change the lists for the phone.
 	refused func()
 	// answered is true after the first message of the topic.
 	answered bool
@@ -461,17 +462,19 @@ func (c *Client) bridgeError(data json.RawMessage) {
 
 func (c *Client) subscriptionRefused(id uint32) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	sub := c.subs[id]
 	// An answered subscription still works. The error is then about another
 	// command with its ID, for example LoadOlder.
 	if sub == nil || sub.answered {
+		c.mu.Unlock()
 		return
 	}
 	delete(c.subs, id)
 	if sub.refused != nil {
 		sub.refused()
 	}
+	c.mu.Unlock()
+	c.publish()
 }
 
 // readyLocked returns an error for the phone unless Chasm is connected and

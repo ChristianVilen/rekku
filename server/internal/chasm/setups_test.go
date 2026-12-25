@@ -272,6 +272,11 @@ func startSetupTest(t *testing.T, change func(*Client)) *clientTest {
 	ct.write("index", `{"rows":[`+gitProject+`,`+folderProject+`,`+sessionRow(`"harness":"Claude","status":{"Idle":{}}`)+`]}`)
 	ct.start()
 	ct.connected()
+	ct.eventually("the first setups", func() bool {
+		ct.mu.Lock()
+		defer ct.mu.Unlock()
+		return len(ct.setups) > 0
+	})
 	return ct
 }
 
@@ -293,18 +298,20 @@ func (ct *clientTest) startedBy() string {
 }
 
 func TestNewAgentIsOKWhenItsSetupStarts(t *testing.T) {
-	const life = 200 * time.Millisecond
-	ct := startSetupTest(t, func(c *Client) { c.actionLife = life })
+	ct := startSetupTest(t, nil)
 	msg := newWorktreeAgent("never answered")
 	result := ct.act(msg, "CreateWorktree")
+	ct.client.mu.Lock()
+	waiting := ct.client.acks[testAction]
+	ct.client.mu.Unlock()
 	ct.say(indexDelta(upsertRow(op(testAction, testAction, running, ""))))
 	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
-	// A restart of the bridge would cut each open chat.
-	time.Sleep(3 * life)
-	if n := len(ct.lines("starts")); n != 1 {
-		t.Errorf("the bridge started %d times", n)
+	// The end of the timer starts the bridge again, which would cut each open
+	// chat.
+	if waiting.expiry.Stop() {
+		t.Error("the timer of the action still runs")
 	}
 	ct.client.mu.Lock()
 	if len(ct.client.acks) != 0 {

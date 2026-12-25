@@ -193,7 +193,7 @@ func TestProjectsWithOneNameStayApart(t *testing.T) {
 func TestTabDecidesWorktree(t *testing.T) {
 	x := indexOf(t, append([]string{chat("c1", "b", "/b", 1, "")}, orderRows...)...)
 	x.workspace.apply(parse(t, sidebar{rows: []string{layout("a", "/wt/1", window(pane("c1")))}}.snapshot()))
-	if a := x.agents()[0]; a.Project != "Apple" || a.ProjectID != "a" || a.Worktree != "1"|| a.Branch != "skin" {
+	if a := x.agents()[0]; a.Project != "Apple" || a.ProjectID != "a" || a.Worktree != "1" || a.Branch != "skin" {
 		t.Errorf("agent = %+v", a)
 	}
 }
@@ -202,7 +202,7 @@ func TestFormerCheckoutGivesProject(t *testing.T) {
 	x := indexOf(t,
 		`{"Project":{"id":"a","name":"Apple","former":[{"path":"/gone/fix","branch":"fix","sessions":["c1"]}]}}`,
 		`{"Session":{"id":"c1","harness":"Claude","cwd":"/gone/fix/sub","status":{"Idle":{}}}}`)
-	if a := x.agents()[0]; a.Project != "Apple" || a.ProjectID != "a" || a.Worktree != "fix"{
+	if a := x.agents()[0]; a.Project != "Apple" || a.ProjectID != "a" || a.Worktree != "fix" {
 		t.Errorf("agent = %+v", a)
 	}
 }
