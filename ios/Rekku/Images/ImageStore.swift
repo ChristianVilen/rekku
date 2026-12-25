@@ -46,7 +46,6 @@ final class ImageStore {
     return preview
   }
 
-  /// The image for the full screen.
   func fullImage(of image: ImageID) async throws -> UIImage {
     let file = try await file(of: image)
     let full = await Self.decode { ImageDecoder.image(of: file, maxPixels: Self.maxPixels) }
