@@ -57,7 +57,10 @@ func serve(args []string) error {
 	}
 	defer ln.Close()
 
-	store, err := pair.Open(filepath.Join(dir, "devices.json"), time.Now)
+	// The monotonic clock stops while the Mac sleeps, but a pairing code must
+	// expire in real time.
+	wallClock := func() time.Time { return time.Now().Round(0) }
+	store, err := pair.Open(filepath.Join(dir, "devices.json"), wallClock)
 	if err != nil {
 		return err
 	}
