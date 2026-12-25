@@ -34,6 +34,8 @@ public struct Chasm: Codable, Equatable, Sendable {
 public struct Agent: Codable, Equatable, Identifiable, Sendable {
   public var agent: AgentID
   public var project: String
+  /// As `Project.project`. `nil` when Chasm has no project for the agent.
+  public var projectId: ProjectID?
   public var worktree: String
   public var branch: String?
   public var status: AgentStatus
@@ -71,15 +73,16 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
   public var id: AgentID { agent }
 
   public init(
-    agent: AgentID, project: String, worktree: String, branch: String? = nil,
-    status: AgentStatus, reason: AgentReason? = nil, since: Int? = nil, title: String? = nil,
-    kind: AgentKind, model: String? = nil, uncommitted: Bool = false, commits: Int? = nil,
-    main: Bool = false, added: Int? = nil, deleted: Int? = nil, subagents: [Subagent]? = nil,
-    snoozed: Bool = false, snoozedUntil: Int? = nil, previews: [DevServer]? = nil,
-    startedBy: ActionID? = nil
+    agent: AgentID, project: String, projectId: ProjectID? = nil, worktree: String,
+    branch: String? = nil, status: AgentStatus, reason: AgentReason? = nil, since: Int? = nil,
+    title: String? = nil, kind: AgentKind, model: String? = nil, uncommitted: Bool = false,
+    commits: Int? = nil, main: Bool = false, added: Int? = nil, deleted: Int? = nil,
+    subagents: [Subagent]? = nil, snoozed: Bool = false, snoozedUntil: Int? = nil,
+    previews: [DevServer]? = nil, startedBy: ActionID? = nil
   ) {
     self.agent = agent
     self.project = project
+    self.projectId = projectId
     self.worktree = worktree
     self.branch = branch
     self.status = status
@@ -745,6 +748,50 @@ public struct FileDiff: Codable, Equatable, Sendable {
   }
 }
 
+/// One limit of a plan.
+public struct UsageWindow: Codable, Equatable, Sendable {
+  public var span: UsageSpan
+  /// The used part in percent. It can be more than 100.
+  public var used: Int
+  /// Unix seconds of the time when the limit starts again from 0.
+  public var ends: Int
+  /// The models that the limit is for. `nil` when it is for all models.
+  public var group: String?
+
+  public init(span: UsageSpan, used: Int, ends: Int, group: String? = nil) {
+    self.span = span
+    self.used = used
+    self.ends = ends
+    self.group = group
+  }
+
+  /// `ends` as a `Date`.
+  public var endsDate: Date { Date(timeIntervalSince1970: TimeInterval(ends)) }
+}
+
+/// How much of the plan for one kind of agent is used.
+public struct PlanUsage: Codable, Equatable, Sendable {
+  public var kind: AgentKind
+  /// Unix seconds of the time of the report.
+  public var at: Int
+  public var windows: [UsageWindow]
+
+  public init(kind: AgentKind, at: Int, windows: [UsageWindow]) {
+    self.kind = kind
+    self.at = at
+    self.windows = windows
+  }
+
+  /// `at` as a `Date`.
+  public var atDate: Date { Date(timeIntervalSince1970: TimeInterval(at)) }
+}
+
+/// How much of the owner's plans is used.
+public struct Usage: Codable, Equatable, Sendable {
+  public var plans: [PlanUsage]
+  public init(plans: [PlanUsage]) { self.plans = plans }
+}
+
 /// The keep-awake state of the Mac.
 public struct Awake: Codable, Equatable, Sendable {
   public var active: Bool
@@ -795,6 +842,7 @@ public enum ServerMessage: Equatable, Sendable {
   case agents(AgentList)
   case projects(ProjectList)
   case setups(SetupList)
+  case usage(Usage)
   case chat(Chat)
   case chatOlder(ChatOlder)
   case chatUpdate(ChatUpdate)
@@ -826,6 +874,7 @@ extension ServerMessage: Codable {
     case "agents": self = .agents(try AgentList(from: decoder))
     case "projects": self = .projects(try ProjectList(from: decoder))
     case "setups": self = .setups(try SetupList(from: decoder))
+    case "usage": self = .usage(try Usage(from: decoder))
     case "chat": self = .chat(try Chat(from: decoder))
     case "chatOlder": self = .chatOlder(try ChatOlder(from: decoder))
     case "chatUpdate": self = .chatUpdate(try ChatUpdate(from: decoder))
@@ -863,6 +912,9 @@ extension ServerMessage: Codable {
       try m.encode(to: encoder)
     case .setups(let m):
       try container.encode("setups", forKey: .type)
+      try m.encode(to: encoder)
+    case .usage(let m):
+      try container.encode("usage", forKey: .type)
       try m.encode(to: encoder)
     case .chat(let m):
       try container.encode("chat", forKey: .type)
