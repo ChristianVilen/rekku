@@ -461,10 +461,12 @@ func randomCode() string {
 }
 
 // cleanName drops control characters, which also breaks each escape
-// sequence, because rekku devices prints the name to a terminal.
+// sequence, because rekku devices prints the name to a terminal. It also drops
+// the format characters (Cf), such as direction marks, which are invisible and
+// can change how the text around them looks.
 func cleanName(name string) string {
 	name = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return -1
 		}
 		return r

@@ -18,8 +18,8 @@ import (
 const (
 	apnsManageProdHost    = "https://api-manage-broadcast.push.apple.com:2196"
 	apnsManageSandboxHost = "https://api-manage-broadcast.sandbox.push.apple.com:2195"
-	// panelAttributesType is the name of the panel's ActivityAttributes type
-	// in the iOS widget extension. Keep it in step with the app.
+	// panelAttributesType is the name of AgentPanelAttributes in
+	// ios/Shared/AgentPanelAttributes.swift. Keep the two the same.
 	panelAttributesType = "AgentPanelAttributes"
 	panelStaleAfter     = 15 * time.Minute
 	// panelEndExpiry is how long APNs keeps an end for a phone that is
@@ -56,6 +56,12 @@ func isInvalidToken(err error) bool {
 	}
 	return e.Status == http.StatusGone ||
 		(e.Status == http.StatusBadRequest && (e.Reason == "BadDeviceToken" || e.Reason == "Unregistered"))
+}
+
+// isRefusedJWT reports whether APNs refused the JWT of the request.
+func isRefusedJWT(err error) bool {
+	reason := apnsReason(err)
+	return reason == "ExpiredProviderToken" || reason == "InvalidProviderToken"
 }
 
 // isTemporary reports whether the same push can work later: APNs did not
@@ -181,16 +187,31 @@ func deviceHost(sandbox bool) string {
 }
 
 // post sends payload as JSON with the JWT and the extra header fields, and
-// returns the header of a 2xx answer.
+// returns the header of a 2xx answer. If APNs refuses the JWT, post tries one
+// more time with a new one, because the clock of the Mac can change after the
+// JWT was signed.
 func (c *Client) post(ctx context.Context, url string, header http.Header, payload any) (http.Header, error) {
-	tok, err := c.jwt(time.Now())
-	if err != nil {
-		return nil, fmt.Errorf("sign APNs JWT: %w", err)
-	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
+	for retry := false; ; retry = true {
+		tok, err := c.jwt(time.Now())
+		if err != nil {
+			return nil, fmt.Errorf("sign APNs JWT: %w", err)
+		}
+		answer, err := c.postOnce(ctx, url, header, body, tok)
+		if !isRefusedJWT(err) {
+			return answer, err
+		}
+		c.forgetJWT(tok)
+		if retry {
+			return nil, err
+		}
+	}
+}
+
+func (c *Client) postOnce(ctx context.Context, url string, header http.Header, body []byte, tok string) (http.Header, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

@@ -26,7 +26,10 @@ type Notification struct {
 	Agent      string
 	CollapseID string
 	ThreadID   string
-	Silent     bool
+	// Silent leaves out the sound.
+	Silent bool
+	// Passive keeps the screen dark.
+	Passive bool
 }
 
 // Client sends APNs push notifications over HTTP/2 using ES256 JWT auth.
@@ -54,6 +57,13 @@ func NewClient(key *ecdsa.PrivateKey, keyID, teamID, topic string) *Client {
 		httpClient: &http.Client{
 			Transport: &http.Transport{
 				ForceAttemptHTTP2: true,
+				IdleConnTimeout:   90 * time.Second,
+				// Without pings, a connection that died, for example while
+				// the Mac slept, gets each new push, and each one times out.
+				HTTP2: &http.HTTP2Config{
+					SendPingTimeout: 15 * time.Second,
+					PingTimeout:     5 * time.Second,
+				},
 			},
 			Timeout: httpTimeout,
 		},
@@ -97,6 +107,8 @@ func (c *Client) Send(ctx context.Context, deviceToken string, sandbox bool, n N
 	}
 	if n.Silent {
 		aps.Sound = ""
+	}
+	if n.Passive {
 		aps.InterruptionLevel = "passive"
 	}
 	header := http.Header{}
@@ -156,4 +168,14 @@ func (c *Client) jwt(now time.Time) (string, error) {
 	c.cachedJWT = tok
 	c.jwtIssuedUnix = nowUnix
 	return tok, nil
+}
+
+// forgetJWT makes the next request sign a new JWT, unless another request
+// replaced tok already.
+func (c *Client) forgetJWT(tok string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cachedJWT == tok {
+		c.cachedJWT = ""
+	}
 }

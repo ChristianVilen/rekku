@@ -44,6 +44,17 @@ func (c *fakeClock) AfterFunc(d time.Duration, f func()) stopper {
 	return t
 }
 
+// macSleep moves the clock by d as a sleep of the Mac does: wall time goes on,
+// but the timers stop, so each one has the same time left as before.
+func (c *fakeClock) macSleep(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+	for _, t := range c.timers {
+		t.at = t.at.Add(d)
+	}
+}
+
 // advanceTo moves the clock to end and runs each timer that falls due, in
 // time order.
 func (c *fakeClock) advanceTo(end time.Time) {

@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -55,7 +57,6 @@ func TestActiveAgentsStartStopCaffeinate(t *testing.T) {
 		changes = append(changes, st)
 	})
 
-	// Initial state is inactive.
 	if st := m.State(); st.Active || st.ActiveAgents != 0 || !st.ManualUntil.IsZero() {
 		t.Fatalf("initial state = %+v", st)
 	}
@@ -98,61 +99,109 @@ func TestActiveAgentsStartStopCaffeinate(t *testing.T) {
 }
 
 func TestManualTimerStartStopAndExpiry(t *testing.T) {
-	caff := &fakeCaffeinate{}
-	m := newManager(caff, time.Now, "")
-	defer m.Close()
+	synctest.Test(t, func(t *testing.T) {
+		caff := &fakeCaffeinate{}
+		m := newManager(caff, time.Now, "")
+		defer m.Close()
 
-	ch := make(chan State, 4)
-	m.OnChange(func(st State) {
-		ch <- st
-	})
+		ch := make(chan State, 4)
+		m.OnChange(func(st State) {
+			ch <- st
+		})
 
-	// Start a short manual timer and wait for natural expiry.
-	m.SetManual(40 * time.Millisecond)
-	select {
-	case st := <-ch:
-		if !st.Active || st.ManualUntil.IsZero() {
+		m.SetManual(2 * time.Hour)
+		if st := <-ch; !st.Active || st.ManualUntil.IsZero() {
 			t.Fatalf("first change = %+v, want active with manualUntil", st)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for manual start")
-	}
+		time.Sleep(2*time.Hour - time.Second)
+		synctest.Wait()
+		running, starts, stops := caff.stats()
+		if !running || starts != 1 || stops != 0 {
+			t.Fatalf("during manual timer: running=%v starts=%d stops=%d", running, starts, stops)
+		}
 
-	running, starts, stops := caff.stats()
-	if !running || starts != 1 || stops != 0 {
-		t.Fatalf("during manual timer: running=%v starts=%d stops=%d", running, starts, stops)
-	}
-
-	// Wait for expiry.
-	select {
-	case st := <-ch:
-		if st.Active || !st.ManualUntil.IsZero() {
+		time.Sleep(time.Second)
+		if st := <-ch; st.Active || !st.ManualUntil.IsZero() {
 			t.Fatalf("expiry change = %+v, want inactive without manualUntil", st)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for manual timer expiry")
-	}
+		running, starts, stops = caff.stats()
+		if running || starts != 1 || stops != 1 {
+			t.Fatalf("after expiry: running=%v starts=%d stops=%d", running, starts, stops)
+		}
 
-	running, starts, stops = caff.stats()
-	if running || starts != 1 || stops != 1 {
-		t.Fatalf("after expiry: running=%v starts=%d stops=%d", running, starts, stops)
-	}
-
-	// Manual cancel with 0 stops immediately.
-	m.SetManual(time.Hour)
-	<-ch
-	m.SetManual(0)
-	select {
-	case st := <-ch:
-		if st.Active || !st.ManualUntil.IsZero() {
+		m.SetManual(time.Hour)
+		<-ch
+		m.SetManual(0)
+		if st := <-ch; st.Active || !st.ManualUntil.IsZero() {
 			t.Fatalf("cancel change = %+v, want inactive", st)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for manual cancel")
+		running, starts, stops = caff.stats()
+		if running || starts != 2 || stops != 2 {
+			t.Fatalf("after cancel: running=%v starts=%d stops=%d", running, starts, stops)
+		}
+	})
+}
+
+// While macOS sleeps, wall time goes on, but Go's timers stop.
+func TestManualTimerEndsSoonAfterMacSleep(t *testing.T) {
+	tests := []struct {
+		name  string
+		sleep time.Duration
+		// ends is how long the Mac is awake after the sleep before
+		// keep-awake ends.
+		ends time.Duration
+	}{
+		{"deadline passed during the sleep", 3 * time.Hour, time.Minute},
+		{"deadline comes after the sleep", 90 * time.Minute, 20 * time.Minute},
 	}
-	running, starts, stops = caff.stats()
-	if running || starts != 2 || stops != 2 {
-		t.Fatalf("after cancel: running=%v starts=%d stops=%d", running, starts, stops)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				caff := &fakeCaffeinate{}
+				var slept atomic.Int64
+				m := newManager(caff, func() time.Time {
+					return time.Now().Round(0).Add(time.Duration(slept.Load()))
+				}, "")
+				defer m.Close()
+				ch := make(chan State, 4)
+				m.OnChange(func(st State) {
+					ch <- st
+				})
+
+				m.SetManual(2 * time.Hour)
+				<-ch
+				time.Sleep(10 * time.Minute)
+				slept.Store(int64(tc.sleep))
+
+				time.Sleep(tc.ends)
+				synctest.Wait()
+				select {
+				case st := <-ch:
+					if st.Active || !st.ManualUntil.IsZero() {
+						t.Errorf("change = %+v, want inactive without manualUntil", st)
+					}
+				default:
+					t.Errorf("no change %v after the wake", tc.ends)
+				}
+				if running, _, stops := caff.stats(); running || stops != 1 {
+					t.Errorf("caffeinate: running=%v stops=%d, want stopped", running, stops)
+				}
+			})
+		})
+	}
+}
+
+func TestCaffeinateDoesNotStart(t *testing.T) {
+	caff := &fakeCaffeinate{startErr: errors.New("no caffeinate")}
+	now := time.Date(2026, 12, 10, 21, 0, 0, 0, time.UTC)
+	m := newManager(caff, func() time.Time { return now }, "")
+	defer m.Close()
+
+	if st := m.SetManual(time.Hour); st.Active {
+		t.Fatalf("SetManual returned %+v, want inactive", st)
+	}
+	if st := m.State(); st.Active {
+		t.Fatalf("state = %+v, want inactive", st)
 	}
 }
 
@@ -162,7 +211,6 @@ func TestManualAndAgentsOverlap(t *testing.T) {
 	m := newManager(caff, func() time.Time { return now }, "")
 	defer m.Close()
 
-	// Both active agents and manual timer.
 	m.SetActiveAgents(2)
 	m.SetManual(time.Hour)
 
@@ -263,7 +311,6 @@ func TestAwakeJSONAtomicAndRemovedOnClose(t *testing.T) {
 		t.Fatalf("initial JSON = %v", got)
 	}
 
-	// Set active agents + manual timer.
 	m.SetActiveAgents(2)
 	m.SetManual(2 * time.Hour)
 	raw = readRaw()
@@ -295,42 +342,45 @@ func TestAwakeJSONAtomicAndRemovedOnClose(t *testing.T) {
 		t.Fatalf("awake.json still exists after Close: %v", err)
 	}
 
-	// Second Close is a safe no-op.
 	m.Close()
 }
 
 func TestExpireTimerClearsManualEvenBeforeWallClock(t *testing.T) {
-	caff := &fakeCaffeinate{}
-	// Fixed clock never advances, simulating a wall-clock step backward or early
-	// timer wake relative to wall time.
-	now := time.Date(2026, 12, 10, 21, 0, 0, 0, time.UTC)
-	m := newManager(caff, func() time.Time { return now }, "")
-	defer m.Close()
+	synctest.Test(t, func(t *testing.T) {
+		caff := &fakeCaffeinate{}
+		// Fixed clock never advances, simulating a wall-clock step backward or
+		// early timer wake relative to wall time.
+		now := time.Date(2026, 12, 10, 21, 0, 0, 0, time.UTC)
+		m := newManager(caff, func() time.Time { return now }, "")
+		defer m.Close()
 
-	ch := make(chan State, 4)
-	m.OnChange(func(st State) {
-		ch <- st
-	})
+		ch := make(chan State, 4)
+		m.OnChange(func(st State) {
+			ch <- st
+		})
 
-	st := m.SetManual(30 * time.Millisecond)
-	if !st.Active || st.ManualUntil.IsZero() {
-		t.Fatalf("SetManual returned %+v, want active with manualUntil", st)
-	}
-	<-ch
-
-	select {
-	case st := <-ch:
-		if st.Active || !st.ManualUntil.IsZero() {
-			t.Fatalf("expiry change = %+v, want inactive with zero manualUntil", st)
+		st := m.SetManual(time.Hour)
+		if !st.Active || st.ManualUntil.IsZero() {
+			t.Fatalf("SetManual returned %+v, want active with manualUntil", st)
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for manual timer expiry")
-	}
+		<-ch
 
-	running, starts, stops := caff.stats()
-	if running || starts != 1 || stops != 1 {
-		t.Fatalf("after expiry: running=%v starts=%d stops=%d", running, starts, stops)
-	}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		select {
+		case st := <-ch:
+			if st.Active || !st.ManualUntil.IsZero() {
+				t.Fatalf("expiry change = %+v, want inactive with zero manualUntil", st)
+			}
+		default:
+			t.Fatal("keep-awake did not end after its hour")
+		}
+
+		running, starts, stops := caff.stats()
+		if running || starts != 1 || stops != 1 {
+			t.Fatalf("after expiry: running=%v starts=%d stops=%d", running, starts, stops)
+		}
+	})
 }
 
 func TestOnChangeDeliveredInMonotonicOrder(t *testing.T) {

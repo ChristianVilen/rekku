@@ -34,6 +34,12 @@ const (
 	// After a push with sound, the other pushes to the same token are silent
 	// for this long.
 	soundCooldown = 30 * time.Second
+	// missedCheckDelay is the time between two checks if the owner left the
+	// Mac, while an agent waits and a device did not get the push.
+	missedCheckDelay = 30 * time.Second
+	// maxTitleLength keeps the payload of a push under the limit of APNs, which
+	// is 4096 bytes.
+	maxTitleLength = 200
 )
 
 // stopper is the part of *time.Timer that the notifier and the panel
@@ -74,6 +80,11 @@ type Notifier struct {
 	// because Rekku was active on its screen. Only an active device has held
 	// pushes.
 	held map[string]map[string]heldPush
+	// missed maps agent ID -> the waiting push that some devices did not get
+	// because the owner used the Mac.
+	missed map[string]*missedPush
+	// missedTimer starts the next check of missed, or is nil.
+	missedTimer stopper
 }
 
 // pushKind is the kind of a push: the agent status that sends it.
@@ -139,6 +150,11 @@ type heldPush struct {
 	agent protocol.Agent
 }
 
+type missedPush struct {
+	agent   protocol.Agent
+	devices map[string]bool // the IDs of the devices that did not get it
+}
+
 type outgoingKey struct {
 	agent  string
 	device string
@@ -178,7 +194,9 @@ type delivery struct {
 // store. showsPanel reports whether a device has a Live Activity panel.
 func NewNotifier(client *Client, store *pair.Store, showsPanel func(deviceID string) bool) *Notifier {
 	return newNotifier(notifierDeps{
-		now:        time.Now,
+		// The monotonic clock of macOS stops while the Mac sleeps, so a
+		// cooldown must count in wall time.
+		now:        func() time.Time { return time.Now().Round(0) },
 		afterFunc:  func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) },
 		isAway:     func(ctx context.Context) bool { return IsAway(ctx, defaultAwayThreshold) },
 		devices:    store.Devices,
@@ -204,6 +222,7 @@ func newNotifier(deps notifierDeps) *Notifier {
 		lastAudible:  map[string]time.Time{},
 		active:       map[string]bool{},
 		held:         map[string]map[string]heldPush{},
+		missed:       map[string]*missedPush{},
 	}
 }
 
@@ -224,6 +243,12 @@ func (n *Notifier) SetDeviceActive(deviceID string, active bool) {
 			// A try that runs holds the push back itself if it fails.
 			if p.key.device == deviceID && p.timer != nil {
 				n.holdLocked(p)
+			}
+		}
+		for _, m := range n.missed {
+			if m.devices[deviceID] {
+				n.forgetMissedLocked(m, deviceID)
+				n.holdPushLocked(deviceID, heldPush{kind: pushWaiting, agent: m.agent})
 			}
 		}
 		return
@@ -248,6 +273,10 @@ func (n *Notifier) Close() {
 	for _, p := range n.outgoing {
 		n.dropLocked(p)
 	}
+	clear(n.missed)
+	if n.missedTimer != nil {
+		n.missedTimer.Stop()
+	}
 }
 
 // ResetAgent cancels the pushes of the agent that are not out yet and ends its
@@ -268,6 +297,7 @@ func (n *Notifier) ResetAgent(agentID string) {
 			n.dropLocked(p)
 		}
 	}
+	delete(n.missed, agentID)
 	delete(n.cooldowns, pushKey{agent: agentID, kind: pushWaiting})
 	delete(n.cooldowns, pushKey{agent: agentID, kind: pushDone})
 }
@@ -328,6 +358,9 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 		prev, known := n.prevStatus[a.Agent]
 		kind, pushes := pushKindOf(a.Status)
 
+		if m, ok := n.missed[a.Agent]; ok {
+			m.agent = a
+		}
 		if p, ok := n.pending[a.Agent]; ok {
 			switch {
 			case kind == p.kind:
@@ -361,6 +394,11 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 	for _, p := range n.outgoing {
 		if next[p.key.agent] != p.kind.status() {
 			n.dropLocked(p)
+		}
+	}
+	for id := range n.missed {
+		if next[id] != protocol.AgentWaiting {
+			delete(n.missed, id)
 		}
 	}
 	for k := range n.cooldowns {
@@ -408,8 +446,19 @@ func (n *Notifier) cooldownLeftLocked(k pushKey, now time.Time) time.Duration {
 	case c.last.IsZero():
 		return 0
 	default:
-		return k.kind.cooldown() - now.Sub(c.last)
+		return timeLeft(c.last, now, k.kind.cooldown())
 	}
+}
+
+// timeLeft returns how much is left at now of a cooldown of length d that began
+// at start. A clock that went back ends the cooldown, because it could hold a
+// push for as long as the clock went back.
+func timeLeft(start, now time.Time, d time.Duration) time.Duration {
+	passed := now.Sub(start)
+	if passed < 0 {
+		return 0
+	}
+	return max(d-passed, 0)
 }
 
 // fire runs when the dwell of a pending push ends. The pending push stays in
@@ -428,8 +477,8 @@ func (n *Notifier) fire(id string, seq uint64) {
 	n.mu.Unlock()
 
 	devices := deduplicateDevices(n.devices())
-	targets := slices.DeleteFunc(slices.Clone(devices), func(d pair.Device) bool { return wasActive[d.ID] })
-	targets = n.wantPush(targets, kind)
+	inactive := slices.DeleteFunc(slices.Clone(devices), func(d pair.Device) bool { return wasActive[d.ID] })
+	targets := n.wantPush(inactive, kind)
 
 	n.mu.Lock()
 	if n.closed || n.pending[id] != p {
@@ -459,19 +508,97 @@ func (n *Notifier) fire(id string, seq uint64) {
 			n.holdPushLocked(d.ID, heldPush{kind: kind, agent: p.agent})
 		}
 	}
-	targets = slices.DeleteFunc(targets, func(d pair.Device) bool { return n.active[d.ID] })
-	deliveries := make([]delivery, 0, len(targets))
-	for _, d := range targets {
-		push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, kind, p.agent)
-		deliveries = append(deliveries, n.startTryLocked(push, d, now))
+	var deliveries []delivery
+	for _, d := range inactive {
+		switch {
+		case n.active[d.ID]:
+		case hasDevice(targets, d.ID):
+			push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, kind, p.agent)
+			deliveries = append(deliveries, n.startTryLocked(push, d, now))
+		case kind == pushWaiting:
+			n.missLocked(d.ID, p.agent)
+		}
 	}
 	n.mu.Unlock()
+	n.deliverAll(deliveries)
+}
 
+func (n *Notifier) deliverAll(deliveries []delivery) {
 	var wg sync.WaitGroup
 	for _, d := range deliveries {
 		wg.Go(func() { n.deliver(d) })
 	}
 	wg.Wait()
+}
+
+func hasDevice(devices []pair.Device, id string) bool {
+	return slices.ContainsFunc(devices, func(d pair.Device) bool { return d.ID == id })
+}
+
+// missLocked notes that the device did not get the waiting push of the agent,
+// because the owner uses the Mac.
+func (n *Notifier) missLocked(deviceID string, agent protocol.Agent) {
+	m := n.missed[agent.Agent]
+	if m == nil {
+		m = &missedPush{agent: agent, devices: map[string]bool{}}
+		n.missed[agent.Agent] = m
+	}
+	m.devices[deviceID] = true
+	n.checkMissedLaterLocked()
+}
+
+func (n *Notifier) forgetMissedLocked(m *missedPush, deviceID string) {
+	delete(m.devices, deviceID)
+	if len(m.devices) == 0 {
+		delete(n.missed, m.agent.Agent)
+	}
+}
+
+func (n *Notifier) checkMissedLaterLocked() {
+	if n.missedTimer == nil && len(n.missed) > 0 {
+		n.missedTimer = n.afterFunc(missedCheckDelay, n.checkMissed)
+	}
+}
+
+// checkMissed sends the missed pushes if the owner left the Mac. One check of
+// the Mac counts for all agents. As in fire, the check runs without the lock,
+// and a push can leave n.missed meanwhile.
+func (n *Notifier) checkMissed() {
+	n.mu.Lock()
+	n.missedTimer = nil
+	missing := map[string]bool{}
+	for _, m := range n.missed {
+		maps.Copy(missing, m.devices)
+	}
+	n.mu.Unlock()
+	if len(missing) == 0 {
+		return
+	}
+
+	devices := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return !missing[d.ID] })
+	targets := n.wantPush(devices, pushWaiting)
+
+	n.mu.Lock()
+	now := n.now()
+	var deliveries []delivery
+	for _, id := range slices.Sorted(maps.Keys(n.missed)) {
+		m := n.missed[id]
+		for deviceID := range m.devices {
+			if missing[deviceID] && !hasDevice(devices, deviceID) {
+				n.forgetMissedLocked(m, deviceID) // no longer paired, or without a token
+			}
+		}
+		for _, d := range targets {
+			if m.devices[d.ID] {
+				n.forgetMissedLocked(m, d.ID)
+				push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, pushWaiting, m.agent)
+				deliveries = append(deliveries, n.startTryLocked(push, d, now))
+			}
+		}
+	}
+	n.checkMissedLaterLocked()
+	n.mu.Unlock()
+	n.deliverAll(deliveries)
 }
 
 // wantPush returns the devices that get a push of kind by their settings. It
@@ -547,8 +674,8 @@ func (n *Notifier) try(p *outgoingPush) {
 	p.timer = nil
 	n.mu.Unlock()
 
-	targets := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return d.ID != p.key.device })
-	targets = n.wantPush(targets, p.kind)
+	device := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return d.ID != p.key.device })
+	targets := n.wantPush(device, p.kind)
 
 	n.mu.Lock()
 	switch {
@@ -561,6 +688,9 @@ func (n *Notifier) try(p *outgoingPush) {
 		return
 	case len(targets) == 0:
 		n.dropLocked(p)
+		if len(device) > 0 && p.kind == pushWaiting {
+			n.missLocked(p.key.device, p.agent)
+		}
 		n.mu.Unlock()
 		return
 	}
@@ -609,7 +739,7 @@ func (n *Notifier) deliver(d delivery) {
 func (n *Notifier) startTryLocked(p *outgoingPush, d pair.Device, now time.Time) delivery {
 	p.tries++
 	p.cooldown.sending++
-	maps.DeleteFunc(n.lastAudible, func(_ string, last time.Time) bool { return now.Sub(last) >= soundCooldown })
+	maps.DeleteFunc(n.lastAudible, func(_ string, last time.Time) bool { return timeLeft(last, now, soundCooldown) == 0 })
 	notif := newNotification(p.kind, p.agent)
 	_, heard := n.lastAudible[d.APNs.Token]
 	notif.Silent = p.kind.silent() || heard
@@ -627,6 +757,7 @@ func newNotification(kind pushKind, agent protocol.Agent) Notification {
 		Agent:      agent.Agent,
 		CollapseID: "rekku-" + agent.Agent,
 		ThreadID:   formatThreadID(agent.Project),
+		Passive:    kind == pushDone,
 	}
 }
 
@@ -707,6 +838,9 @@ func formatBody(kind pushKind, a protocol.Agent) string {
 		strings.EqualFold(title, strings.TrimSpace(a.Project)) ||
 		strings.EqualFold(title, strings.TrimSpace(a.Worktree)) ||
 		strings.EqualFold(title, strings.TrimSpace(a.Branch))
+	if r := []rune(title); len(r) > maxTitleLength {
+		title = string(r[:maxTitleLength-1]) + "…"
+	}
 
 	if kind != pushWaiting {
 		if redundant {
