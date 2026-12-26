@@ -348,6 +348,8 @@ func noticeText(notice variant, title func(string) string) (text, detail string,
 		From       string  `json:"from"`
 		Title      string  `json:"title"`
 		Harness    string  `json:"harness"`
+		To         string  `json:"to"`
+		Changes    int     `json:"changes"`
 		Outcome    variant `json:"outcome"`
 		Retry      struct {
 			Reason string `json:"reason"`
@@ -407,6 +409,15 @@ func noticeText(notice variant, title func(string) string) (text, detail string,
 		text = "Earlier, outside Chasm"
 	case "Rewound":
 		text = "The chat went back to an earlier prompt"
+	case "Moved":
+		// Here From is a branch name, not a session ID.
+		text = "Moved from " + n.From + " to " + n.To
+		switch {
+		case n.Changes == 1:
+			text += " with 1 uncommitted change"
+		case n.Changes > 1:
+			text += fmt.Sprintf(" with %d uncommitted changes", n.Changes)
+		}
 	default:
 		return "", "", false
 	}

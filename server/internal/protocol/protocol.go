@@ -584,8 +584,11 @@ type Agent struct {
 	Subagents []Subagent `json:"subagents,omitempty"`
 	Snoozed   bool       `json:"snoozed,omitempty"`
 	// SnoozedUntil is the Unix time in seconds when the snooze ends, or nil
-	// for a snooze until the agent needs the owner.
+	// for a snooze that has no end time.
 	SnoozedUntil *int64 `json:"snoozedUntil,omitempty"`
+	// SnoozedUntilWoken means that the snooze ends only when the owner wakes
+	// the agent.
+	SnoozedUntilWoken bool `json:"snoozedUntilWoken,omitempty"`
 	// Previews are the dev servers that show a web page, sorted by port.
 	Previews []AgentPreview `json:"previews,omitempty"`
 	// StartedBy is the action of the NewAgent message that started the agent.

@@ -304,6 +304,8 @@ Errors: `unknown_agent`, and the [action errors](#error).
 
 Set an agent aside for a time. A snoozed agent is not `waiting` or `done`, and it sends no push. Chasm ends the snooze at `until`, or earlier when the agent needs the owner for a new urgent reason. A new `snooze` replaces the old one.
 
+On the Mac, the owner can also snooze an agent until they wake it. A new reason or a prompt does not end that snooze. This message cannot start it.
+
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | integer | The request number. |
@@ -645,7 +647,8 @@ Each agent object:
 | `deleted` | integer, optional | The number of lines that the worktree deletes, compared with its base. Absent when it is 0. |
 | `subagents` | array, optional | The subagents that work now, in the order in which they started. Absent when there are none. |
 | `snoozed` | boolean, optional | `true` when the owner snoozed the agent. The app shows it in a group of its own. |
-| `snoozedUntil` | integer, optional | The time when the snooze ends. Absent when the agent is not snoozed, or when it is snoozed until it needs the owner. |
+| `snoozedUntil` | integer, optional | The time when the snooze ends. Absent when the agent is not snoozed, or when the snooze has no end time: then it ends when the agent needs the owner, unless `snoozedUntilWoken` is `true`. |
+| `snoozedUntilWoken` | boolean, optional | `true` when the snooze ends only when the owner wakes the agent. |
 | `previews` | array, optional | The dev servers that show a web page: those that the agent started, and all others in its worktree. Sorted by `port`. Absent when there are none. A new one can take 15 seconds to appear. |
 | `startedBy` | string, optional | The `action` of the [`newAgent`](#newagent) message that started the agent. The server forgets it when it restarts. |
 

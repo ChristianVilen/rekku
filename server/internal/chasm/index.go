@@ -277,23 +277,27 @@ func (s session) shown() bool {
 }
 
 // snooze reports whether the owner snoozed s, and until when. The time is nil
-// for a snooze until the agent needs the owner.
-func (s session) snooze() (bool, *int64) {
+// for a snooze that has no end time. untilWoken means that only the owner ends
+// it. Without both, it ends when the agent needs the owner.
+func (s session) snooze() (snoozed bool, until *int64, untilWoken bool) {
 	if s.Disposition.name != "Snoozed" {
-		return false, nil
+		return false, nil, false
 	}
-	var snoozed struct {
+	var disposition struct {
 		Until variant `json:"until"`
 	}
-	_ = decode(s.Disposition.body, &snoozed)
-	if snoozed.Until.name != "Deadline" {
-		return true, nil
+	_ = decode(s.Disposition.body, &disposition)
+	switch disposition.Until.name {
+	case "UntilWoken":
+		return true, nil, true
+	case "Deadline":
+		var deadline struct {
+			AtMs int64 `json:"at_ms"`
+		}
+		_ = decode(disposition.Until.body, &deadline)
+		return true, optionalSeconds(deadline.AtMs), false
 	}
-	var deadline struct {
-		AtMs int64 `json:"at_ms"`
-	}
-	_ = decode(snoozed.Until.body, &deadline)
-	return true, optionalSeconds(deadline.AtMs)
+	return true, nil, false
 }
 
 // hasOrArchived is has, but also for an archived agent.
@@ -346,7 +350,7 @@ func (x *index) agent(s session, c *card) protocol.Agent {
 	var sinceMs int64
 	a.Status, a.Reason, sinceMs = s.status()
 	a.Since = optionalSeconds(sinceMs)
-	a.Snoozed, a.SnoozedUntil = s.snooze()
+	a.Snoozed, a.SnoozedUntil, a.SnoozedUntilWoken = s.snooze()
 	a.Previews = x.jobs.previews(s.ID, c.key)
 	a.StartedBy, _ = x.startedBy.get(s.ID)
 	return a

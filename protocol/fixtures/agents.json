@@ -148,6 +148,16 @@
       "status": "working",
       "kind": "claude",
       "snoozed": true
+    },
+    {
+      "agent": "agent-lighthouse-9",
+      "project": "lighthouse",
+      "projectId": "project-lighthouse",
+      "worktree": "cellar",
+      "status": "idle",
+      "kind": "claude",
+      "snoozed": true,
+      "snoozedUntilWoken": true
     }
   ]
 }

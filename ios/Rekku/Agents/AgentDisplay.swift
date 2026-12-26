@@ -41,6 +41,7 @@ extension Agent {
 
   /// When a snoozed agent wakes, for example "until 9:00".
   var snoozeText: String {
+    if snoozedUntilWoken { return String(localized: "until you wake it") }
     guard let until = snoozedUntilDate else { return String(localized: "until needed") }
     return String(localized: "until \(SnoozeChoice.timeText(until, now: .now, calendar: .current))")
   }

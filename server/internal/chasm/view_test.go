@@ -101,17 +101,20 @@ func TestSnoozedAgent(t *testing.T) {
 		disposition string
 		snoozed     bool
 		until       *int64
+		untilWoken  bool
 	}{
-		{`null`, false, nil},
-		{`{"Snoozed":{"until":{"Deadline":{"at_ms":1786003200000}},"since_ms":1}}`, true, &until},
-		{`{"Snoozed":{"until":{"UntilNeeded":{}},"since_ms":1}}`, true, nil},
-		{`{"Snoozed":{"until":{"Invented":{"at_ms":1786003200000}},"since_ms":1}}`, true, nil},
-		{`{"Snoozed":{"until":7}}`, true, nil},
-		{`{"Invented":{"until":{"Deadline":{"at_ms":1786003200000}}}}`, false, nil},
+		{`null`, false, nil, false},
+		{`{"Snoozed":{"until":{"Deadline":{"at_ms":1786003200000}},"since_ms":1}}`, true, &until, false},
+		{`{"Snoozed":{"until":{"UntilNeeded":{}},"since_ms":1}}`, true, nil, false},
+		{`{"Snoozed":{"until":{"UntilWoken":{}},"since_ms":1}}`, true, nil, true},
+		{`{"Snoozed":{"until":{"Invented":{"at_ms":1786003200000}},"since_ms":1}}`, true, nil, false},
+		{`{"Snoozed":{"until":7}}`, true, nil, false},
+		{`{"Invented":{"until":{"Deadline":{"at_ms":1786003200000}}}}`, false, nil, false},
+		{`{"Invented":{"until":{"UntilWoken":{}}}}`, false, nil, false},
 	}
 	for _, tt := range tests {
 		a := indexOf(t, sessionRow(`"harness":"Claude","status":{"Idle":{}},"disposition":`+tt.disposition)).agents()[0]
-		if a.Snoozed != tt.snoozed || !reflect.DeepEqual(a.SnoozedUntil, tt.until) {
+		if a.Snoozed != tt.snoozed || !reflect.DeepEqual(a.SnoozedUntil, tt.until) || a.SnoozedUntilWoken != tt.untilWoken {
 			t.Errorf("%s: agent = %+v", tt.disposition, a)
 		}
 	}
@@ -699,6 +702,9 @@ func TestNoticeText(t *testing.T) {
 		{`{"HandedOver":{"from":"s1","title":"Old title"}}`, "Handed over from “Old title”", ""},
 		{`{"Imported":{}}`, "Earlier, outside Chasm", ""},
 		{`{"Rewound":{}}`, "The chat went back to an earlier prompt", ""},
+		{`{"Moved":{"from":"s1","to":"fix","path":"/w/fix"}}`, "Moved from s1 to fix", ""},
+		{`{"Moved":{"from":"main","to":"fix","path":"/w/fix","changes":1}}`, "Moved from main to fix with 1 uncommitted change", ""},
+		{`{"Moved":{"from":"main","to":"fix","path":"/w/fix","changes":3}}`, "Moved from main to fix with 3 uncommitted changes", ""},
 		{`{"Note":{"detail":"more"}}`, "", "more"},
 		{`{"Invented":{"text":"x"}}`, "", ""},
 	} {

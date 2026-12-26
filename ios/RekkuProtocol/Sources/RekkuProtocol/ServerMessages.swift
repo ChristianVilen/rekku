@@ -61,9 +61,11 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
   public var subagents: [Subagent]?
   /// `true` when the owner snoozed the agent.
   @OmittedWhenFalse public var snoozed: Bool
-  /// Unix seconds of the time when the snooze ends. `nil` when the agent is not snoozed, or when it
-  /// is snoozed until it needs the owner.
+  /// Unix seconds of the time when the snooze ends. `nil` when the agent is not snoozed, or when
+  /// the snooze has no end time.
   public var snoozedUntil: Int?
+  /// `true` when the snooze ends only when the owner wakes the agent.
+  @OmittedWhenFalse public var snoozedUntilWoken: Bool
   /// The dev servers that show a web page, sorted by port. `nil` when there are none.
   public var previews: [DevServer]?
   /// The action of the `newAgent` message that started the agent. The server forgets it when it
@@ -78,7 +80,7 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
     title: String? = nil, kind: AgentKind, model: String? = nil, uncommitted: Bool = false,
     commits: Int? = nil, main: Bool = false, added: Int? = nil, deleted: Int? = nil,
     subagents: [Subagent]? = nil, snoozed: Bool = false, snoozedUntil: Int? = nil,
-    previews: [DevServer]? = nil, startedBy: ActionID? = nil
+    snoozedUntilWoken: Bool = false, previews: [DevServer]? = nil, startedBy: ActionID? = nil
   ) {
     self.agent = agent
     self.project = project
@@ -99,6 +101,7 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
     self.subagents = subagents
     self.snoozed = snoozed
     self.snoozedUntil = snoozedUntil
+    self.snoozedUntilWoken = snoozedUntilWoken
     self.previews = previews
     self.startedBy = startedBy
   }
