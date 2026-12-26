@@ -549,7 +549,7 @@ Tell the server if the app is active on the screen. The phone sends this after `
 | `id` | integer | The request number. |
 | `active` | boolean | `true` while the app is active on the screen. `false` after the app leaves the screen, also during the grace period in the background. |
 
-The server keeps the last value for each device and answers `ok`. While the value is `true`, the server sends no pushes to that device, because the app shows the events itself. When the last WebSocket of the device closes, the server forgets the value. If the value was still `true` at that time, the server sends the device the pushes that it held back, for agents that are still in the same state.
+The server keeps the last value for each device and answers `ok`. While the value is `true`, the server sends no pushes to that device, because the app shows the events itself. The other devices get no "done" pushes in this time, and their "needs you" pushes wait for at most about 5 minutes. When the last WebSocket of the device closes, the server forgets the value. If the value was still `true` at that time, the server sends the device the pushes that it held back, for agents that are still in the same state.
 
 Errors: `bad_message`.
 

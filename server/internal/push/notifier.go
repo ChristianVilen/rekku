@@ -34,9 +34,13 @@ const (
 	// After a push with sound, the other pushes to the same token are silent
 	// for this long.
 	soundCooldown = 30 * time.Second
-	// missedCheckDelay is the time between two checks if the owner left the
-	// Mac, while an agent waits and a device did not get the push.
+	// missedCheckDelay is the time between two checks if a missed push can go
+	// out, while an agent waits and a device did not get the push.
 	missedCheckDelay = 30 * time.Second
+	// maxActiveWait is the longest time that a waiting push waits because
+	// Rekku is active on another device. Without it, an iPad that stays open
+	// would silence the iPhone.
+	maxActiveWait = 5 * time.Minute
 	// maxTitleLength keeps the payload of a push under the limit of APNs, which
 	// is 4096 bytes.
 	maxTitleLength = 200
@@ -76,12 +80,15 @@ type Notifier struct {
 	// active holds the IDs of the devices where Rekku is active on the
 	// screen, from their last appState.
 	active map[string]bool
+	// lastActivation is the last time when Rekku became active on a device.
+	lastActivation time.Time
 	// held maps device ID -> agent ID -> the push that the device did not get
 	// because Rekku was active on its screen. Only an active device has held
 	// pushes.
 	held map[string]map[string]heldPush
 	// missed maps agent ID -> the waiting push that some devices did not get
-	// because the owner used the Mac.
+	// because the owner used the Mac, or because Rekku was active on another
+	// device. An active device has no missed pushes.
 	missed map[string]*missedPush
 	// missedTimer starts the next check of missed, or is nil.
 	missedTimer stopper
@@ -153,6 +160,7 @@ type heldPush struct {
 type missedPush struct {
 	agent   protocol.Agent
 	devices map[string]bool // the IDs of the devices that did not get it
+	since   time.Time       // when the first of the devices missed it
 }
 
 type outgoingKey struct {
@@ -230,7 +238,8 @@ func newNotifier(deps notifierDeps) *Notifier {
 // active on its screen, the device gets no push, because the app shows the
 // event itself, and the notifier holds the push back. When Rekku leaves the
 // screen, the owner saw the events that the app showed, so the notifier
-// forgets the pushes that it held back for the device.
+// forgets the pushes that it held back for the device. The other devices stay
+// quiet meanwhile, but a waiting push only waits: see checkMissed.
 func (n *Notifier) SetDeviceActive(deviceID string, active bool) {
 	if n == nil {
 		return
@@ -238,7 +247,10 @@ func (n *Notifier) SetDeviceActive(deviceID string, active bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if active {
-		n.active[deviceID] = true
+		if !n.active[deviceID] {
+			n.active[deviceID] = true
+			n.lastActivation = n.now()
+		}
 		for _, p := range n.outgoing {
 			// A try that runs holds the push back itself if it fails.
 			if p.key.device == deviceID && p.timer != nil {
@@ -477,8 +489,10 @@ func (n *Notifier) fire(id string, seq uint64) {
 	n.mu.Unlock()
 
 	devices := deduplicateDevices(n.devices())
-	inactive := slices.DeleteFunc(slices.Clone(devices), func(d pair.Device) bool { return wasActive[d.ID] })
-	targets := n.wantPush(inactive, kind)
+	var targets []pair.Device
+	if len(wasActive) == 0 {
+		targets = n.wantPush(devices, kind)
+	}
 
 	n.mu.Lock()
 	if n.closed || n.pending[id] != p {
@@ -502,17 +516,15 @@ func (n *Notifier) fire(id string, seq uint64) {
 	// An appState can arrive while fire works without the lock. A device
 	// where Rekku became active gets a held push instead of this one. A
 	// device where Rekku left the screen gets nothing, because the app
-	// showed the event.
-	for _, d := range devices {
-		if n.active[d.ID] {
-			n.holdPushLocked(d.ID, heldPush{kind: kind, agent: p.agent})
-		}
-	}
+	// showed the event. The other devices miss the push if Rekku was or is
+	// active on any device.
 	var deliveries []delivery
-	for _, d := range inactive {
+	for _, d := range devices {
 		switch {
 		case n.active[d.ID]:
-		case hasDevice(targets, d.ID):
+			n.holdPushLocked(d.ID, heldPush{kind: kind, agent: p.agent})
+		case wasActive[d.ID]:
+		case len(n.active) == 0 && hasDevice(targets, d.ID):
 			push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, kind, p.agent)
 			deliveries = append(deliveries, n.startTryLocked(push, d, now))
 		case kind == pushWaiting:
@@ -536,11 +548,11 @@ func hasDevice(devices []pair.Device, id string) bool {
 }
 
 // missLocked notes that the device did not get the waiting push of the agent,
-// because the owner uses the Mac.
+// because the owner uses the Mac, or because Rekku is active on another device.
 func (n *Notifier) missLocked(deviceID string, agent protocol.Agent) {
 	m := n.missed[agent.Agent]
 	if m == nil {
-		m = &missedPush{agent: agent, devices: map[string]bool{}}
+		m = &missedPush{agent: agent, devices: map[string]bool{}, since: n.now()}
 		n.missed[agent.Agent] = m
 	}
 	m.devices[deviceID] = true
@@ -560,26 +572,44 @@ func (n *Notifier) checkMissedLaterLocked() {
 	}
 }
 
-// checkMissed sends the missed pushes if the owner left the Mac. One check of
-// the Mac counts for all agents. As in fire, the check runs without the lock,
-// and a push can leave n.missed meanwhile.
+// waitsForActiveLocked reports whether m must still wait because Rekku is
+// active on a device. That is always another device, because an active device
+// has no missed pushes. The owner can go from the Mac to another device long
+// after the push was missed, so the time starts again when Rekku becomes active.
+func (n *Notifier) waitsForActiveLocked(m *missedPush, now time.Time) bool {
+	start := m.since
+	if n.lastActivation.After(start) {
+		start = n.lastActivation
+	}
+	return len(n.active) > 0 && timeLeft(start, now, maxActiveWait) > 0
+}
+
+// checkMissed sends the missed pushes that do not wait for an active device, if
+// the owner left the Mac. One check of the Mac counts for all agents. As in
+// fire, the check runs without the lock, and a push can leave n.missed
+// meanwhile.
 func (n *Notifier) checkMissed() {
 	n.mu.Lock()
 	n.missedTimer = nil
+	now := n.now()
 	missing := map[string]bool{}
 	for _, m := range n.missed {
-		maps.Copy(missing, m.devices)
+		if !n.waitsForActiveLocked(m, now) {
+			maps.Copy(missing, m.devices)
+		}
 	}
-	n.mu.Unlock()
 	if len(missing) == 0 {
+		n.checkMissedLaterLocked()
+		n.mu.Unlock()
 		return
 	}
+	n.mu.Unlock()
 
 	devices := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return !missing[d.ID] })
 	targets := n.wantPush(devices, pushWaiting)
 
 	n.mu.Lock()
-	now := n.now()
+	now = n.now()
 	var deliveries []delivery
 	for _, id := range slices.Sorted(maps.Keys(n.missed)) {
 		m := n.missed[id]
@@ -587,6 +617,9 @@ func (n *Notifier) checkMissed() {
 			if missing[deviceID] && !hasDevice(devices, deviceID) {
 				n.forgetMissedLocked(m, deviceID) // no longer paired, or without a token
 			}
+		}
+		if n.waitsForActiveLocked(m, now) {
+			continue
 		}
 		for _, d := range targets {
 			if m.devices[d.ID] {
