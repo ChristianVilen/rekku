@@ -283,7 +283,7 @@
     static func chat(
       _ agent: AgentID, _ items: [(ItemKind, String)], request: OpenRequest? = nil,
       requests: [OpenRequest] = [], queued: [QueuedPrompt] = [], unread: Bool = false,
-      isWorking: Bool = false
+      isWorking: Bool = false, noticeState: ItemState = .failed
     ) -> Conversation {
       let now = Int(Date.now.timeIntervalSince1970)
       let turn = TurnID(rawValue: "turn-\(agent.rawValue)")
@@ -294,7 +294,7 @@
           ChatItem(
             id: ItemID(rawValue: "\(agent.rawValue)-\(index)"), pos: (index + 1) * 10,
             at: now - (items.count - index) * 60, kind: item.0,
-            state: item.0 == .notice ? .failed : .complete, text: item.1,
+            state: item.0 == .notice ? noticeState : .complete, text: item.1,
             detail: [.tool, .subagent].contains(item.0))
         },
         state: ChatState(

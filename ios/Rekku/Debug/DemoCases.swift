@@ -18,6 +18,7 @@
     static let emptyAgent = AgentID(rawValue: "a-empty")
     static let snoozedUntilAgent = AgentID(rawValue: "a-prices")
     static let snoozedUntilNeededAgent = AgentID(rawValue: "a-tomatoes")
+    static let snoozedUntilWokenAgent = AgentID(rawValue: "a-compost")
 
     static func makeCaseAgents() -> [Agent] {
       let now = Int(Date.now.timeIntervalSince1970)
@@ -54,6 +55,10 @@
           agent: snoozedUntilNeededAgent, project: "garden", worktree: "tomatoes",
           branch: "tomatoes", status: .idle, since: now - 7200, title: "Water the tomatoes less",
           kind: .agy, snoozed: true, previews: previews[snoozedUntilNeededAgent]),
+        Agent(
+          agent: snoozedUntilWokenAgent, project: "garden", worktree: "compost",
+          branch: "compost", status: .idle, since: now - 9000, title: "Turn the compost",
+          kind: .claude, snoozed: true, snoozedUntilWoken: true),
       ]
     }
 
@@ -177,6 +182,12 @@
         chat(
           snoozedUntilNeededAgent,
           [(.prompt, "Water the tomatoes less."), (.reply, "They get 2 litres a day now.")]),
+        chat(
+          snoozedUntilWokenAgent,
+          [
+            (.notice, "Moved from main to compost with 2 uncommitted changes"),
+            (.prompt, "Turn the compost each week."), (.reply, "I added it to the calendar."),
+          ], noticeState: .complete),
       ]
     }
 

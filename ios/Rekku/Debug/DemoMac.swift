@@ -13,7 +13,8 @@
   /// - About 17 seconds after the first connection, a working agent starts to wait.
   /// - A busy agent cannot be archived. The undo of an archive works 2 seconds after it, but not for
   ///   `emptyAgent`, which never got a prompt.
-  /// - Two agents are snoozed. The one until a time has an open request, so its archive fails.
+  /// - Three agents are snoozed, one in each way. The one until a time has an open request, so its
+  ///   archive fails.
   /// - Three agents have dev servers. The agent "Add a dark mode" has one for each special case, see
   ///   `DemoPreview.swift`.
   /// - A new agent in a worktree has a setup of about 11 seconds before it gets its prompt. Three
@@ -340,6 +341,7 @@
       }
       agents[index].snoozed = true
       agents[index].snoozedUntil = message.until
+      agents[index].snoozedUntilWoken = false
       if agents[index].status != .working { agents[index].status = .idle }
       agents[index].reason = nil
       sendAgents()
@@ -411,6 +413,7 @@
     private func endSnooze(at index: Int) {
       agents[index].snoozed = false
       agents[index].snoozedUntil = nil
+      agents[index].snoozedUntilWoken = false
       if let request = chats[agents[index].agent]?.state.requests.first {
         agents[index].status = .waiting
         agents[index].reason = request.kind == .approval ? .approval : .question
