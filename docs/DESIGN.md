@@ -6,7 +6,7 @@ In this document, "the owner" is the person who runs the Rekku server. The maint
 
 This document records the design decisions since 2026-12-09 and the reason for each one. Read it before you change the design. If a decision changes, update this file in the same commit.
 
-The first version of Rekku showed agents in tmux and workmux. Chasm replaced them on 2026-12-22, before Rekku became open source. See "Move from tmux to Chasm".
+This document describes what Rekku does now. It is not a roadmap, so do not add plans or milestones to it.
 
 ## The Mac runs a server and the phone is a client
 
@@ -20,7 +20,7 @@ iPhone or iPad                          Mac
 |                     | <-------------- |  runs caffeinate (keep awake)      |
 +---------------------+   APNs push     |  sends APNs pushes                 |
                                         |                                    |
-                                        | Rekku.app menu bar (Swift, M7)     |
+                                        | Rekku.app menu bar (Swift)         |
                                         |  talks to the server on a socket   |
                                         +------------------------------------+
 ```
@@ -51,7 +51,7 @@ We rejected SSH to macOS Remote Login. Notifications and keep-awake need a progr
 
 ## Phone app
 
-"Phone screens" in "Move from tmux to Chasm" has the look and the rules of each screen. This section has the rest.
+"Phone screens" in "Chasm" has the look and the rules of each screen. This section has the rest.
 
 - On iPhone, the flow is the agent list, then one chat in full screen. A swipe sideways across the compose box goes to another agent of the same project. When another agent starts to wait while a chat is open, a notice at the top opens it with a tap.
 - On iPad, the sidebar can be hidden (`⌘\`) and has a draggable divider. One or two chats fill the rest. A second chat has its own WebSocket, because one connection has only one open chat. A hardware keyboard sends Command-1 to Command-9 to change agents, Command-Return to send, and Option-Return to queue.
@@ -62,14 +62,12 @@ We rejected SSH to macOS Remote Login. Notifications and keep-awake need a progr
   - A compose box. The keyboard never capitalizes the first letter, because commands and short replies are lowercase. A short pull up on the box opens the quick prompts, and a longer pull opens the skills. The app keeps an unsent draft for each agent while it runs.
   - Quick prompts, which the owner edits in Settings. A tap sends one, and a long press puts it into the compose box. Before them, the bar shows up to two suggestions that fit the state of the agent. For an agent that is not Claude Code, the bar hides prompts that start with `/`.
   - Skills and slash commands, from the `/` button or a `/` in the compose box. They come from Chasm. Dictation knows their names.
-  - Images go with a prompt. See "More of Chasm on the phone". Other files cannot be uploaded.
+  - Images go with a prompt. See "Other features on the phone". Other files cannot be uploaded.
 - After a tap on a request button or on **Send**, the app sends what the button said when the owner tapped it. A card that is new, changed, or moved ignores taps for half a second. Without this, a fast second tap on **Allow** could approve the next command before the owner reads it.
 - Text that streams in redraws only its own row. The app accepts WebSocket messages up to 4 MiB, because the default of 1 MiB is too small for a long chat.
 - When the app enters the background while connected, it holds the socket open for a 15-second grace period (backed by a UIKit background task) before disconnecting, so quick app switches return with no reconnect. Returning to the foreground probes an open socket with a fast ping (1.5 s) and reconnects immediately if it dropped, or connects fresh if the grace period expired. When `NWPathMonitor` reports an interface change while already online, the app probes a live socket and leaves an in-flight connect alone instead of forcing a second reconnect. Reconnect chrome (the toolbar indicator, reconnecting pill, and floating list error pill) waits 500 ms before appearing so fast reconnects stay visually quiet. No connection survives a network change.
 
 ## Notifications and keep-awake
-
-The owner decided these push rules on 2026-12-17. The per-device rules and the fixes from the code review are M8.
 
 - The server sends a "needs you" push through APNs when an agent that it already knows changes to `waiting`, also from `idle` or `done`, because the sign-in of an idle agent can expire. The text says why the agent waits. Only this push makes a sound. A tap on a push opens that agent.
 - A "done" event makes no sound. On an iPhone that shows the Live Activity, it only updates the panel. Other devices get a push with `interruption-level: "passive"`. The owner can turn off "done" pushes with **Notify when done**.
@@ -80,7 +78,6 @@ The owner decided these push rules on 2026-12-17. The per-device rules and the f
 - A device also gets no push while Rekku is active on its screen, because the app shows the event itself. The app tells the server with `appState` each time it becomes active and each time it leaves the screen. The 15-second grace period after the app leaves the screen does not count as active.
 - While Rekku is active on the screen of one device, the other devices stay quiet, also with **Send when at Mac**. The owner decided this on 2026-12-26, because the iPhone made a sound for each event that the owner already saw on the iPad. The server only delays a "needs you" push. It checks every 30 s, and sends the push when no other device is active and the agent still waits. After 5 minutes it sends the push also while the other device is active. The 5 minutes start again when Rekku becomes active on a device, because the owner can go from the Mac to the iPad while an agent waits. Without this limit, an iPad that is left open would silence the iPhone. The server does not know if the owner saw the event before the iPad left the screen, so the iPhone can get a push for an event that the owner saw but did not answer. A "done" push does not come later.
 - A socket can die while the app is on the screen, and the server finds out only after its ping fails, up to 50 s later. If the last socket of a device closes while the server still counts the device as active, the server sends the device the pushes that it held back, for agents that are still in the same state.
-- Not built yet: a device that the owner paused gets no push until the pause ends. See "Live Activity".
 - The server sends a push only after the agent stays in the new state for 5 s (`waiting`) or 8 s (`done`). A short change of state sends nothing.
 - After a push, the same agent sends the same kind of push again only after a cooldown: 60 s for `waiting` and 3 min for `done`. The server keeps a separate cooldown for each kind. A prompt, an answer, or another action from Rekku to that agent ends its cooldown. The cooldown starts when APNs accepts the push, also for a push that the server held back.
 - If a push fails because of the network or a busy APNs, the server tries again every 30 s for about 10 minutes, while the agent has the same status. Without this, a push right after the Mac wakes up could get lost.
@@ -92,8 +89,6 @@ The owner decided these push rules on 2026-12-17. The per-device rules and the f
 - Rekku owns its own `caffeinate -i -w <server pid>` so that keep-awake does not depend on another app. On each keep-awake change, the server writes `awake.json` atomically in the state directory (with `pid`, `active`, `activeAgents`, and optional `manualUntil`) and exposes `awakeStatus`, `awake`, and `awakeOff` on `rekku.sock`, so that another menu-bar app can show Rekku's keep-awake state and cancel Rekku's manual timer.
 
 ## Live Activity
-
-The owner decided the Live Activity on 2026-12-17. It is M9. The panel, its layout and taps, the push-to-start token, the broadcast channel, and the server rules that start, update, and end the panel are built. The **Live Activity** switch and **Pause** are not built yet.
 
 - On iPhone, Rekku shows one Live Activity for all agents, on the lock screen and in the Dynamic Island. It is a status panel. It never makes a sound, because the server cannot know if the owner swiped it away. The "needs you" push makes the sound.
 - The panel runs while at least one agent is `working` or `waiting`, also while the owner is at the Mac. It ends 10 minutes after all agents are `done` or idle. A panel that starts and ends each time the owner leaves the Mac would use a push-to-start each time.
@@ -116,17 +111,13 @@ The owner decided the Live Activity on 2026-12-17. It is M9. The panel, its layo
 - In the Dynamic Island, the compact view shows the Rekku mark and the waiting count on the left, and the working count on the right. The waiting count uses the waiting color, the same yellow as in the app, when it is more than 0. The minimal view shows the waiting count, or a small working dot when no agent waits. The expanded view shows the lock-screen rows.
 - Each update sets `stale-date` to 15 minutes later. While the panel runs, the server sends a quiet update every 10 minutes. If the Mac sleeps or the server stops, the panel turns grey and shows "No contact with the Mac".
 - When the app connects, it sends the iOS permission (`areActivitiesEnabled`) and its push-to-start token. The server starts no panel for a device that cannot show one.
-- Not built yet: Settings has a **Live Activity** switch, on by default, and the app sends it with the permission.
-- Not built yet: the panel has a **Pause** button. It ends the panel and stops pushes on that phone. Other devices continue. The pause ends the next time the owner opens Rekku.
-- Until M10, the **Pause** button opens Rekku. The app sends the pause and shows "Paused" with a **Resume** button. This one open does not end the pause. If M10 shows that the app can reach the Mac from the background in a few seconds, the button works without opening the app.
 - The app ID needs the "Broadcast" capability at developer.apple.com. Xcode cannot turn it on.
-- Buttons that answer an agent from the lock screen, such as `yes` or the options of a dialog, also wait for M10.
 
 ## Mac side
 
 - Go is for the backend only. All UI is Swift.
-- In v1, one Go binary, `rekku`, is both the server and the CLI. launchd runs the server. The CLI has `pair`, `devices`, `status`, and `awake`.
-- In M7, `Rekku.app` is a SwiftUI menu-bar app. It carries the Go binary in `Contents/Helpers/rekku` and registers it as a launch agent with `SMAppService`. It shows the QR code, the paired devices, and the keep-awake state, and it talks to the server over a Unix socket. The server keeps running when the app quits.
+- One Go binary, `rekku`, is both the server and the CLI. launchd runs the server. The CLI has `pair`, `devices`, `status`, and `awake`.
+- `Rekku.app` is a SwiftUI menu-bar app. It carries the Go binary in `Contents/Helpers/rekku` and registers it as a launch agent with `SMAppService`. It shows the QR code, the paired devices, and the keep-awake state, and it talks to the server over a Unix socket. The server keeps running when the app quits.
 - The server answers `status` on the socket before it joins the tailnet. So the menu can say that the server starts, or show **Sign in to Tailscale** when the server needs a new sign-in. When the launch agent is on but the server does not answer, the menu shows **Not Responding** and **Show Log**.
 - launchd keeps the settings that a launch agent had when it was registered, and a restart does not change them. So `Rekku.app` saves a copy of the launch agent's plist when it registers the server. When the app starts, it registers the server again if the server is on and the plist in the app is different. The app does not read the settings from `launchctl print`, because Apple can change the format of that output.
 - The launch agent writes its log to `~/Library/Logs/Rekku/server.log` (mode 0600). At a start, the server moves a log over 5 MB to `server.log.1`. The server removes the APNs URL, which has the device token, and quoted text of the bridge from errors before it logs them.
@@ -187,39 +178,16 @@ rekku/
   AGENTS.md   rules and commands for agents
 ```
 
-## Test the risky parts first (M0)
+## Chasm
 
-M0 tested the parts that could stop the project before anything was built on them. Two of the three tests were about the terminal view and tmux, and they went away with the move to Chasm.
-
-The test that still matters: the phone opens `wss://rekku.<tailnet>.ts.net` on a tsnet server and gets the owner's identity from `WhoIs`. It passed on 2026-12-09. The real server replaced the test program, so we deleted it.
-
-On 2026-12-14 the iOS app replaced the Tailscale iOS app with an embedded `TailscaleKit` node; see "Connection and trust".
-
-## Milestones
-
-M0 to M6 built the tmux version. The move to Chasm (C1 to C5) replaced most of it. Pairing, pushes, keep-awake, and the iPad layout stay.
-
-| Milestone | Result |
-|---|---|
-| M7 | `Rekku.app` menu-bar app. |
-| M8 | Push fixes from the code review, per-device push rules, and the app's report when it becomes active or leaves the screen. |
-| M9 | Live Activity: widget extension, push-to-start, broadcast channel, and **Pause**. |
-| M10 | Measure how fast the Tailscale node starts when iOS launches the app in the background. The result decides the lock-screen answer buttons and **Pause** without opening the app. |
-
-## Move from tmux to Chasm
-
-The owner now runs agents in [Chasm](https://github.com/raine/chasm) instead of Ghostty, tmux, and workmux. A Chasm agent is a structured chat and has no terminal screen, so the tmux design had nothing to show. The owner decided this move on 2026-12-22. The tmux code is deleted.
+The agents run in [Chasm](https://github.com/raine/chasm). A Chasm agent is a structured chat and has no terminal screen.
 
 ```
 iPhone --- Rekku protocol, tailnet --- rekku server (Go) --- stdin and stdout --- chasm ctl bridge --- chasmd
 ```
 
-### First version
-
 - The phone shows Claude Code and Antigravity (`agy`) agents. The server drops agents of other kinds.
-- The phone has the agent list, a live chat, typed and dictated prompts, approvals, questions, interrupt, pushes, and the Live Activity.
-- Pairing, the embedded Tailscale node, dictation, keep-awake, and `Rekku.app` stay.
-- The next features are in "More of Chasm on the phone". Shell terminals stay on the Mac. To run a command from the phone, ask an agent to run it.
+- Shell terminals stay on the Mac. To run a command from the phone, ask an agent to run it.
 
 ### The bridge
 
@@ -271,36 +239,31 @@ The owner approved these screens on 2026-12-22. They follow the look of Chasm, s
 - When the owner holds the mic button to talk, the release sends the text. During an open request, the release keeps the text in the compose box, because it could otherwise deny a call by accident.
 - Quick prompts show only when no turn runs and no request is open. Otherwise a tap on `commit` could steer a running agent by accident.
 - On iPad, the list is a sidebar, with one or two chats next to it.
-- The terminal, the key bar, the shell buttons, and the **+** button for a new worktree are gone.
 
-### More of Chasm on the phone
+### Other features on the phone
 
-The owner approved this plan on 2026-12-23. The steps are in the order in which we build them.
-
-1. **Archive, snooze, and rename.** A swipe to the left on a row has **Archive** and **Snooze**. A long press has them too, with **Rename**. After **Archive**, the app offers **Undo** for a few seconds. **Archive** is off while the agent is busy, as in Chasm, and the app never forces it. The snooze times are those of Chasm: in 3 hours, this evening at 19:00, tomorrow at 9:00, and next Monday at 9:00. The app adds "until it needs me". Snoozed agents are in a folded group **Snoozed** at the end of the list, as in Chasm.
-2. **Images in a prompt.** The app makes the image smaller and uploads it over HTTPS. The server writes the file into Chasm's attachment store, a folder that Chasm's own app and `chasmd` share, and `Send` names it. The bridge does not change. Only `server/internal/chasm` knows the folder. The app shows the images of a prompt in the chat, also those from the Mac.
-3. **Preview of a dev server.** Chasm's `Jobs` topic has the ports of an agent's processes and says which ones show a web page. The server passes such a page on over the tailnet, only to the owner. The app opens it in a web view that goes through its own Tailscale node. The owner only looks at the page and uses it. There are no screenshots or notes for the agent.
+- **Archive, snooze, and rename.** A swipe to the left on a row has **Archive** and **Snooze**. A long press has them too, with **Rename**. After **Archive**, the app offers **Undo** for a few seconds. **Archive** is off while the agent is busy, as in Chasm, and the app never forces it. The snooze times are those of Chasm: in 3 hours, this evening at 19:00, tomorrow at 9:00, and next Monday at 9:00. The app adds "until it needs me". Snoozed agents are in a folded group **Snoozed** at the end of the list, as in Chasm.
+- **Images in a prompt.** The app makes the image smaller and uploads it over HTTPS. The server writes the file into Chasm's attachment store, a folder that Chasm's own app and `chasmd` share, and `Send` names it. The bridge does not change. Only `server/internal/chasm` knows the folder. The app shows the images of a prompt in the chat, also those from the Mac.
+- **Preview of a dev server.** Chasm's `Jobs` topic has the ports of an agent's processes and says which ones show a web page. The server passes such a page on over the tailnet, only to the owner. The app opens it in a web view that goes through its own Tailscale node. The owner only looks at the page and uses it. There are no screenshots or notes for the agent.
    - An experiment on 2026-12-23 showed that a `WKWebView` works over the SOCKS proxy code of Tailscale, with hot reload in Vite 8 and Next.js 16. It ran in the simulator with an invented host name, not on a real tailnet.
    - Each dev server gets its own HTTPS port on the tailnet, with the same number as on the Mac. A path such as `/preview/5173/` on port 443 would break pages that load `/main.js`.
    - The server changes `Host` and `Origin` to the address on the Mac, and `Location` back. Without the new `Host`, Vite refuses the request. Without the new `Origin`, a Next.js page shows but its buttons do nothing. The server must not send `X-Forwarded-Host`, because Next.js then refuses server actions.
    - A cookie names the device, because a page cannot send the device token with its scripts and WebSockets. The cookie works for one port only, so a page cannot use it to open another dev server.
    - The web view never falls back to a direct connection. Another site does not load in the preview. The app offers to open it in Safari.
    - Chasm reads the ports every 15 seconds. It could do this faster with `WatchJobs`, but the bridge does not have that command, and we do not want to change the fork for it.
-4. **New agent.** The owner chooses the project and Claude Code or `agy`, and types or speaks the prompt. The agent starts in a new worktree by default, or in the main checkout. Chasm names the branch from the prompt.
+- **New agent.** The owner chooses the project and Claude Code or `agy`, and types or speaks the prompt. The agent starts in a new worktree by default, or in the main checkout. Chasm names the branch from the prompt.
    - A new worktree is one action in Chasm, `CreateWorktree`, with the prompt in it. Chasm answers this action only when the setup is done, and a hook such as `npm install` can take minutes. So the server tells the phone `ok` as soon as Chasm shows the setup, and must not start the bridge again while the setup runs.
    - The main checkout needs two actions, `NewSession` and `Send`. The phone sends both, as `newAgent` and `prompt`. If the prompt fails, the text is in a "not sent" card in the new chat.
    - The agent has the action ID of the phone in `startedBy`, so the app knows which chat to open. A setup can end between two lists, so the setup list alone is not enough.
    - If a step of the setup fails, Chasm keeps the worktree and the prompt. The app shows the output with **Try again** and **Skip this step**. The agent then counts as waiting and sends a push.
    - The app opens the new chat by itself, but not if the owner opened another chat in the meantime.
-   - The model and the effort of a new agent come with step 7.
-5. **Changes.** The changed files and their diffs, for a worktree or for one turn.
+- **Changes.** The changed files and their diffs, for a worktree or for one turn.
    - Chasm compares the files. The server does not run git.
    - The owner chooses what to compare: the whole branch, which is the default, the uncommitted changes, or one of the last turns.
    - The phone gets the list first, and the diff of a file only when the owner opens it, because all diffs of a branch can be many megabytes.
    - The list loads again when the line counts of the worktree change in the agent list, and when the owner pulls it down. Chasm can also report each file change, but the phone does not need that.
    - The owner only reads the changes. There are no comments on lines.
-6. **Merge and clean up.** The app shows the commits and the CI first, and then asks. It never skips Chasm's merge checks, and never removes a worktree that has uncommitted work.
-7. **Model, effort, and mode** of an agent, and **Stop** for one background task. We build this step before step 6, because step 6 has more risk and gets a release of its own.
+- **Model, effort, and mode** of an agent, and **Stop** for one background task.
    - A tap on the title of the chat opens a sheet with the three settings. A value that the agent does not use yet shows as "Default → Plan", with the time when it takes over.
    - The phone can turn on **Bypass permissions**, but the app asks first. The chat header shows a mark while it is on. `agy` starts in this mode unless Chasm's settings say something else.
    - The running background commands and subagents are in a list above the compose box, each with **Stop**. The app asks first, because a stopped task cannot continue. `agy` cannot stop one task.
@@ -309,12 +272,10 @@ The owner approved this plan on 2026-12-23. The steps are in the order in which 
 
 The owner does not need these on the phone: edit or move a queued prompt, mark as unread, rewind, and fork.
 
-New code in the server and in the protocol gets its tests first. The screens have no tests.
-
 ### Pushes
 
-- All rules in "Notifications and keep-awake" stay: the delays, the cooldowns, and the per-device rules.
-- The source is a change of an agent's status in the agent list, as before. The server does not use Chasm's `AttentionRaised` events, because an event can get lost with the connection, and the next list always shows the current status. If the status changes back during the delay, the server sends no push.
+- "Notifications and keep-awake" has the delays, the cooldowns, and the per-device rules.
+- The source is a change of an agent's status in the agent list. The server does not use Chasm's `AttentionRaised` events, because an event can get lost with the connection, and the next list always shows the current status. If the status changes back during the delay, the server sends no push.
 - While the server has no connection to Chasm, it keeps the last agent list. A lost connection therefore never looks like agents that ended.
 - During that time the server sends no quiet update to the Live Activity and does not start a panel. The panel turns grey when its `stale-date` passes, at most 15 minutes later, so old counts do not look new. A panel without active agents still ends. When Chasm is back, the server waits 3 s for the new list and then updates the panel. A panel that is already grey gets this update with priority 10, because a locked phone shows a quiet one late.
 - "Needs you" also covers a failed turn, a lost run, a rate limit, and an expired sign-in.
@@ -337,20 +298,11 @@ Upstream made 629 commits in the week before 2026-12-22, but only eight releases
 - The tests of `server/internal/chasm` read saved examples of Chasm's JSON. Each sync refreshes the examples from a fake agent, never from the owner's real chats. A renamed field then fails a test on the Mac. The recorder sends the same commands as the server, so a renamed command stops the recording.
 - All of this ends when upstream ships the bridge, except for the JSON examples.
 
-### Milestones for the move
-
-| Milestone | Result |
-|---|---|
-| C1 | `chasm ctl bridge` works in the fork against a fake agent on the dev channel. Then it works read-only against the real agents. `just chasm-sync` works. |
-| C2 | The new `PROTOCOL.md`, its fixtures, and `server/internal/chasm`. The server sends the agent list and one chat. |
-| C3 | The phone shows the agent list and the live chat. The owner can prompt, steer, queue, approve, answer, and interrupt. |
-| C4 | Pushes, the Live Activity, and read state use Chasm. |
-| C5 | The tmux, workmux, and dialog code and libghostty-spm are gone. `AGENTS.md` and this file describe only Chasm. |
-
 ## Rejected options
 
-- **Fork Remux.** Remux is MIT-licensed and works, but its tmux engine is Zig code in a Ghostty fork that comes as a prebuilt binary from one maintainer. Most of its 75,000 lines of Swift are features Rekku does not need. Read it for ideas.
-- **Fork MobileMux.** The repo is deleted.
+- **Merge and clean up a worktree with a button.** An agent does this work, for example the one that coordinates the others. The owner can ask for it in the chat.
+- **Answer an agent from the lock screen.** The owner does not want this feature.
+- **Pause button and Live Activity switch.** The **Pause** button would end the panel and stop pushes on one phone. We dropped both together with the lock-screen answers.
 - **SSH to macOS Remote Login.** See "Connection and trust".
 - **Our own Claude Code hooks.** Chasm already reports the status.
 - **A Swift server (Hummingbird).** The owner chose Go for the backend.
@@ -359,4 +311,3 @@ Upstream made 629 commits in the week before 2026-12-22, but only eight releases
 - **Alerts on the Live Activity.** The server cannot know if the owner swiped the panel away, so the alert could get lost. The "needs you" push makes the sound.
 - **An update token for each Live Activity.** The app would have to send the token to the Mac from the background, over the tailnet. The broadcast channel needs no app.
 - **A Live Activity button that stops the Mac server.** After it, the phone cannot reach the Mac, so Rekku could start again only at the Mac.
-- **Quit the app from the Pause button.** iOS shows pushes without the app, so quitting stops nothing. Apple's guidelines also say that an app must not quit itself.

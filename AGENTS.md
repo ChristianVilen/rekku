@@ -8,7 +8,7 @@ Rekku is an iPhone and iPad app that shows and prompts the Claude Code and Antig
 - `ios/`: `project.yml` for XcodeGen, the Rekku app, the `RekkuWidgets` widget extension (the Live Activity), `Shared/` (code that both targets compile), and the `RekkuProtocol` Swift package.
 - `macos/`: `project.yml` for XcodeGen and the `Rekku.app` macOS menu-bar app. `Package.swift` is only for the tests in `Tests/`. It compiles some of the app's files, and the app does not use it.
 - `protocol/`: `PROTOCOL.md` and the golden fixtures in `fixtures/*.json`.
-- `docs/DESIGN.md`: the design decisions. Rekku replaced tmux and workmux with Chasm on 2026-12-22. Read "Move from tmux to Chasm" first.
+- `docs/DESIGN.md`: the design decisions. It describes what Rekku does now. Do not add plans or milestones to it. Read "Rejected options" before you propose a feature.
 - `chasm/`: only on the maintainer's Mac. The maintainer's fork of `raine/chasm`, a separate git repository that Rekku's git ignores. Put nothing about Rekku in it, because changes there go upstream as PRs.
 
 ## Commands
@@ -62,7 +62,7 @@ macOS, from `macos/`:
 
 ## Rules
 
-- Go is for the server only. All UI is Swift, including the M7 menu-bar app.
+- Go is for the server only. All UI is Swift, including the menu-bar app.
 - Do not add a dependency without the maintainer's approval. The approved ones are `tailscale.com/tsnet`, `github.com/coder/websocket`, `rsc.io/qr`, and `github.com/tailscale/libtailscale` (`TailscaleKit`) at the pinned commit in `justfile`.
 - No cgo in the server. The iOS app links libtailscale, which is built with cgo.
 - Swift uses Swift 6 language mode and strict concurrency. The minimum is iOS 26, and macOS 26 for the menu-bar app.
