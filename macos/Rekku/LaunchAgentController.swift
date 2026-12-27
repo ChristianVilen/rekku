@@ -1,3 +1,4 @@
+import Foundation
 import ServiceManagement
 
 enum LaunchAgentState: Equatable, Sendable {
@@ -9,6 +10,8 @@ enum LaunchAgentState: Equatable, Sendable {
 
 protocol LaunchAgentControlling: Sendable {
   var status: LaunchAgentState { get }
+  /// The plist in the app. launchd can still use an older one, from the time of the registration.
+  var definition: Data? { get }
   func register() throws
   func unregister() async throws
   func openSystemSettings()
@@ -40,6 +43,12 @@ struct SMAppServiceLaunchAgent: LaunchAgentControlling {
     }
   }
 
+  var definition: Data? {
+    try? Data(
+      contentsOf: Bundle.main.bundleURL
+        .appendingPathComponent("Contents/Library/LaunchAgents/\(plistName)"))
+  }
+
   func register() throws {
     try service.register()
   }
@@ -56,6 +65,7 @@ struct SMAppServiceLaunchAgent: LaunchAgentControlling {
 #if DEBUG
   struct MockLaunchAgent: LaunchAgentControlling {
     let status: LaunchAgentState
+    let definition: Data? = nil
 
     init(status: LaunchAgentState = .enabled) {
       self.status = status

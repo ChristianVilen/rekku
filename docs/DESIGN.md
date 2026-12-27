@@ -128,6 +128,7 @@ The owner decided the Live Activity on 2026-12-17. It is M9. The panel, its layo
 - In v1, one Go binary, `rekku`, is both the server and the CLI. launchd runs the server. The CLI has `pair`, `devices`, `status`, and `awake`.
 - In M7, `Rekku.app` is a SwiftUI menu-bar app. It carries the Go binary in `Contents/Helpers/rekku` and registers it as a launch agent with `SMAppService`. It shows the QR code, the paired devices, and the keep-awake state, and it talks to the server over a Unix socket. The server keeps running when the app quits.
 - The server answers `status` on the socket before it joins the tailnet. So the menu can say that the server starts, or show **Sign in to Tailscale** when the server needs a new sign-in. When the launch agent is on but the server does not answer, the menu shows **Not Responding** and **Show Log**.
+- launchd keeps the settings that a launch agent had when it was registered, and a restart does not change them. So `Rekku.app` saves a copy of the launch agent's plist when it registers the server. When the app starts, it registers the server again if the server is on and the plist in the app is different. The app does not read the settings from `launchctl print`, because Apple can change the format of that output.
 - The launch agent writes its log to `~/Library/Logs/Rekku/server.log` (mode 0600). At a start, the server moves a log over 5 MB to `server.log.1`. The server removes the APNs URL, which has the device token, and quoted text of the bridge from errors before it logs them.
 
 ## Tech stack
@@ -166,6 +167,7 @@ The only outside dependencies are `tsnet`, `coder/websocket`, `rsc.io/qr`, and `
 - Use TDD for `server/internal/chasm` (the translation of Chasm's data and the bridge client), and for the protocol encoding in Go and Swift.
 - Go tests use the `testing` package. Swift tests use Swift Testing.
 - The UI, the WebSocket code, and the APNs client have no tests.
+- The Mac app has tests only for when it registers the server again (`macos/Tests/`), at the owner's request. They use a fake launch agent.
 - The push rules in `server/internal/push` have tests, at the owner's request: the notifier's timing (`notifier_test.go`) and the panel rules (`panelscheduler_test.go`, `panelrecord_test.go`, `panel_test.go`), both with the fake clock in `fakeclock_test.go`, and the lock parser (`idle_test.go`). They send nothing to APNs and run no `ioreg`.
 
 ## Agent tooling

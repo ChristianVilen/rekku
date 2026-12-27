@@ -19,6 +19,8 @@ final class MenuBarModel {
   static let logFile = FileManager.default.homeDirectoryForCurrentUser
     .appendingPathComponent("Library/Logs/Rekku/server.log")
 
+  private static let registeredAgentKey = "registeredLaunchAgent"
+
   private enum AgentChange {
     case starting
     case stopping
@@ -27,6 +29,7 @@ final class MenuBarModel {
   private let client: any ControlClientProtocol
   private let launchAgent: any LaunchAgentControlling
   private let stateDirectory: URL
+  private let defaults: UserDefaults
 
   private(set) var serverStatus: ServerStatus?
   private(set) var awake: AwakeStatus?
@@ -71,11 +74,13 @@ final class MenuBarModel {
   init(
     client: any ControlClientProtocol = UnixControlClient(),
     launchAgent: any LaunchAgentControlling = SMAppServiceLaunchAgent(),
-    stateDirectory: URL = UnixControlClient.defaultStateDirectory()
+    stateDirectory: URL = UnixControlClient.defaultStateDirectory(),
+    defaults: UserDefaults = .standard
   ) {
     self.client = client
     self.launchAgent = launchAgent
     self.stateDirectory = stateDirectory
+    self.defaults = defaults
     self.agentState = launchAgent.status
   }
 
@@ -93,6 +98,7 @@ final class MenuBarModel {
       self.client = client
       self.launchAgent = launchAgent
       self.stateDirectory = stateDirectory
+      self.defaults = .standard
       self.serverStatus = serverStatus
       self.awake = awake
       self.devices = devices
@@ -108,6 +114,8 @@ final class MenuBarModel {
     startDirectoryWatcher()
     Task { [weak self] in
       await self?.refresh()
+      // Last, because a refresh clears the error message.
+      await self?.renewOutdatedAgent()
     }
   }
 
@@ -172,8 +180,9 @@ final class MenuBarModel {
 
     do {
       try launchAgent.register()
+      defaults.set(launchAgent.definition, forKey: Self.registeredAgentKey)
     } catch {
-      // An agent that is registered already throws too.
+      // An agent that is registered already throws too. It can still have old settings.
       guard launchAgent.status == .enabled else {
         agentState = launchAgent.status
         errorMessage = error.localizedDescription
@@ -219,6 +228,18 @@ final class MenuBarModel {
     }
 
     await refresh()
+  }
+
+  /// Registers a server that is on again if an update changed its plist, because launchd keeps the
+  /// settings from the time of the registration.
+  func renewOutdatedAgent() async {
+    guard launchAgent.status == .enabled,
+      let definition = launchAgent.definition,
+      definition != defaults.data(forKey: Self.registeredAgentKey)
+    else { return }
+    await stopServer()
+    guard launchAgent.status != .enabled else { return }
+    await startServer()
   }
 
   func startPairing() async {

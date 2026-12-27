@@ -6,7 +6,7 @@ Rekku is an iPhone and iPad app that shows and prompts the Claude Code and Antig
 
 - `server/`: Go module for the Mac server and the `rekku` CLI.
 - `ios/`: `project.yml` for XcodeGen, the Rekku app, the `RekkuWidgets` widget extension (the Live Activity), `Shared/` (code that both targets compile), and the `RekkuProtocol` Swift package.
-- `macos/`: `project.yml` for XcodeGen and the `Rekku.app` macOS menu-bar app.
+- `macos/`: `project.yml` for XcodeGen and the `Rekku.app` macOS menu-bar app. `Package.swift` is only for the tests in `Tests/`. It compiles some of the app's files, and the app does not use it.
 - `protocol/`: `PROTOCOL.md` and the golden fixtures in `fixtures/*.json`.
 - `docs/DESIGN.md`: the design decisions. Rekku replaced tmux and workmux with Chasm on 2026-12-22. Read "Move from tmux to Chasm" first.
 - `chasm/`: only on the maintainer's Mac. The maintainer's fork of `raine/chasm`, a separate git repository that Rekku's git ignores. Put nothing about Rekku in it, because changes there go upstream as PRs.
@@ -20,7 +20,7 @@ The recipes that build an app (`gen`, `install-mac`, `testflight`, `release`) ne
 From the repo root (`justfile`):
 
 - `just fmt`: format Go and Swift sources in place.
-- `just test`: build and test Go (`-race -count=1`) + `RekkuProtocol`, and run Go and Swift linters/format checks. CI runs the same checks on Linux, so these parts must also build and pass there. CI does not build the apps.
+- `just test`: build and test Go (`-race -count=1`) + `RekkuProtocol`, test the Mac app's model, and run Go and Swift linters/format checks. CI runs the same checks on Linux, except the tests of the Mac app, so the other parts must also build and pass there. CI does not build the apps.
 - `git config core.hooksPath .githooks`: run `just test` before each push from this clone. `git push --no-verify` skips it.
 - `just gen`: ensure `TailscaleKit.xcframework` is built and run `xcodegen generate` in `ios/` and `macos/`.
 - `just tailscalekit`: clone `libtailscale` at the pinned commit into `ios/Vendor/`, build `TailscaleKit.xcframework`, and copy its privacy manifest into each slice.
@@ -57,6 +57,7 @@ macOS, from `macos/`:
 
 - Generate the Xcode project: `xcodegen generate`. Run it after each change to `project.yml` and after you add or remove files.
 - Build and run `Rekku.app` with Xcode (`macos/RekkuMac.xcodeproj`). The build phase compiles the `rekku` Go helper into `Contents/Helpers/rekku`.
+- Test the model: `swift test --package-path .`
 - Check format: `swift format lint --recursive .`
 
 ## Rules

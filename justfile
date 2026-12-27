@@ -76,6 +76,7 @@ test:
     cd server && go tool staticcheck ./...
     @unformatted=$(cd server && gofmt -l .); if [ -n "$unformatted" ]; then echo "gofmt needed: $unformatted"; exit 1; fi
     swift test --package-path ios/RekkuProtocol
+    swift test --package-path macos
     swift format lint --recursive ios macos
 
 # Build Rekku.app (with the Go server helper), install to /Applications, and restart both
