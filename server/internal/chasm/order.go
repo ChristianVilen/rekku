@@ -7,6 +7,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"rekku/internal/protocol"
 )
 
 // workspace holds the part of Chasm's Workspace topic that gives the order of
@@ -301,6 +303,43 @@ func (x *index) compareCards(a, b *card) int {
 		cmp.Compare(wa.label(), wb.label()),
 		cmp.Compare(a.key.Path, b.key.Path),
 	)
+}
+
+// byActivity moves the projects with an active agent first, in the order that
+// they have, and then the others, latest activity first. The cards of a
+// project stay together and keep their order. A snoozed agent does not count.
+func byActivity(cards []*card) []*card {
+	type projectKey struct {
+		known   bool
+		project string
+	}
+	type rank struct {
+		active   bool
+		latestMs int64
+	}
+	keyOf := func(c *card) projectKey { return projectKey{c.known, c.project} }
+	ranks := map[projectKey]rank{}
+	for _, c := range cards {
+		r := ranks[keyOf(c)]
+		for _, s := range c.agents {
+			if snoozed, _, _ := s.snooze(); snoozed || !s.shown() {
+				continue
+			}
+			status, _, _ := s.status()
+			r.active = r.active || status != protocol.AgentIdle
+			// A new agent has no activity yet.
+			r.latestMs = max(r.latestMs, s.LastActivityMs, s.CreatedMs)
+		}
+		ranks[keyOf(c)] = r
+	}
+	slices.SortStableFunc(cards, func(a, b *card) int {
+		ra, rb := ranks[keyOf(a)], ranks[keyOf(b)]
+		if ra.active && rb.active {
+			return 0
+		}
+		return cmp.Or(falseFirst(!ra.active, !rb.active), cmp.Compare(rb.latestMs, ra.latestMs))
+	})
+	return cards
 }
 
 // position returns the index of v in list. What is not in the list goes

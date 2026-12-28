@@ -464,7 +464,7 @@ func TestClientSubscriptionIDsAreNew(t *testing.T) {
 
 func TestClientOrdersAgentsAsTheMac(t *testing.T) {
 	ct := newClientTest(t, nil)
-	rows := append([]string{chat("a1", "a", "/a", 1, ""), chat("b1", "b", "/b", 2, "")}, orderRows...)
+	rows := append([]string{chat("a1", "a", "/a", 1, ""), chat("b1", "b", "/b", 1, "")}, orderRows...)
 	ct.write("index", `{"rows":[`+strings.Join(rows, ",")+`]}`)
 	ct.write("workspace", `{"sidebar_projects":["b","a"]}`)
 	ct.start()

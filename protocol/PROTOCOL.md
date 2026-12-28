@@ -661,7 +661,13 @@ Each preview object:
 
 Agents with the same `projectId` and `worktree` share one worktree, and have the same `branch`, `uncommitted`, `commits`, `main`, `added`, and `deleted`.
 
-The order of the array is the order on the screen, and it does not depend on the status. It is the order of Chasm's sidebar on the Mac: first the projects, then the worktrees of a project, then the agents of a worktree. Agents of one project are next to each other, and so are agents of one worktree.
+The order of the array is the order on the screen. Agents of one project are next to each other, and so are agents of one worktree.
+
+- First come the projects with an agent that is `waiting`, `working`, or `done`, in the order of Chasm's sidebar on the Mac.
+- Then come the other projects, with the latest activity first. The start of a new agent counts as activity. Projects with the same time keep the order of the sidebar.
+- The worktrees of a project and the agents of a worktree have the order of the sidebar.
+
+Snoozed agents do not change the place of their project.
 
 Each subagent object:
 

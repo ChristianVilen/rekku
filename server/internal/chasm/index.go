@@ -310,10 +310,11 @@ func (x *index) has(agent string) bool {
 	return ok && s.shown()
 }
 
-// agents returns the agent list, in the order of Chasm's sidebar.
+// agents returns the agent list. byActivity orders the projects, and in each
+// project the agents are in the order of Chasm's sidebar.
 func (x *index) agents() []protocol.Agent {
 	list := []protocol.Agent{}
-	for _, c := range x.cards() {
+	for _, c := range byActivity(x.cards()) {
 		for _, s := range c.agents {
 			if s.shown() {
 				list = append(list, x.agent(s, c))

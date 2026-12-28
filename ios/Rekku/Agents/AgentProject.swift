@@ -1,7 +1,7 @@
 import RekkuProtocol
 
 /// One project of the agent list, with its worktrees. The order is the order of the server, which
-/// is the order of Chasm's sidebar. It never depends on the status.
+/// puts the projects with active agents first.
 struct AgentProject: Equatable, Identifiable {
   /// Two projects can have the same name, so the name counts only without a project ID.
   enum ID: Hashable {

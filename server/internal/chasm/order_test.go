@@ -79,12 +79,14 @@ func order(x *index) string {
 }
 
 func TestOrder(t *testing.T) {
+	// Where a test is about the order of the projects in the sidebar, its
+	// agents have one time, so that activity does not move a project.
 	inEach := []string{
 		chat("b1", "b", "/b", 1, ""),
-		chat("skin", "a", "/wt/1", 2, ""),
-		chat("pips", "a", "/wt/2", 3, ""),
-		chat("core", "a", "/wt/3", 4, ""),
-		chat("main", "a", "/a", 5, ""),
+		chat("skin", "a", "/wt/1", 1, ""),
+		chat("pips", "a", "/wt/2", 1, ""),
+		chat("core", "a", "/wt/3", 1, ""),
+		chat("main", "a", "/a", 1, ""),
 	}
 	three := []string{chat("c1", "a", "/a", 1, ""), chat("c2", "a", "/a", 2, ""), chat("c3", "a", "/a", 3, "")}
 	started := func(id, path string, created int, by string) string {
@@ -132,9 +134,9 @@ func TestOrder(t *testing.T) {
 		{
 			"agents outside the projects go last", []string{
 				`{"Session":{"id":"o1","harness":"Claude","cwd":"/x/aaa","status":{"Idle":{}},"created_ms":1}}`,
-				`{"Session":{"id":"o2","harness":"Claude","cwd":"/x/Aab","status":{"Idle":{}},"created_ms":2}}`,
-				`{"Session":{"id":"o3","harness":"Claude","cwd":"/x/aaa","status":{"Idle":{}},"created_ms":3}}`,
-				chat("b1", "b", "/b", 4, ""),
+				`{"Session":{"id":"o2","harness":"Claude","cwd":"/x/Aab","status":{"Idle":{}},"created_ms":1}}`,
+				`{"Session":{"id":"o3","harness":"Claude","cwd":"/x/aaa","status":{"Idle":{}},"created_ms":1}}`,
+				chat("b1", "b", "/b", 1, ""),
 			}, nil, "b1 o1 o3 o2",
 		},
 		{
@@ -156,7 +158,7 @@ func TestOrder(t *testing.T) {
 		},
 		{
 			"a lead in another project leads no worker", []string{
-				chat("fix", "b", "/wt/4", 1, ""), started("skin", "/wt/1", 2, "fix"), chat("pips", "a", "/wt/2", 3, ""),
+				chat("fix", "b", "/wt/4", 1, ""), started("skin", "/wt/1", 1, "fix"), chat("pips", "a", "/wt/2", 1, ""),
 				`{"Worktree":{"project":"b","path":"/wt/4","branch":"fix"}}`,
 			}, nil, "pips skin fix",
 		},
@@ -182,9 +184,94 @@ func TestOrder(t *testing.T) {
 func TestProjectsWithOneNameStayApart(t *testing.T) {
 	x := indexOf(t,
 		`{"Project":{"id":"1","name":"app"}}`, `{"Project":{"id":"2","name":"App"}}`,
-		chat("p1", "1", "/one", 1, ""), chat("q1", "2", "/two", 2, ""), chat("p2", "1", "/one", 3, ""), chat("q2", "2", "/two", 4, ""))
+		chat("p1", "1", "/one", 1, ""), chat("q1", "2", "/two", 1, ""), chat("p2", "1", "/one", 1, ""), chat("q2", "2", "/two", 1, ""))
 	if got := order(x); got != "p1 p2 q1 q2" {
 		t.Errorf("order = %s", got)
+	}
+}
+
+func TestProjectsByActivity(t *testing.T) {
+	const (
+		waiting  = `,"effective_attention":{"rank":"NeedsYou","reason":{"Question":{}},"cause_ms":9}`
+		finished = `,"effective_attention":{"rank":"FinishedUnread","reason":{"TurnCompleted":{}},"cause_ms":9}`
+		snoozed  = `,"disposition":{"Snoozed":{"since_ms":1}}`
+	)
+	working := func(row string) string { return strings.Replace(row, `{"Idle":{}}`, `{"Working":{}}`, 1) }
+	quiet := chat("a1", "a", "/a", 5, "")
+	tests := []struct {
+		name     string
+		sessions []string
+		sidebar  *sidebar
+		want     string
+	}{
+		{"a working agent raises its project", []string{quiet, working(chat("b1", "b", "/b", 1, ""))}, nil, "b1 a1"},
+		{"a waiting agent raises its project", []string{quiet, chat("b1", "b", "/b", 1, waiting)}, nil, "b1 a1"},
+		{"a finished agent raises its project", []string{quiet, chat("b1", "b", "/b", 1, finished)}, nil, "b1 a1"},
+		{
+			"active projects keep the sidebar order",
+			[]string{working(chat("a1", "a", "/a", 1, "")), working(chat("b1", "b", "/b", 2, `,"last_activity_ms":99`))}, nil, "a1 b1",
+		},
+		{
+			"quiet projects by latest activity",
+			[]string{chat("a1", "a", "/a", 1, `,"last_activity_ms":10`), chat("b1", "b", "/b", 1, `,"last_activity_ms":20`)}, nil, "b1 a1",
+		},
+		{
+			"the creation of an agent is activity",
+			[]string{chat("a1", "a", "/a", 1, `,"last_activity_ms":10`), chat("b1", "b", "/b", 20, "")}, nil, "b1 a1",
+		},
+		{
+			"a snoozed agent does not raise its project",
+			[]string{quiet, chat("b1", "b", "/b", 1, ""), working(chat("b2", "b", "/b", 9, snoozed))}, nil, "a1 b1 b2",
+		},
+		{
+			"an agent that the phone does not show raises no project", []string{
+				quiet, chat("b1", "b", "/b", 1, ""),
+				working(strings.Replace(chat("b2", "b", "/b", 9, ""), "Claude", "Codex", 1)),
+				working(chat("b3", "b", "/b", 9, `,"side_chat_of":"b1"`)),
+				working(chat("b4", "b", "/b", 9, `,"disposition":{"Archived":{}}`)),
+			}, nil, "a1 b1",
+		},
+		{
+			"equal projects keep the sidebar order", []string{quiet, chat("b1", "b", "/b", 5, "")},
+			&sidebar{projects: `["b","a"]`}, "b1 a1",
+		},
+		{
+			"a project that Chasm does not know moves too", []string{
+				quiet, working(`{"Session":{"id":"o1","harness":"Claude","cwd":"/x/out","status":{"Idle":{}},"created_ms":1}}`),
+			}, nil, "o1 a1",
+		},
+		{
+			"only whole projects move", []string{
+				chat("b1", "b", "/b", 50, ""), chat("c1", "a", "/a", 1, ""), working(chat("c2", "a", "/a", 2, "")),
+				chat("skin", "a", "/wt/1", 99, ""), chat("core", "a", "/wt/3", 3, waiting),
+			}, &sidebar{projects: `["b","a"]`}, "c1 c2 core skin b1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := indexOf(t, append(append([]string{}, orderRows...), tt.sessions...)...)
+			if tt.sidebar != nil {
+				x.workspace.apply(parse(t, tt.sidebar.snapshot()))
+			}
+			if got := order(x); got != tt.want {
+				t.Errorf("order = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// The phone picks the project of a new agent from this list.
+func TestActivityLeavesTheProjectList(t *testing.T) {
+	x := indexOf(t, append([]string{chat("a1", "a", "/a", 1, ""), chat("b1", "b", "/b", 1, `,"effective_attention":{"rank":"NeedsYou","reason":{"Question":{}},"cause_ms":9}`)}, orderRows...)...)
+	if got := order(x); got != "b1 a1" {
+		t.Errorf("order = %s", got)
+	}
+	var names []string
+	for _, p := range x.listProjects() {
+		names = append(names, p.Name)
+	}
+	if want := []string{"Apple", "bread"}; !slices.Equal(names, want) {
+		t.Errorf("projects = %v, want %v", names, want)
 	}
 }
 

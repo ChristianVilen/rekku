@@ -14,7 +14,7 @@ Rekku is an unofficial companion. It is not part of Chasm.
 
 ## What you can do
 
-- See all agents in the order of Chasm's sidebar, with the ones that wait for you marked in yellow.
+- See all agents by project, with the active projects at the top and the ones that wait for you marked in yellow.
 - Read a live chat, and allow or deny a command with a tap.
 - Dictate a prompt. Speech recognition runs on the phone.
 - Send images, start a new agent, and change its model, effort, or mode.

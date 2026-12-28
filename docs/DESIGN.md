@@ -225,7 +225,9 @@ The phone follows the rules of Chasm's own composer (`send` in `crates/chasm-app
 The owner approved these screens on 2026-12-22. They follow the look of Chasm, so that the owner sees the same thing on the phone and on the Mac.
 
 - The agent list has the levels of Chasm's sidebar: project, then branch with the added and deleted lines, then chat, then the subagents that work now. The title of a row is the chat title. A tap on a project folds it.
-- The order is the order of Chasm's sidebar. It never follows the status, so a row stays in its place while agents work. A waiting row is yellow and says why the agent waits, for example "Wants approval". Idle agents are grey.
+- Projects with an active agent come first. An agent is active when it works, needs the owner, or is done with a reply that the owner has not read. The other projects follow, with the latest activity first, so stale projects go to the bottom. Snoozed agents do not count.
+- Active projects keep the order of Chasm's sidebar between themselves, so they do not change places while their agents work. The worktrees of a project and the agents of a worktree always keep that order. The server sorts the list, so all devices show the same order. The project picker for a new agent keeps the order of the sidebar.
+- A waiting row is yellow and says why the agent waits, for example "Wants approval". Idle agents are grey.
 - A line at the top of the list counts the agents that need the owner and the agents that are done. A tap on a count opens the next one of them.
 - The chat header shows the chat title, the model and the effort, the status, and the project and branch. When space is short, the project and the branch go away first.
 - A wide chat also shows how much of the 5-hour and the 7-day limit of the plan is used. The agent settings show all limits, with the time when each one resets, also on a narrow screen. Chasm reads the numbers from the agents, so they change only while an agent works. From 90 %, as in Chasm, a limit has a warning.
