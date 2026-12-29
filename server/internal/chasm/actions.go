@@ -302,7 +302,7 @@ func pendingAnswer(m protocol.Answer) (*pending, error) {
 		questions := open.questions()
 		if len(questions) != len(m.Answers) {
 			if len(questions) > 1 && len(m.Answers) == 1 {
-				return nil, badMessage("This question has multiple parts. Open Rekku to answer it.")
+				return nil, &Error{Code: protocol.ErrorRejected, Message: "This question has multiple parts. Open Rekku to answer it."}
 			}
 			return nil, badMessage("The number of answers is not the number of questions.")
 		}

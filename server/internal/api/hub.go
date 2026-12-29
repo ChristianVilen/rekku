@@ -25,6 +25,15 @@ const busyInterval = time.Second
 // Hub holds what the WebSocket connections share: the state of the connection
 // to Chasm, the latest agent list, and the open connections. It sends each
 // change to each connection. It is safe for concurrent use.
+type pushNotifier interface {
+	SetDeviceActive(deviceID string, active bool)
+	ResetAgent(agentID string)
+	ResetAutomationRun(runID string)
+	HandleAgents(list []protocol.Agent)
+	HandleAutomations(list []protocol.AutomationRun)
+	DeviceDisconnected(deviceID string)
+}
+
 type Hub struct {
 	power *power.Manager
 	// chasm does the requests of the phones. SetClient sets it before the
@@ -32,7 +41,7 @@ type Hub struct {
 	chasm *chasm.Client
 
 	mu          sync.Mutex
-	notifier    *push.Notifier
+	notifier    pushNotifier
 	panel       *push.PanelScheduler
 	connected   bool   // to Chasm
 	state       []byte // the encoded chasm message
@@ -79,7 +88,11 @@ func (h *Hub) SetClient(c *chasm.Client) {
 // automation list and the appState of each device.
 func (h *Hub) SetNotifier(n *push.Notifier) {
 	h.mu.Lock()
-	h.notifier = n
+	if n == nil {
+		h.notifier = nil
+	} else {
+		h.notifier = n
+	}
 	h.mu.Unlock()
 }
 
@@ -90,8 +103,15 @@ func (h *Hub) SetPanel(p *push.PanelScheduler) {
 	h.panel = p
 	h.mu.Unlock()
 	if h.power != nil && p != nil {
-		p.HandleAwake(h.power.State())
+		p.HandleAwake(awakeUntil(h.power.State()))
 	}
+}
+
+func awakeUntil(st power.State) int64 {
+	if st.Active && !st.ManualUntil.IsZero() {
+		return st.ManualUntil.Unix()
+	}
+	return 0
 }
 
 func (h *Hub) liveActivityConfigChanged() {
@@ -105,7 +125,9 @@ func (h *Hub) setDeviceActive(deviceID string, active bool) {
 	h.mu.Lock()
 	notifier := h.notifier
 	h.mu.Unlock()
-	notifier.SetDeviceActive(deviceID, active)
+	if notifier != nil {
+		notifier.SetDeviceActive(deviceID, active)
+	}
 }
 
 // noteInteraction cancels the pushes of an agent that are not out yet and
@@ -114,14 +136,18 @@ func (h *Hub) noteInteraction(agent string) {
 	h.mu.Lock()
 	notifier := h.notifier
 	h.mu.Unlock()
-	notifier.ResetAgent(agent)
+	if notifier != nil {
+		notifier.ResetAgent(agent)
+	}
 }
 
 func (h *Hub) noteAutomationInteraction(runID string) {
 	h.mu.Lock()
 	notifier := h.notifier
 	h.mu.Unlock()
-	notifier.ResetAutomationRun(runID)
+	if notifier != nil {
+		notifier.ResetAutomationRun(runID)
+	}
 }
 
 // SetChasm takes a new state of the connection to Chasm and gives it to each
@@ -200,7 +226,9 @@ func (h *Hub) SetAutomations(list []protocol.AutomationRun) {
 	}
 	h.mu.Unlock()
 
-	notifier.HandleAutomations(list)
+	if notifier != nil {
+		notifier.HandleAutomations(list)
+	}
 	panel.HandleAutomations(list)
 }
 
@@ -267,7 +295,9 @@ func (h *Hub) SetAgents(list []protocol.Agent) {
 	if h.power != nil {
 		h.power.SetActiveAgents(activeAgents(list))
 	}
-	notifier.HandleAgents(list)
+	if notifier != nil {
+		notifier.HandleAgents(list)
+	}
 	panel.HandleAgents(list)
 }
 
@@ -316,8 +346,6 @@ func activeAgents(list []protocol.Agent) int {
 	return n
 }
 
-// SetAwake takes a new keep-awake state and sends it to each connection and
-// the panel.
 func (h *Hub) SetAwake(st power.State) {
 	data := mustEncode(awakeMessage(st))
 	h.mu.Lock()
@@ -331,7 +359,7 @@ func (h *Hub) SetAwake(st power.State) {
 		c.queue.setAwake(data)
 	}
 	h.mu.Unlock()
-	panel.HandleAwake(st)
+	panel.HandleAwake(awakeUntil(st))
 }
 
 func awakeMessage(st power.State) protocol.Awake {
@@ -420,7 +448,7 @@ func (h *Hub) remove(c *conn) bool {
 	}
 	// While the server stops, each app reconnects to the next server, so no
 	// push is due.
-	if !h.closed {
+	if !h.closed && h.notifier != nil {
 		// Under the lock, so that the appState of a new connection comes
 		// after this.
 		h.notifier.DeviceDisconnected(c.device)

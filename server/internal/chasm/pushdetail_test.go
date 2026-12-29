@@ -3,40 +3,31 @@ package chasm
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"rekku/internal/protocol"
 )
 
-// playUntilWaiting replays a testdata file until the chat's agent is waiting
-// with the given reason and returns the example at that point.
 func playUntilWaiting(t *testing.T, name string, reason protocol.AgentReason) (*example, protocol.Agent) {
 	t.Helper()
-	c := New(Config{})
-	c.proc = &process{queued: make(chan struct{}, 1)}
-	c.subs[exampleIndex] = &subscription{apply: c.index.apply}
-	c.subs[exampleWorkspace] = &subscription{apply: c.index.workspace.apply}
-	c.subs[exampleJobs] = &subscription{apply: c.index.jobs.apply}
-	e := &example{client: c, phone: newPhone(t)}
-	for line := range exampleLines(t, name) {
-		if cmd, ok := strings.CutPrefix(line, "> "); ok {
-			e.command(t, parse(t, cmd))
-			continue
-		}
-		c.handle([]byte(strings.TrimPrefix(line, "< ")))
-		if e.chat == nil {
-			e.follow()
-			continue
-		}
-		for _, a := range c.agents {
+	var matched protocol.Agent
+	e := playUntil(t, name, func(e *example) bool {
+		for _, a := range e.client.agents {
 			if a.Agent == e.chat.agent && a.Status == protocol.AgentWaiting && a.Reason == reason {
-				return e, a
+				matched = a
+				return true
 			}
 		}
+		return false
+	})
+	if matched.Agent == "" {
+		t.Fatalf("%s never reached waiting (%s)", name, reason)
 	}
-	t.Fatalf("%s never reached waiting (%s)", name, reason)
-	return nil, protocol.Agent{}
+	return e, matched
 }
 
 func TestPushDetailTurnFailed(t *testing.T) {
@@ -255,7 +246,9 @@ func TestPushDetailDoneReplyPreview(t *testing.T) {
 			want string
 		}{
 			{"heading and bold", "\n\n## **Summary**\nDetails", "Summary"},
-			{"code fence skipped", "```go\nfunc main() {}\n```", "func main() {}"},
+			{"code fence skipped to prose", "```go\nfunc main() {}\n```\nDone refactoring.", "Done refactoring."},
+			{"tilde code fence skipped to prose", "~~~sh\necho hi\n~~~\nAll green.", "All green."},
+			{"preprocessor line kept", "#include <stdio.h>\nRest", "#include <stdio.h>"},
 			{"bullet and inline code", "- Updated `notifier.go` with __tests__", "Updated notifier.go with tests"},
 			{"blockquote", "> Fixed the race condition\nMore text", "Fixed the race condition"},
 			{"only fences and blanks", "```\n   \n```", ""},
@@ -310,5 +303,139 @@ func TestPushDetailOneShotSubscriptionsViaBridge(t *testing.T) {
 	// Only the 3 baseline subscriptions (Workspace, Index, Jobs) should remain.
 	if remainingSubs != 3 {
 		t.Errorf("remaining subscriptions = %d, want 3", remainingSubs)
+	}
+}
+
+func TestPushDetailMatchesOpenRequestID(t *testing.T) {
+	c := New(Config{})
+	chat := &Chat{agent: "a1", view: newChatView("a1", c.log, c.index)}
+	chat.view.state = liveState(t, `{"state":{"open_requests":[
+		{"id":{"run":1,"provider":"q1"},"req":{"Question":{"questions":[{"question":"First?","options":[{"label":"A"}]}]}}},
+		{"id":{"run":2,"provider":"a2"},"req":{"Approval":{"tool":"Bash","input":{"command":"ls"}}}},
+		{"id":{"run":3,"provider":"a3"},"req":{"Approval":{"tool":"Bash","input":{"command":"pwd"}}}}
+	]}}`)
+	c.chats[chat] = struct{}{}
+
+	tests := []struct {
+		name   string
+		reason protocol.AgentReason
+		reqID  string
+		want   PushDetail
+	}{
+		{"matches second approval", protocol.ReasonApproval, "2:a2", PushDetail{RequestDetail: "Bash: ls"}},
+		{"matches third approval", protocol.ReasonApproval, "3:a3", PushDetail{RequestDetail: "Bash: pwd"}},
+		{"missing id returns empty", protocol.ReasonApproval, "9:missing", PushDetail{}},
+		{"type mismatch returns empty", protocol.ReasonApproval, "1:q1", PushDetail{}},
+		{"empty id with multiple approvals returns empty", protocol.ReasonApproval, "", PushDetail{}},
+		{"empty id with single question returns it", protocol.ReasonQuestion, "", PushDetail{RequestDetail: "First? (A)"}},
+		{"question type mismatch returns empty", protocol.ReasonQuestion, "2:a2", PushDetail{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := c.PushDetail(context.Background(), protocol.Agent{
+				Agent:         "a1",
+				Status:        protocol.AgentWaiting,
+				Reason:        tc.reason,
+				OpenRequestID: tc.reqID,
+			})
+			if got != tc.want {
+				t.Errorf("PushDetail(%s, %q) = %+v, want %+v", tc.reason, tc.reqID, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPushDetailCancelAndRefusalCleanup(t *testing.T) {
+	t.Run("cancelled context unsubscribes", func(t *testing.T) {
+		ct := newClientTest(t, nil)
+		ct.start()
+		ct.state(protocol.ChasmConnected)
+		ct.eventually("the first agent list", func() bool {
+			ct.mu.Lock()
+			defer ct.mu.Unlock()
+			return len(ct.lists) > 0
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		got := ct.client.PushDetail(ctx, protocol.Agent{
+			Agent:  testAgent,
+			Status: protocol.AgentWaiting,
+			Reason: protocol.ReasonQuestion,
+		})
+		if got != (PushDetail{}) {
+			t.Errorf("PushDetail(cancelled) = %+v, want empty", got)
+		}
+		ct.eventually("unsubscribe after cancel", func() bool { return ct.count(`"Unsubscribe"`) >= 1 })
+		ct.client.mu.Lock()
+		remaining := len(ct.client.subs)
+		ct.client.mu.Unlock()
+		if remaining != 3 {
+			t.Errorf("remaining subscriptions = %d, want 3", remaining)
+		}
+	})
+
+	t.Run("refused LiveTopic returns empty and cleans up", func(t *testing.T) {
+		ct := newClientTest(t, nil)
+		if err := os.WriteFile(filepath.Join(ct.dir, "mode"), []byte("refuse Live"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ct.start()
+		ct.state(protocol.ChasmConnected)
+		ct.eventually("the first agent list", func() bool {
+			ct.mu.Lock()
+			defer ct.mu.Unlock()
+			return len(ct.lists) > 0
+		})
+		got := ct.client.PushDetail(context.Background(), protocol.Agent{
+			Agent:  testAgent,
+			Status: protocol.AgentWaiting,
+			Reason: protocol.ReasonQuestion,
+		})
+		if got != (PushDetail{}) {
+			t.Errorf("PushDetail(refused) = %+v, want empty", got)
+		}
+		ct.client.mu.Lock()
+		remaining := len(ct.client.subs)
+		ct.client.mu.Unlock()
+		if remaining != 3 {
+			t.Errorf("remaining subscriptions = %d, want 3", remaining)
+		}
+	})
+}
+
+func TestPushDetailTruncatesUTF8At200Runes(t *testing.T) {
+	long := strings.Repeat("é", maxSummary+15)
+	got := cleanMarkdownPreview(long)
+	if !utf8.ValidString(got) {
+		t.Fatalf("result is not valid UTF-8: %q", got)
+	}
+	want := strings.Repeat("é", maxSummary) + " …"
+	if got != want {
+		t.Errorf("len(runes)=%d, want %d", utf8.RuneCountInString(got), utf8.RuneCountInString(want))
+	}
+}
+
+func TestScrubSensitiveText(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"url userinfo and query", "Fetch https://user:pass@host.example/api/v1?token=secret&a=1#frag", "Fetch https://host.example/api/v1"},
+		{"url query with trailing period", "See https://host.example/path?key=123.", "See https://host.example/path."},
+		{"bearer token", "Failed with Bearer abcdef123456", "Failed with Bearer [redacted]"},
+		{"authorization header", `curl -H "Authorization: Bearer sk-1234567890" https://api.example.com/v1`, `curl -H "Authorization: [redacted]" https://api.example.com/v1`},
+		{"openai key", "bad key sk-ant-1234567890abcd", "bad key [redacted]"},
+		{"github token", "push using ghp_1234567890abcdef", "push using [redacted]"},
+		{"slack token", "token xoxb-12345-67890-abcdef", "token [redacted]"},
+		{"env assignments", "API_KEY=secret123 TOKEN=\"my tok\" DB_PASSWORD=pw CLIENT_SECRET=xyz", "API_KEY=[redacted] TOKEN=[redacted] DB_PASSWORD=[redacted] CLIENT_SECRET=[redacted]"},
+		{"clean text unchanged", "Fetch https://example.com/docs and check cfg[key]: value", "Fetch https://example.com/docs and check cfg[key]: value"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := scrubSensitive(tc.in); got != tc.want {
+				t.Errorf("scrubSensitive(%q)\n got: %q\nwant: %q", tc.in, got, tc.want)
+			}
+		})
 	}
 }

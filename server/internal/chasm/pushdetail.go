@@ -4,7 +4,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"iter"
 	"maps"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,16 +23,12 @@ const (
 	maxQuestionOptionsRunes = 60
 )
 
-// PushDetail holds extra context for a push notification fetched from Chasm
-// right before the notification is sent.
 type PushDetail struct {
 	RequestDetail string
 	ErrorMessage  string
 	ReplyPreview  string
 }
 
-// PushDetail gathers brief notification context for agent from cached index
-// state, an open chat, or a short-lived topic subscription to Chasm.
 func (c *Client) PushDetail(ctx context.Context, agent protocol.Agent) PushDetail {
 	if c == nil || agent.Agent == "" {
 		return PushDetail{}
@@ -49,29 +48,48 @@ func (c *Client) PushDetail(ctx context.Context, agent protocol.Agent) PushDetai
 			if err != nil || l == nil {
 				return PushDetail{}
 			}
-			for _, r := range l.State.OpenRequests {
-				if r.Req.name == "Approval" {
-					return PushDetail{RequestDetail: formatApprovalDetail(r)}
-				}
-			}
-			if len(l.State.OpenRequests) > 0 {
-				return PushDetail{RequestDetail: formatApprovalDetail(l.State.OpenRequests[0])}
+			if r, ok := pickOpenRequest(l.State.OpenRequests, agent.OpenRequestID, "Approval"); ok {
+				return PushDetail{RequestDetail: formatApprovalDetail(r)}
 			}
 		case protocol.ReasonQuestion:
 			l, err := c.liveState(ctx, agent.Agent)
 			if err != nil || l == nil {
 				return PushDetail{}
 			}
-			for _, r := range l.State.OpenRequests {
-				if r.Req.name == "Question" {
-					return PushDetail{RequestDetail: formatQuestionDetail(r)}
-				}
+			if r, ok := pickOpenRequest(l.State.OpenRequests, agent.OpenRequestID, "Question"); ok {
+				return PushDetail{RequestDetail: formatQuestionDetail(r)}
 			}
 		}
 	case protocol.AgentDone:
 		return PushDetail{ReplyPreview: c.lastReplyPreview(ctx, agent.Agent)}
 	}
 	return PushDetail{}
+}
+
+// pickOpenRequest matches wantID and wantKind when wantID is set; otherwise it
+// returns a request only when exactly one open request matches wantKind.
+func pickOpenRequest(reqs []openRequest, wantID, wantKind string) (openRequest, bool) {
+	if wantID != "" {
+		for _, r := range reqs {
+			if r.ID.String() == wantID && r.Req.name == wantKind {
+				return r, true
+			}
+		}
+		return openRequest{}, false
+	}
+	var match openRequest
+	found := false
+	for _, r := range reqs {
+		if r.Req.name != wantKind {
+			continue
+		}
+		if found {
+			return openRequest{}, false
+		}
+		match = r
+		found = true
+	}
+	return match, found
 }
 
 func (c *Client) turnFailedDetail(agentID string) string {
@@ -102,7 +120,7 @@ func (c *Client) setupStoppedDetail(agentID string) string {
 		for _, id := range slices.Sorted(maps.Keys(c.index.ops)) {
 			o := c.index.ops[id]
 			if o.Session == agentID && o.stopped() {
-				msg, _ = o.failure()
+				msg = o.failureMessage()
 			}
 		}
 	}
@@ -114,11 +132,7 @@ func (c *Client) lastReplyPreview(ctx context.Context, agentID string) string {
 	c.mu.Lock()
 	for chat := range c.chats {
 		if chat.agent == agentID && len(chat.view.rows) > 0 {
-			rows := make([]*row, 0, len(chat.view.rows))
-			for _, r := range chat.view.rows {
-				rows = append(rows, r)
-			}
-			preview := latestReplyPreview(rows)
+			preview := latestReplyPreview(maps.Values(chat.view.rows))
 			c.mu.Unlock()
 			return preview
 		}
@@ -129,86 +143,48 @@ func (c *Client) lastReplyPreview(ctx context.Context, agentID string) string {
 	if err != nil {
 		return ""
 	}
-	return latestReplyPreview(rows)
+	return latestReplyPreview(slices.Values(rows))
 }
 
 func (c *Client) timelineTail(ctx context.Context, agent string, tail int) ([]*row, error) {
-	c.mu.Lock()
-	if c.proc == nil {
-		c.mu.Unlock()
-		return nil, unavailable("The connection to Chasm was lost.")
-	}
-	proc := c.proc
-	ch := make(chan []*row, 1)
-	id := c.subscribeLocked(TimelineTopic(agent, tail), subscription{
-		apply: func(msg variant) bool {
-			if msg.name != "Snapshot" {
-				return false
+	return subscribeOnce(ctx, c, TimelineTopic(agent, tail), func(msg variant) ([]*row, bool) {
+		if msg.name != "Snapshot" {
+			return nil, false
+		}
+		var m topicMsg
+		if decode(msg.body, &m) != nil || m.Body.name != "Timeline" {
+			return nil, false
+		}
+		var body topicMsg
+		if decode(m.Body.body, &body) != nil {
+			return nil, false
+		}
+		rows := make([]*row, 0, len(body.Rows))
+		for _, data := range body.Rows {
+			if r, ok := newRow(data, c.log); ok {
+				rows = append(rows, r)
 			}
-			var m topicMsg
-			if decode(msg.body, &m) != nil || m.Body.name != "Timeline" {
-				return false
-			}
-			var body topicMsg
-			if decode(m.Body.body, &body) != nil {
-				return false
-			}
-			rows := make([]*row, 0, len(body.Rows))
-			for _, data := range body.Rows {
-				if r, ok := newRow(data, c.log); ok {
-					rows = append(rows, r)
-				}
-			}
-			select {
-			case ch <- rows:
-			default:
-			}
-			return false
-		},
-		refused: func() { close(ch) },
+		}
+		return rows, true
 	})
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if c.proc == proc {
-			c.unsubscribeLocked(id)
-		}
-	}()
-	select {
-	case rows, ok := <-ch:
-		if !ok {
-			return nil, errRefused
-		}
-		return rows, nil
-	case <-proc.ended:
-		return nil, unavailable("The connection to Chasm was lost.")
-	case <-ctx.Done():
-		return nil, unavailable("Chasm did not answer in time.")
-	}
 }
 
-func latestReplyPreview(rows []*row) string {
-	var (
-		bestPos uint64
-		best    string
-		found   bool
-	)
-	for _, r := range rows {
-		if r.Item.Body.name != "AssistantText" {
-			continue
-		}
-		preview := cleanMarkdownPreview(string(r.text))
-		if preview == "" {
-			continue
-		}
-		if !found || r.Pos >= bestPos {
-			bestPos = r.Pos
-			best = preview
-			found = true
+func latestReplyPreview(rows iter.Seq[*row]) string {
+	var candidates []*row
+	for r := range rows {
+		if r.Item.Body.name == "AssistantText" && len(r.text) > 0 {
+			candidates = append(candidates, r)
 		}
 	}
-	return best
+	slices.SortFunc(candidates, func(a, b *row) int {
+		return cmp.Compare(b.Pos, a.Pos)
+	})
+	for _, r := range candidates {
+		if preview := cleanMarkdownPreview(string(r.text)); preview != "" {
+			return preview
+		}
+	}
+	return ""
 }
 
 func formatApprovalDetail(r openRequest) string {
@@ -217,60 +193,7 @@ func formatApprovalDetail(r openRequest) string {
 		Input json.RawMessage `json:"input"`
 	}
 	_ = decode(r.Req.body, &a)
-	call := newToolCall("", a.Tool, a.Input)
-
-	switch call.kind {
-	case "Bash":
-		if cmd := call.str("command"); cmd != "" {
-			return "Bash: " + oneLine(cmd)
-		}
-		return "Run a command"
-	case "Edit", "MultiEdit", "NotebookEdit":
-		if files := call.files(); files != "" {
-			return "Edit " + oneLine(files)
-		}
-		return "Edit a file"
-	case "Write":
-		if files := call.files(); files != "" {
-			return "Write " + oneLine(files)
-		}
-		return "Write a file"
-	case "Read":
-		if files := call.files(); files != "" {
-			return "Read " + oneLine(files)
-		}
-		return "Read a file"
-	case "WebFetch":
-		if u := call.str("url"); u != "" {
-			return "Fetch " + oneLine(u)
-		}
-		return "Fetch a page"
-	case "WebSearch":
-		if q := call.str("query"); q != "" {
-			return "Search: " + oneLine(q)
-		}
-		return "Search the web"
-	case "ExitPlanMode":
-		if first := cleanMarkdownPreview(call.str("plan")); first != "" {
-			return oneLine("Plan: " + first)
-		}
-		return "Approve the plan"
-	case "Mcp":
-		name := mcpName(call.name)
-		if in := call.mainInput(); in != "" {
-			return name + ": " + oneLine(in)
-		}
-		return name
-	default:
-		name := call.name
-		if name == "" {
-			return "Use a tool"
-		}
-		if in := call.mainInput(); in != "" {
-			return name + ": " + oneLine(in)
-		}
-		return name
-	}
+	return newToolCall("", a.Tool, a.Input).approvalDetail()
 }
 
 func formatQuestionDetail(r openRequest) string {
@@ -279,14 +202,14 @@ func formatQuestionDetail(r openRequest) string {
 		return ""
 	}
 	q := questions[0]
-	text := oneLine(cmp.Or(q.Question, q.Header))
+	text := oneLine(scrubSensitive(cmp.Or(q.Question, q.Header)))
 	if text == "" || len(q.Options) == 0 {
 		return text
 	}
 	var labels []string
 	for _, opt := range q.Options {
 		if label := strings.TrimSpace(opt.Label); label != "" {
-			labels = append(labels, label)
+			labels = append(labels, scrubSensitive(label))
 		}
 	}
 	if len(labels) > 0 && len(labels) <= maxQuestionOptions {
@@ -321,14 +244,14 @@ func cleanErrorMessage(msg string) string {
 				inner = collapseFirstLine(inner)
 				prefix := collapseFirstLine(msg[:i])
 				if prefix != "" {
-					return oneLine(prefix + " — " + inner)
+					return oneLine(scrubSensitive(prefix + " — " + inner))
 				}
-				return oneLine(inner)
+				return oneLine(scrubSensitive(inner))
 			}
 		}
 	}
 	cleaned := collapseFirstLine(strings.ReplaceAll(msg, "`", ""))
-	return oneLine(cleaned)
+	return oneLine(scrubSensitive(cleaned))
 }
 
 func collapseFirstLine(s string) string {
@@ -342,16 +265,34 @@ func collapseFirstLine(s string) string {
 
 var markdownInlineNoise = strings.NewReplacer("**", "", "__", "", "`", "")
 
+func stripHeadingPrefix(line string) string {
+	n := 0
+	for n < len(line) && line[n] == '#' {
+		n++
+	}
+	if n > 0 && n < len(line) && (line[n] == ' ' || line[n] == '\t') {
+		return strings.TrimSpace(line[n+1:])
+	}
+	return line
+}
+
 func cleanMarkdownPreview(s string) string {
+	inFence := false
 	for line := range strings.SplitSeq(s, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence || line == "" {
 			continue
 		}
 		for {
 			prev := line
-			line = strings.TrimLeft(line, "#>")
-			line = strings.TrimSpace(line)
+			line = stripHeadingPrefix(line)
+			if rest, ok := strings.CutPrefix(line, ">"); ok {
+				line = strings.TrimSpace(rest)
+			}
 			for _, bullet := range []string{"- ", "* ", "+ "} {
 				if rest, ok := strings.CutPrefix(line, bullet); ok {
 					line = strings.TrimSpace(rest)
@@ -367,8 +308,50 @@ func cleanMarkdownPreview(s string) string {
 		line = markdownInlineNoise.Replace(line)
 		line = strings.Join(strings.Fields(line), " ")
 		if line != "" {
-			return oneLine(line)
+			return oneLine(scrubSensitive(line))
 		}
 	}
 	return ""
+}
+
+var (
+	urlPattern        = regexp.MustCompile("https?://[^\\s\"'`<>()\\[\\]]+")
+	authHeaderPattern = regexp.MustCompile(`(?i)\b(authorization\s*:\s*)(?:"[^"]*"|'[^']*'|(?:(?:bearer|basic|token)\s+)?[^\s"',;)]+)`)
+	bearerPattern     = regexp.MustCompile(`(?i)\b(bearer\s+)[^\s"',;)]+`)
+	secretTokenRe     = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|xox[a-zA-Z]-[A-Za-z0-9_-]{4,})`)
+	envSecretPattern  = regexp.MustCompile(`(?i)\b((?:[A-Z0-9_]+_)?(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"',;)]+)`)
+)
+
+func scrubSensitive(s string) string {
+	if s == "" {
+		return ""
+	}
+	s = urlPattern.ReplaceAllStringFunc(s, scrubURL)
+	s = authHeaderPattern.ReplaceAllString(s, "${1}[redacted]")
+	s = bearerPattern.ReplaceAllString(s, "${1}[redacted]")
+	s = secretTokenRe.ReplaceAllString(s, "[redacted]")
+	s = envSecretPattern.ReplaceAllString(s, "${1}[redacted]")
+	return s
+}
+
+func scrubURL(raw string) string {
+	trimmed := strings.TrimRight(raw, ".,;:!?")
+	suffix := raw[len(trimmed):]
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		if i := strings.IndexAny(trimmed, "?#"); i >= 0 {
+			trimmed = trimmed[:i]
+		}
+		if scheme, rest, ok := strings.Cut(trimmed, "://"); ok {
+			if _, after, hasAt := strings.Cut(rest, "@"); hasAt {
+				trimmed = scheme + "://" + after
+			}
+		}
+		return trimmed + suffix
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	return u.String() + suffix
 }

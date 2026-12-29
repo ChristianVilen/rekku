@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"rekku/internal/pair"
-	"rekku/internal/power"
 	"rekku/internal/protocol"
 )
 
@@ -216,14 +215,9 @@ func (s *PanelScheduler) HandleAutomations(list []protocol.AutomationRun) {
 	}
 }
 
-// HandleAwake updates the keep-awake deadline shown in the panel.
-func (s *PanelScheduler) HandleAwake(st power.State) {
+func (s *PanelScheduler) HandleAwake(until int64) {
 	if s == nil {
 		return
-	}
-	var until int64
-	if st.Active && !st.ManualUntil.IsZero() {
-		until = st.ManualUntil.Unix()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -462,13 +456,14 @@ func (s *PanelScheduler) nextLocked(now time.Time, devices []pair.Device) (panel
 		if now.Before(s.changeAt.Add(panelDebounce)) {
 			return panelAction{}, false
 		}
+		orig := s.changeAt
 		s.changeAt = time.Time{}
 		if s.structuralChangeLocked() {
 			s.progressChangeAt = time.Time{}
 			return s.channelActionLocked(panelUpdate, shown, true, false), true
 		}
 		if s.unsentLocked() && s.progressChangeAt.IsZero() {
-			s.progressChangeAt = now
+			s.progressChangeAt = orig
 		}
 	}
 	grey := !now.Before(s.lastSendAt.Add(panelStaleAfter))
@@ -749,7 +744,6 @@ func (s *PanelScheduler) noteChangeLocked(now time.Time) {
 		if s.changeAt.IsZero() {
 			s.changeAt = now
 		}
-		s.progressChangeAt = time.Time{}
 		return
 	}
 	if s.changeAt.IsZero() && s.progressChangeAt.IsZero() {
@@ -814,19 +808,15 @@ func samePanelState(a, b protocol.PanelState) bool {
 }
 
 func samePanelStructure(a, b protocol.PanelState) bool {
-	if a.Waiting != b.Waiting || a.Working != b.Working || a.Done != b.Done ||
-		a.More != b.More || a.AwakeUntil != b.AwakeUntil || len(a.Rows) != len(b.Rows) {
-		return false
-	}
+	a.Rows = slices.Clone(a.Rows)
+	b.Rows = slices.Clone(b.Rows)
 	for i := range a.Rows {
-		ra, rb := a.Rows[i], b.Rows[i]
-		if ra.Agent != rb.Agent || ra.Project != rb.Project || ra.Branch != rb.Branch ||
-			ra.Status != rb.Status || ra.Reason != rb.Reason || ra.Automation != rb.Automation ||
-			ra.Since != rb.Since || ra.Request != rb.Request || ra.RequestSummary != rb.RequestSummary {
-			return false
-		}
+		a.Rows[i].Added, a.Rows[i].Deleted, a.Rows[i].Subagents = 0, 0, 0
 	}
-	return true
+	for i := range b.Rows {
+		b.Rows[i].Added, b.Rows[i].Deleted, b.Rows[i].Subagents = 0, 0, 0
+	}
+	return samePanelState(a, b)
 }
 
 func later(a, b time.Time) time.Time {

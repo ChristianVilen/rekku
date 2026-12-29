@@ -196,49 +196,11 @@ func (c *conn) handle(data []byte) {
 		c.loadOlderReq(m)
 	case protocol.OpenItem:
 		c.openItemReq(m)
-	case protocol.Prompt:
-		c.prompt(m)
-	case protocol.QueuedChange:
-		c.background(func() { c.act(m.ID, m.Agent, "queued", m) })
-	case protocol.Approve:
-		c.background(func() { c.act(m.ID, m.Agent, "approve", m) })
-	case protocol.Deny:
-		c.background(func() { c.act(m.ID, m.Agent, "deny", m) })
-	case protocol.Answer:
-		c.background(func() { c.act(m.ID, m.Agent, "answer", m) })
-	case protocol.Interrupt:
-		c.background(func() { c.act(m.ID, m.Agent, "interrupt", m) })
-	case protocol.MarkSeen:
-		c.background(func() { c.act(m.ID, m.Agent, "markSeen", m) })
-	case protocol.MarkAutomationSeen:
-		c.background(func() { c.act(m.ID, "", "markAutomationSeen", m) })
-	case protocol.Snooze:
-		c.background(func() { c.act(m.ID, m.Agent, "snooze", m) })
-	case protocol.Wake:
-		c.background(func() { c.act(m.ID, m.Agent, "wake", m) })
-	case protocol.Archive:
-		c.background(func() { c.act(m.ID, m.Agent, "archive", m) })
-	case protocol.Unarchive:
-		c.background(func() { c.act(m.ID, m.Agent, "unarchive", m) })
-	case protocol.Rename:
-		c.background(func() { c.act(m.ID, m.Agent, "rename", m) })
-	case protocol.SetModel:
-		c.background(func() { c.act(m.ID, m.Agent, "setModel", m) })
-	case protocol.SetEffort:
-		c.background(func() { c.act(m.ID, m.Agent, "setEffort", m) })
-	case protocol.SetMode:
-		c.background(func() { c.act(m.ID, m.Agent, "setMode", m) })
-	case protocol.StopTask:
-		c.background(func() { c.act(m.ID, m.Agent, "stopTask", m) })
 	case protocol.LoadModels:
 		c.background(func() {
 			models, err := c.hub.chasm.Models(c.ctx, m)
 			c.answer(m.ID, models, err)
 		})
-	case protocol.NewAgent:
-		c.newAgent(m)
-	case protocol.SetupChange:
-		c.background(func() { c.act(m.ID, c.hub.setupAgent(m.Setup), "setup", m) })
 	case protocol.OpenPreview:
 		c.background(func() { c.openPreviewReq(m) })
 	case protocol.LoadChanges:
@@ -259,6 +221,18 @@ func (c *conn) handle(data []byte) {
 		c.appStateReq(m)
 	case protocol.LiveActivityConfig:
 		c.liveActivityConfigReq(m)
+	default:
+		id := requestID(data)
+		agent, kind, errMsg := c.hub.classifyAction(msg)
+		if errMsg != "" {
+			c.replyError(id, protocol.ErrorBadMessage, errMsg)
+			return
+		}
+		if id == nil {
+			return
+		}
+		reqID := *id
+		c.background(func() { c.act(reqID, agent, kind, msg) })
 	}
 }
 

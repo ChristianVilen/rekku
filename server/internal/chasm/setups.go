@@ -115,6 +115,18 @@ func (x *index) setups() []protocol.Setup {
 	return list
 }
 
+// failureMessage says why a stopped operation stopped, without formatting its log.
+func (o worktreeOp) failureMessage() string {
+	if o.State.name != "Failed" {
+		return cutRunes(setupInterrupted, maxSetupMessage)
+	}
+	var body struct {
+		Failure worktreeFailure `json:"failure"`
+	}
+	_ = decode(o.State.body, &body)
+	return cutRunes(body.Failure.text(), maxSetupMessage)
+}
+
 // failure says why a stopped operation stopped, and what its step wrote.
 func (o worktreeOp) failure() (message, output string) {
 	var body struct {

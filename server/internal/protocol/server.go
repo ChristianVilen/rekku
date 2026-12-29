@@ -1,0 +1,403 @@
+package protocol
+
+type Welcome struct {
+	Protocol int    `json:"protocol"`
+	Server   string `json:"server"`
+	Hostname string `json:"hostname"`
+}
+
+type Chasm struct {
+	State   ChasmState `json:"state"`
+	Message string     `json:"message,omitempty"`
+}
+
+type Profile struct {
+	Label string `json:"label"`
+	Color string `json:"color"`
+}
+
+type UsageLimit struct {
+	ResetsAt  *int64 `json:"resetsAt,omitempty"`
+	Continues bool   `json:"continues,omitempty"`
+}
+
+type Agent struct {
+	Agent   string `json:"agent"`
+	Project string `json:"project"`
+	// ProjectID is empty when Chasm has no project for the agent.
+	ProjectID     string      `json:"projectId,omitempty"`
+	Profile       *Profile    `json:"profile,omitempty"`
+	Worktree      string      `json:"worktree"`
+	Branch        string      `json:"branch,omitempty"`
+	Status        AgentStatus `json:"status"`
+	Reason        AgentReason `json:"reason,omitempty"`
+	OpenRequest   string      `json:"openRequest,omitempty"`
+	OpenRequestID string      `json:"openRequestId,omitempty"`
+	// Since is Unix seconds when the agent entered this status, or its last
+	// activity when idle.
+	Since       *int64    `json:"since,omitempty"`
+	Title       string    `json:"title,omitempty"`
+	Kind        AgentKind `json:"kind"`
+	Model       string    `json:"model,omitempty"`
+	Uncommitted bool      `json:"uncommitted,omitempty"`
+	Commits     int       `json:"commits,omitempty"`
+	Main        bool      `json:"main,omitempty"`
+	// Added and Deleted count changed lines relative to the worktree base.
+	Added             int            `json:"added,omitempty"`
+	Deleted           int            `json:"deleted,omitempty"`
+	Subagents         []Subagent     `json:"subagents,omitempty"`
+	Snoozed           bool           `json:"snoozed,omitempty"`
+	SnoozedUntil      *int64         `json:"snoozedUntil,omitempty"`
+	SnoozedUntilWoken bool           `json:"snoozedUntilWoken,omitempty"`
+	Previews          []AgentPreview `json:"previews,omitempty"`
+	// StartedBy is the action ID of the NewAgent message that started the agent.
+	StartedBy  string      `json:"startedBy,omitempty"`
+	UsageLimit *UsageLimit `json:"usageLimit,omitempty"`
+}
+
+type AgentPreview struct {
+	Port    int    `json:"port"`
+	Command string `json:"command,omitempty"`
+}
+
+type Subagent struct {
+	Title    string `json:"title"`
+	Since    *int64 `json:"since,omitempty"`
+	Approval bool   `json:"approval,omitempty"`
+}
+
+type Agents struct {
+	Agents []Agent `json:"agents"`
+}
+
+type Projects struct {
+	Projects []Project `json:"projects"`
+}
+
+type Project struct {
+	Project   string    `json:"project"`
+	Name      string    `json:"name"`
+	Profile   *Profile  `json:"profile,omitempty"`
+	Kind      AgentKind `json:"kind,omitempty"`
+	Worktrees bool      `json:"worktrees,omitempty"`
+}
+
+type AutomationRun struct {
+	Automation string          `json:"automation"`
+	Run        string          `json:"run,omitempty"`
+	Name       string          `json:"name"`
+	Project    string          `json:"project"`
+	ProjectID  string          `json:"projectId,omitempty"`
+	Profile    *Profile        `json:"profile,omitempty"`
+	Kind       AutomationState `json:"kind"`
+	Summary    string          `json:"summary"`
+	Detail     string          `json:"detail,omitempty"`
+	At         *int64          `json:"at,omitempty"`
+	Seen       bool            `json:"seen,omitempty"`
+	Chat       *Agent          `json:"chat,omitempty"`
+}
+
+type Automations struct {
+	Automations []AutomationRun `json:"automations"`
+}
+
+type Setups struct {
+	Setups []Setup `json:"setups"`
+}
+
+type Setup struct {
+	Setup   string     `json:"setup"`
+	Attempt string     `json:"attempt"`
+	Project string     `json:"project"`
+	Branch  string     `json:"branch,omitempty"`
+	Agent   string     `json:"agent,omitempty"`
+	State   SetupState `json:"state"`
+	Step    string     `json:"step,omitempty"`
+	Message string     `json:"message,omitempty"`
+	Output  string     `json:"output,omitempty"`
+	CanSkip bool       `json:"canSkip,omitempty"`
+	Since   *int64     `json:"since,omitempty"`
+}
+
+type Usage struct {
+	Plans []UsagePlan `json:"plans"`
+}
+
+type UsagePlan struct {
+	Kind    AgentKind     `json:"kind"`
+	At      int64         `json:"at"`
+	Windows []UsageWindow `json:"windows"`
+}
+
+type UsageWindow struct {
+	Span  UsageSpan `json:"span"`
+	Used  int       `json:"used"`
+	Ends  int64     `json:"ends"`
+	Group string    `json:"group,omitempty"`
+}
+
+type Item struct {
+	ID     string    `json:"id"`
+	Pos    int64     `json:"pos"`
+	At     int64     `json:"at"`
+	Kind   ItemKind  `json:"kind"`
+	State  ItemState `json:"state"`
+	Text   string    `json:"text"`
+	Cut    bool      `json:"cut,omitempty"`
+	Detail bool      `json:"detail,omitempty"`
+	From   string    `json:"from,omitempty"`
+	Images []Image   `json:"images,omitempty"`
+}
+
+// Chat replaces all items the phone holds for Agent.
+type Chat struct {
+	Agent string `json:"agent"`
+	Items []Item `json:"items"`
+	Older bool   `json:"older"`
+}
+
+type ChatOlder struct {
+	Agent string `json:"agent"`
+	Items []Item `json:"items"`
+	Older bool   `json:"older"`
+}
+
+type ChatUpdate struct {
+	Agent   string   `json:"agent"`
+	Items   []Item   `json:"items"`
+	Removed []string `json:"removed,omitempty"`
+}
+
+// ChatText appends text starting at UTF-8 byte Offset in the item's text.
+type ChatText struct {
+	Agent  string `json:"agent"`
+	Item   string `json:"item"`
+	Offset int    `json:"offset"`
+	Text   string `json:"text"`
+}
+
+type Section struct {
+	Title  string        `json:"title,omitempty"`
+	Format SectionFormat `json:"format"`
+	Text   string        `json:"text"`
+	Cut    bool          `json:"cut,omitempty"`
+}
+
+type ItemDetail struct {
+	Re       int64     `json:"re"`
+	Item     string    `json:"item"`
+	Sections []Section `json:"sections"`
+	Cut      bool      `json:"cut,omitempty"`
+}
+
+type ChatState struct {
+	Agent     string         `json:"agent"`
+	Turn      string         `json:"turn,omitempty"`
+	TurnSince *int64         `json:"turnSince,omitempty"`
+	LastTurn  string         `json:"lastTurn,omitempty"`
+	Unread    bool           `json:"unread,omitempty"`
+	Requests  []Request      `json:"requests"`
+	Queued    []QueuedPrompt `json:"queued"`
+	Tasks     []Task         `json:"tasks,omitempty"`
+}
+
+type Task struct {
+	Task    string   `json:"task"`
+	Kind    TaskKind `json:"kind"`
+	Title   string   `json:"title"`
+	Since   *int64   `json:"since,omitempty"`
+	CanStop bool     `json:"canStop,omitempty"`
+}
+
+type Request struct {
+	Request     string      `json:"request"`
+	Kind        RequestKind `json:"kind"`
+	Title       string      `json:"title"`
+	Sections    []Section   `json:"sections,omitempty"`
+	Always      string      `json:"always,omitempty"`
+	TakesReason bool        `json:"takesReason,omitempty"`
+	Questions   []Question  `json:"questions,omitempty"`
+}
+
+type Question struct {
+	Question  string           `json:"question"`
+	Header    string           `json:"header,omitempty"`
+	Options   []QuestionOption `json:"options"`
+	Multiple  bool             `json:"multiple,omitempty"`
+	OwnAnswer bool             `json:"ownAnswer,omitempty"`
+}
+
+type QuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+type QueuedPrompt struct {
+	Prompt string      `json:"prompt"`
+	Text   string      `json:"text"`
+	Mode   PromptMode  `json:"mode"`
+	State  QueuedState `json:"state"`
+	Images []Image     `json:"images,omitempty"`
+}
+
+type Settings struct {
+	Agent  string       `json:"agent"`
+	Model  Setting      `json:"model"`
+	Effort Setting      `json:"effort"`
+	Mode   Setting      `json:"mode"`
+	Models []Model      `json:"models"`
+	Modes  []ModeOption `json:"modes"`
+}
+
+type Setting struct {
+	Now  string      `json:"now,omitempty"`
+	Next string      `json:"next,omitempty"`
+	When SettingWhen `json:"when,omitempty"`
+}
+
+type ModeOption struct {
+	Mode AgentMode `json:"mode"`
+	Off  string    `json:"off,omitempty"`
+}
+
+type Models struct {
+	Re     int64   `json:"re"`
+	Models []Model `json:"models"`
+}
+
+type Model struct {
+	Model         string   `json:"model"`
+	Name          string   `json:"name"`
+	Description   string   `json:"description,omitempty"`
+	Efforts       []string `json:"efforts,omitempty"`
+	DefaultEffort string   `json:"defaultEffort,omitempty"`
+	Default       bool     `json:"default,omitempty"`
+}
+
+type Commands struct {
+	Agent    string    `json:"agent"`
+	Commands []Command `json:"commands"`
+}
+
+type Command struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Arguments   string `json:"arguments,omitempty"`
+}
+
+// Preview answers OpenPreview. Token is the rekku_preview cookie value.
+type Preview struct {
+	Re    int64  `json:"re"`
+	URL   string `json:"url"`
+	Token string `json:"token"`
+}
+
+type Changes struct {
+	Re      int64         `json:"re"`
+	Files   []ChangedFile `json:"files"`
+	More    int           `json:"more,omitempty"`
+	Message string        `json:"message,omitempty"`
+	Turns   []ChangeTurn  `json:"turns,omitempty"`
+}
+
+type ChangedFile struct {
+	Path    string     `json:"path"`
+	OldPath string     `json:"oldPath,omitempty"`
+	Change  ChangeKind `json:"change"`
+	Added   int        `json:"added,omitempty"`
+	Deleted int        `json:"deleted,omitempty"`
+	Binary  bool       `json:"binary,omitempty"`
+}
+
+type ChangeTurn struct {
+	Turn  string `json:"turn"`
+	Title string `json:"title"`
+	At    int64  `json:"at"`
+}
+
+type Diff struct {
+	Re    int64     `json:"re"`
+	State DiffState `json:"state"`
+	Text  string    `json:"text,omitempty"`
+	Cut   bool      `json:"cut,omitempty"`
+}
+
+type Awake struct {
+	Active       bool   `json:"active"`
+	ActiveAgents int    `json:"activeAgents"`
+	ManualUntil  *int64 `json:"manualUntil,omitempty"`
+}
+
+type OK struct {
+	Re int64 `json:"re"`
+}
+
+// Error carries a pointer Re because 0 is a valid request ID.
+type Error struct {
+	Re      *int64    `json:"re,omitempty"`
+	Code    ErrorCode `json:"code"`
+	Message string    `json:"message"`
+}
+
+// HTTP bodies have no type field. POST /v1/images responds with Image.
+
+type PairRequest struct {
+	Code       string `json:"code"`
+	DeviceName string `json:"deviceName"`
+}
+
+type PairResponse struct {
+	DeviceID string `json:"deviceId"`
+	Token    string `json:"token"`
+}
+
+type HTTPError struct {
+	Code    ErrorCode `json:"code"`
+	Message string    `json:"message"`
+}
+
+func (Changes) messageType() string     { return "changes" }
+func (Diff) messageType() string        { return "diff" }
+func (Settings) messageType() string    { return "settings" }
+func (Models) messageType() string      { return "models" }
+func (Welcome) messageType() string     { return "welcome" }
+func (Chasm) messageType() string       { return "chasm" }
+func (Agents) messageType() string      { return "agents" }
+func (Projects) messageType() string    { return "projects" }
+func (Automations) messageType() string { return "automations" }
+func (Setups) messageType() string      { return "setups" }
+func (Usage) messageType() string       { return "usage" }
+func (Chat) messageType() string        { return "chat" }
+func (ChatOlder) messageType() string   { return "chatOlder" }
+func (ChatUpdate) messageType() string  { return "chatUpdate" }
+func (ChatText) messageType() string    { return "chatText" }
+func (ItemDetail) messageType() string  { return "itemDetail" }
+func (ChatState) messageType() string   { return "chatState" }
+func (Commands) messageType() string    { return "commands" }
+func (Preview) messageType() string     { return "preview" }
+func (Awake) messageType() string       { return "awake" }
+func (OK) messageType() string          { return "ok" }
+func (Error) messageType() string       { return "error" }
+
+func (Welcome) serverMessage()     {}
+func (Chasm) serverMessage()       {}
+func (Agents) serverMessage()      {}
+func (Projects) serverMessage()    {}
+func (Automations) serverMessage() {}
+func (Setups) serverMessage()      {}
+func (Usage) serverMessage()       {}
+func (Chat) serverMessage()        {}
+func (ChatOlder) serverMessage()   {}
+func (ChatUpdate) serverMessage()  {}
+func (ChatText) serverMessage()    {}
+func (ItemDetail) serverMessage()  {}
+func (ChatState) serverMessage()   {}
+func (Commands) serverMessage()    {}
+func (Preview) serverMessage()     {}
+func (Changes) serverMessage()     {}
+func (Diff) serverMessage()        {}
+func (Settings) serverMessage()    {}
+func (Models) serverMessage()      {}
+func (Awake) serverMessage()       {}
+func (OK) serverMessage()          {}
+func (Error) serverMessage()       {}

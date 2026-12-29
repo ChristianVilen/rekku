@@ -145,7 +145,11 @@ func TestWrongNumberOfAnswers(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = p.fromLive(state)
-			wantCode(t, err, protocol.ErrorBadMessage)
+			want := protocol.ErrorBadMessage
+			if tt.name == "single answer to multi-question request" {
+				want = protocol.ErrorRejected
+			}
+			wantCode(t, err, want)
 			var e *Error
 			if errors.As(err, &e) && e.Message != tt.wantMsg {
 				t.Errorf("message = %q, want %q", e.Message, tt.wantMsg)

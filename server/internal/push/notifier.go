@@ -15,9 +15,11 @@ import (
 )
 
 const (
-	awayCheckTimeout = 15 * time.Second
-	detailTimeout    = 2 * time.Second
-	sendTimeout      = 15 * time.Second
+	awayCheckTimeout    = 15 * time.Second
+	detailTimeout       = 2 * time.Second
+	missedDetailTimeout = 4 * time.Second
+	missedDetailWorkers = 4
+	sendTimeout         = 15 * time.Second
 	// A push that fails for a short time, for example because the Mac just
 	// woke up, goes out again after pushRetryDelay, for about 10 minutes.
 	pushRetryDelay = 30 * time.Second
@@ -42,29 +44,21 @@ const (
 	// maxActiveWait is the longest time that a waiting push waits because
 	// Rekku is active on another device. Without it, an iPad that stays open
 	// would silence the iPhone.
-	maxActiveWait = 5 * time.Minute
-	// maxTitleLength keeps the payload of a push under the limit of APNs, which
-	// is 4096 bytes.
-	maxTitleLength = 200
+	maxActiveWait    = 5 * time.Minute
+	maxPushTextRunes = 200
 )
 
-// stopper is the part of *time.Timer that the notifier and the panel
-// scheduler use.
 type stopper interface{ Stop() bool }
 
-// notifierDeps connect the notifier to the clock, the Mac, the paired
-// devices, and APNs. Tests replace them.
 type notifierDeps struct {
 	now       func() time.Time
 	afterFunc func(time.Duration, func()) stopper
 	isAway    func(context.Context) bool
 	devices   func() []pair.Device
-	// showsPanel reports whether the device has a Live Activity panel. The
-	// notifier calls it without its lock.
+	// showsPanel reports whether the device has a Live Activity panel. Called without the lock.
 	showsPanel func(deviceID string) bool
-	// detail fetches extra push context from Chasm right before sending. It is
-	// optional and called without the lock.
-	detail func(context.Context, protocol.Agent) PushDetail
+	// detail fetches extra push context from Chasm right before sending. Optional; called without the lock.
+	detail func(context.Context, protocol.Agent) Detail
 	send   func(context.Context, pair.Device, Notification) error
 }
 
@@ -84,171 +78,13 @@ type Notifier struct {
 	outgoing          map[outgoingKey]*outgoingPush
 	cooldowns         map[pushKey]*cooldown
 	lastAudible       map[string]time.Time // APNs token -> last push with sound
-	// active holds the IDs of the devices where Rekku is active on the
-	// screen, from their last appState.
-	active map[string]bool
-	// lastActivation is the last time when Rekku became active on a device.
-	lastActivation time.Time
-	// held maps device ID -> target ID (agent ID or automation key) -> the push
-	// that the device did not get because Rekku was active on its screen. Only
-	// an active device has held pushes.
+	active            map[string]bool
+	lastActivation    time.Time
+	// held maps device ID -> target ID -> push held while Rekku is active on screen.
 	held map[string]map[string]heldPush
-	// missed maps target ID (agent ID or automation key) -> the waiting push
-	// that some devices did not get because the owner used the Mac, or because
-	// Rekku was active on another device. An active device has no missed pushes.
-	missed map[string]*missedPush
-	// missedTimer starts the next check of missed, or is nil.
+	// missed maps target ID -> waiting push delayed while the owner is at the Mac or active elsewhere.
+	missed      map[string]*missedPush
 	missedTimer stopper
-}
-
-// pushKind is the kind of a push: the agent status that sends it.
-type pushKind string
-
-const (
-	pushWaiting = pushKind(protocol.AgentWaiting)
-	pushDone    = pushKind(protocol.AgentDone)
-)
-
-// pushKindOf returns the kind of push that an agent in status sends, and
-// false for a status that sends no push.
-func pushKindOf(status protocol.AgentStatus) (pushKind, bool) {
-	switch k := pushKind(status); k {
-	case pushWaiting, pushDone:
-		return k, true
-	default:
-		return "", false
-	}
-}
-
-func (k pushKind) dwell() time.Duration {
-	if k == pushDone {
-		return doneDwell
-	}
-	return waitingDwell
-}
-
-func (k pushKind) cooldown() time.Duration {
-	if k == pushDone {
-		return doneCooldown
-	}
-	return waitingCooldown
-}
-
-// silent reports whether each push of kind k is silent. A push of another
-// kind is silent only during the sound cooldown of its token.
-func (k pushKind) silent() bool {
-	return k == pushDone
-}
-
-func (k pushKind) status() protocol.AgentStatus {
-	return protocol.AgentStatus(k)
-}
-
-type pushKey struct {
-	agent string
-	kind  pushKind
-}
-
-type pushTarget struct {
-	id            string
-	isAuto        bool
-	title         string
-	subtitle      string
-	body          string
-	agentID       string
-	collapseID    string
-	threadID      string
-	category      string
-	request       string
-	agent         protocol.Agent
-	detail        PushDetail
-	detailFetched bool
-}
-
-func isAutoKey(id string) bool {
-	return strings.HasPrefix(id, "auto:")
-}
-
-func autoRunKey(id string) string {
-	rest, ok := strings.CutPrefix(id, "auto:")
-	if !ok {
-		return ""
-	}
-	if i := strings.LastIndexByte(rest, ':'); i >= 0 {
-		return rest[:i]
-	}
-	return ""
-}
-
-func isPushableAutomation(k protocol.AutomationState) bool {
-	return k == protocol.AutomationAsks ||
-		k == protocol.AutomationFailed ||
-		k == protocol.AutomationChanges ||
-		k == protocol.AutomationFinding
-}
-
-func agentTarget(a protocol.Agent) pushTarget {
-	return pushTarget{id: a.Agent, agent: a}
-}
-
-func automationTarget(key string, run protocol.AutomationRun) pushTarget {
-	chatAgent := ""
-	var chatReason protocol.AgentReason
-	if run.Chat != nil {
-		chatAgent = run.Chat.Agent
-		chatReason = run.Chat.Reason
-	}
-	var subtitle string
-	switch run.Kind {
-	case protocol.AutomationAsks:
-		if chatReason != "" {
-			subtitle = waitingReasonLabel(chatReason)
-		} else {
-			subtitle = "Needs input"
-		}
-	case protocol.AutomationFailed:
-		subtitle = "Automation failed"
-	case protocol.AutomationChanges:
-		subtitle = "Left changes"
-	case protocol.AutomationFinding:
-		subtitle = "Automation finding"
-	}
-	var category, request string
-	if run.Kind == protocol.AutomationAsks && run.Chat != nil {
-		category, request = notificationAction(pushWaiting, *run.Chat)
-	}
-	body := capRunes(strings.TrimSpace(run.Summary), maxTitleLength)
-	if body == "" {
-		body = "Needs your attention"
-	}
-	return pushTarget{
-		id:         key,
-		isAuto:     true,
-		title:      formatTitle(run.Project, run.Name, ""),
-		subtitle:   subtitle,
-		body:       body,
-		agentID:    chatAgent,
-		collapseID: "rekku-auto-" + cmp.Or(run.Run, run.Automation),
-		threadID:   formatThreadID(run.Project),
-		category:   category,
-		request:    request,
-	}
-}
-
-func (t pushTarget) notification(kind pushKind, now time.Time) Notification {
-	if t.isAuto {
-		return Notification{
-			Title:      t.title,
-			Subtitle:   t.subtitle,
-			Body:       t.body,
-			Agent:      t.agentID,
-			CollapseID: t.collapseID,
-			ThreadID:   t.threadID,
-			Category:   t.category,
-			Request:    t.request,
-		}
-	}
-	return newNotification(kind, t.agent, t.detail, now)
 }
 
 type pendingPush struct {
@@ -256,8 +92,8 @@ type pendingPush struct {
 	kind   pushKind
 	target pushTarget
 	timer  stopper
-	// worked is true if the agent was working before this push and the
-	// pushes that it replaced. Only then can it change into a done push.
+	// worked is true if the agent was working before this push and the pushes
+	// it replaced. Only then can it turn into a done push.
 	worked bool
 }
 
@@ -268,8 +104,8 @@ type heldPush struct {
 
 type missedPush struct {
 	target  pushTarget
-	devices map[string]bool // the IDs of the devices that did not get it
-	since   time.Time       // when the first of the devices missed it
+	devices map[string]bool
+	since   time.Time
 }
 
 type outgoingKey struct {
@@ -277,9 +113,6 @@ type outgoingKey struct {
 	device string
 }
 
-// outgoingPush is a push that one device must get and that APNs did not accept
-// yet. It ends early when the agent gets another status, or when the owner acts
-// on the agent.
 type outgoingPush struct {
 	key      outgoingKey
 	kind     pushKind
@@ -290,17 +123,15 @@ type outgoingPush struct {
 	timer stopper
 }
 
-// cooldown is the cooldown of one kind of push of one agent. A push keeps its
-// cooldown until its result is there. If the owner acts on the agent in the
-// meantime, the agent gets a new cooldown, and the result changes only the old
-// one.
+// cooldown tracks the rate limit for one (agent, kind). If the owner acts
+// while a send is in flight, the entry is replaced so the old result updates
+// only the old cooldown.
 type cooldown struct {
-	sending int       // how many tries run now
-	last    time.Time // when APNs last accepted a push, or zero
-	agentID string    // chat agent ID for automation pushes
+	sending int
+	last    time.Time
+	agentID string // chat agent ID for automation pushes
 }
 
-// delivery is one try of a push.
 type delivery struct {
 	push   *outgoingPush
 	device pair.Device
@@ -308,13 +139,9 @@ type delivery struct {
 	at     time.Time
 }
 
-// NewNotifier returns a Notifier that sends pushes via client to devices in
-// store. showsPanel reports whether a device has a Live Activity panel. detail
-// fetches extra context from Chasm right before a push is sent and may be nil.
-func NewNotifier(client *Client, store *pair.Store, showsPanel func(deviceID string) bool, detail func(context.Context, protocol.Agent) PushDetail) *Notifier {
+func NewNotifier(client *Client, store *pair.Store, showsPanel func(deviceID string) bool, detail func(context.Context, protocol.Agent) Detail) *Notifier {
 	return newNotifier(notifierDeps{
-		// The monotonic clock of macOS stops while the Mac sleeps, so a
-		// cooldown must count in wall time.
+		// macOS monotonic clock stops during sleep, so cooldowns use wall time.
 		now:        func() time.Time { return time.Now().Round(0) },
 		afterFunc:  func(d time.Duration, f func()) stopper { return time.AfterFunc(d, f) },
 		isAway:     func(ctx context.Context) bool { return IsAway(ctx, defaultAwayThreshold) },
@@ -347,12 +174,6 @@ func newNotifier(deps notifierDeps) *Notifier {
 	}
 }
 
-// SetDeviceActive takes the last appState of the device. While Rekku is
-// active on its screen, the device gets no push, because the app shows the
-// event itself, and the notifier holds the push back. When Rekku leaves the
-// screen, the owner saw the events that the app showed, so the notifier
-// forgets the pushes that it held back for the device. The other devices stay
-// quiet meanwhile, but a waiting push only waits: see checkMissed.
 func (n *Notifier) SetDeviceActive(deviceID string, active bool) {
 	if n == nil {
 		return
@@ -365,7 +186,7 @@ func (n *Notifier) SetDeviceActive(deviceID string, active bool) {
 			n.lastActivation = n.now()
 		}
 		for _, p := range n.outgoing {
-			// A try that runs holds the push back itself if it fails.
+			// A try in flight holds the push back itself if it fails.
 			if p.key.device == deviceID && p.timer != nil {
 				n.holdLocked(p)
 			}
@@ -382,8 +203,6 @@ func (n *Notifier) SetDeviceActive(deviceID string, active bool) {
 	delete(n.held, deviceID)
 }
 
-// Close cancels all pushes that wait and stops future ones. It does not wait
-// for a try that runs.
 func (n *Notifier) Close() {
 	if n == nil {
 		return
@@ -401,12 +220,10 @@ func (n *Notifier) Close() {
 	clear(n.missed)
 	if n.missedTimer != nil {
 		n.missedTimer.Stop()
+		n.missedTimer = nil
 	}
 }
 
-// ResetAgent cancels the pushes of the agent (and any automation chat pushes
-// targeting it) that are not out yet and ends its cooldowns. Call it when the
-// owner acts on the agent from Rekku, so that its next push does not wait.
 func (n *Notifier) ResetAgent(agentID string) {
 	if n == nil || agentID == "" {
 		return
@@ -429,6 +246,16 @@ func (n *Notifier) ResetAgent(agentID string) {
 			delete(n.missed, id)
 		}
 	}
+	for deviceID, held := range n.held {
+		for id, h := range held {
+			if id == agentID || (h.target.isAuto && h.target.agentID == agentID) {
+				delete(held, id)
+			}
+		}
+		if len(held) == 0 {
+			delete(n.held, deviceID)
+		}
+	}
 	for k, c := range n.cooldowns {
 		if k.agent == agentID || c.agentID == agentID {
 			delete(n.cooldowns, k)
@@ -436,8 +263,6 @@ func (n *Notifier) ResetAgent(agentID string) {
 	}
 }
 
-// ResetAutomationRun cancels pending, outgoing, missed, held, and cooldown
-// state for the given automation run ID after the owner marks it seen.
 func (n *Notifier) ResetAutomationRun(runID string) {
 	if n == nil || runID == "" {
 		return
@@ -452,13 +277,8 @@ func (n *Notifier) ResetAutomationRun(runID string) {
 	)
 }
 
-// DeviceDisconnected tells the notifier that the last connection of the
-// device closed, so the notifier forgets its appState. A socket can die with
-// the app on the screen, and the server sees that only when its ping fails,
-// so the owner may not have seen the events. If Rekku was active on the
-// screen of the device, the notifier sends the device the pushes that it held
-// back, for agents that are still in the same state. It does not wait for the
-// pushes.
+// DeviceDisconnected forgets appState for the device and sends any held pushes
+// because a dropped socket can leave the app on screen without showing events.
 func (n *Notifier) DeviceDisconnected(deviceID string) {
 	if n == nil {
 		return
@@ -477,15 +297,12 @@ func (n *Notifier) DeviceDisconnected(deviceID string) {
 	}
 }
 
-// HandleAgents inspects the latest agent snapshot and schedules pushes for
-// working -> done transitions, and for each known agent that changes to
-// waiting. The first call only seeds the status map so server startup never
-// blasts notifications.
+// HandleAgents schedules pushes for working->done and non-waiting->waiting
+// transitions. The first call only seeds prevStatus.
 func (n *Notifier) HandleAgents(list []protocol.Agent) {
 	if n == nil {
 		return
 	}
-
 	next := make(map[string]protocol.AgentStatus, len(list))
 
 	n.mu.Lock()
@@ -544,10 +361,8 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 	n.prevStatus = next
 }
 
-// HandleAutomations inspects the latest automation runs and schedules pushes
-// when a run newly enters asks, failed, changes, or finding while unseen. The
-// first call only seeds the initial snapshot so server startup never blasts
-// pushes.
+// HandleAutomations schedules pushes when an unseen run enters asks, failed,
+// changes, or finding. The first call only seeds prevAutomations.
 func (n *Notifier) HandleAutomations(list []protocol.AutomationRun) {
 	if n == nil {
 		return
@@ -674,9 +489,6 @@ func (n *Notifier) cooldownLeftLocked(k pushKey, now time.Time) time.Duration {
 	}
 }
 
-// timeLeft returns how much is left at now of a cooldown of length d that began
-// at start. A clock that went back ends the cooldown, because it could hold a
-// push for as long as the clock went back.
 func timeLeft(start, now time.Time, d time.Duration) time.Duration {
 	passed := now.Sub(start)
 	if passed < 0 {
@@ -685,10 +497,6 @@ func timeLeft(start, now time.Time, d time.Duration) time.Duration {
 	return max(d-passed, 0)
 }
 
-// fire runs when the dwell of a pending push ends. The pending push stays in
-// n.pending while fire reads the devices and checks if the owner is away,
-// without the lock, so a new snapshot can still refresh, replace, or cancel
-// it. fire sends only if the same pending push is still there afterwards.
 func (n *Notifier) fire(id string, seq uint64) {
 	n.mu.Lock()
 	p, ok := n.pending[id]
@@ -700,6 +508,8 @@ func (n *Notifier) fire(id string, seq uint64) {
 	wasActive := maps.Clone(n.active)
 	isAuto := p.target.isAuto
 	agent := p.target.agent
+	origReqID := agent.OpenRequestID
+	origReason := agent.Reason
 	n.mu.Unlock()
 
 	devices := deduplicateDevices(n.devices())
@@ -707,11 +517,11 @@ func (n *Notifier) fire(id string, seq uint64) {
 	if len(wasActive) == 0 {
 		targets = n.wantPush(devices, kind)
 	}
-	var detail PushDetail
+	var detail Detail
 	detailFetched := false
 	if len(targets) > 0 && !isAuto {
-		detail = n.fetchDetail(agent)
-		detailFetched = true
+		detail = n.fetchDetail(context.Background(), agent)
+		detailFetched = !detail.empty() || !needsLiveFetch(agent)
 	}
 
 	n.mu.Lock()
@@ -734,39 +544,72 @@ func (n *Notifier) fire(id string, seq uint64) {
 	}
 	delete(n.pending, id)
 	sendTarget := p.target
-	if detailFetched {
+	if detailFetched && sendTarget.agent.OpenRequestID == origReqID && sendTarget.agent.Reason == origReason {
 		sendTarget.detail = detail
 		sendTarget.detailFetched = true
 	}
-	// An appState can arrive while fire works without the lock. A device
-	// where Rekku became active gets a held push instead of this one. A
-	// device where Rekku left the screen gets nothing, because the app
-	// showed the event. The other devices miss the push if Rekku was or is
-	// active on any device.
 	var deliveries []delivery
 	for _, d := range devices {
 		switch {
 		case n.active[d.ID]:
-			n.holdPushLocked(d.ID, heldPush{kind: kind, target: p.target})
+			n.holdPushLocked(d.ID, heldPush{kind: kind, target: sendTarget})
 		case wasActive[d.ID]:
 		case len(n.active) == 0 && hasDevice(targets, d.ID):
 			push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, kind, sendTarget)
 			deliveries = append(deliveries, n.startTryLocked(push, d, now))
 		case kind == pushWaiting:
-			n.missLocked(d.ID, p.target)
+			n.missLocked(d.ID, sendTarget)
 		}
 	}
 	n.mu.Unlock()
 	n.deliverAll(deliveries)
 }
 
-func (n *Notifier) fetchDetail(agent protocol.Agent) PushDetail {
+func (n *Notifier) fetchDetail(ctx context.Context, agent protocol.Agent) Detail {
 	if n.detail == nil {
-		return PushDetail{}
+		return Detail{}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), detailTimeout)
+	ctx, cancel := context.WithTimeout(ctx, detailTimeout)
 	defer cancel()
 	return n.detail(ctx, agent)
+}
+
+type detailResult struct {
+	agent      protocol.Agent
+	origReqID  string
+	origReason protocol.AgentReason
+	detail     Detail
+}
+
+func (n *Notifier) fetchDetailsConcurrent(reqs map[string]protocol.Agent) map[string]detailResult {
+	ctx, cancel := context.WithTimeout(context.Background(), missedDetailTimeout)
+	defer cancel()
+
+	out := make(map[string]detailResult, len(reqs))
+	var mu sync.Mutex
+	sem := make(chan struct{}, missedDetailWorkers)
+	var wg sync.WaitGroup
+	for id, agent := range reqs {
+		wg.Go(func() {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			detail := n.fetchDetail(ctx, agent)
+			mu.Lock()
+			out[id] = detailResult{
+				agent:      agent,
+				origReqID:  agent.OpenRequestID,
+				origReason: agent.Reason,
+				detail:     detail,
+			}
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	return out
 }
 
 func (n *Notifier) deliverAll(deliveries []delivery) {
@@ -781,8 +624,6 @@ func hasDevice(devices []pair.Device, id string) bool {
 	return slices.ContainsFunc(devices, func(d pair.Device) bool { return d.ID == id })
 }
 
-// missLocked notes that the device did not get the waiting push of the target,
-// because the owner uses the Mac, or because Rekku is active on another device.
 func (n *Notifier) missLocked(deviceID string, target pushTarget) {
 	m := n.missed[target.id]
 	if m == nil {
@@ -806,10 +647,6 @@ func (n *Notifier) checkMissedLaterLocked() {
 	}
 }
 
-// waitsForActiveLocked reports whether m must still wait because Rekku is
-// active on a device. That is always another device, because an active device
-// has no missed pushes. The owner can go from the Mac to another device long
-// after the push was missed, so the time starts again when Rekku becomes active.
 func (n *Notifier) waitsForActiveLocked(m *missedPush, now time.Time) bool {
 	start := m.since
 	if n.lastActivation.After(start) {
@@ -818,13 +655,13 @@ func (n *Notifier) waitsForActiveLocked(m *missedPush, now time.Time) bool {
 	return len(n.active) > 0 && timeLeft(start, now, maxActiveWait) > 0
 }
 
-// checkMissed sends the missed pushes that do not wait for an active device, if
-// the owner left the Mac. One check of the Mac counts for all agents. As in
-// fire, the check runs without the lock, and a push can leave n.missed
-// meanwhile.
 func (n *Notifier) checkMissed() {
 	n.mu.Lock()
 	n.missedTimer = nil
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
 	now := n.now()
 	missing := map[string]bool{}
 	for _, m := range n.missed {
@@ -842,45 +679,48 @@ func (n *Notifier) checkMissed() {
 	devices := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return !missing[d.ID] })
 	targets := n.wantPush(devices, pushWaiting)
 
-	var fetched map[string]PushDetail
+	var fetched map[string]detailResult
 	if n.detail != nil && len(targets) > 0 {
 		n.mu.Lock()
 		now = n.now()
-		var toFetch []protocol.Agent
-		for _, id := range slices.Sorted(maps.Keys(n.missed)) {
-			m := n.missed[id]
+		toFetch := map[string]protocol.Agent{}
+		for id, m := range n.missed {
 			if m.target.isAuto || m.target.detailFetched || n.waitsForActiveLocked(m, now) {
 				continue
 			}
 			if slices.ContainsFunc(targets, func(d pair.Device) bool { return m.devices[d.ID] }) {
-				toFetch = append(toFetch, m.target.agent)
+				toFetch[id] = m.target.agent
 			}
 		}
 		n.mu.Unlock()
 		if len(toFetch) > 0 {
-			fetched = make(map[string]PushDetail, len(toFetch))
-			for _, a := range toFetch {
-				fetched[a.Agent] = n.fetchDetail(a)
-			}
+			fetched = n.fetchDetailsConcurrent(toFetch)
 		}
 	}
 
 	n.mu.Lock()
+	if n.closed {
+		n.mu.Unlock()
+		return
+	}
 	now = n.now()
 	var deliveries []delivery
 	for _, id := range slices.Sorted(maps.Keys(n.missed)) {
 		m := n.missed[id]
 		for deviceID := range m.devices {
 			if missing[deviceID] && !hasDevice(devices, deviceID) {
-				n.forgetMissedLocked(m, deviceID) // no longer paired, or without a token
+				n.forgetMissedLocked(m, deviceID)
 			}
 		}
 		if n.waitsForActiveLocked(m, now) {
 			continue
 		}
-		if d, ok := fetched[id]; ok && !m.target.detailFetched {
-			m.target.detail = d
-			m.target.detailFetched = true
+		if res, ok := fetched[id]; ok && !m.target.detailFetched &&
+			m.target.agent.OpenRequestID == res.origReqID && m.target.agent.Reason == res.origReason {
+			if !res.detail.empty() || !needsLiveFetch(res.agent) {
+				m.target.detail = res.detail
+				m.target.detailFetched = true
+			}
 		}
 		for _, d := range targets {
 			if m.devices[d.ID] {
@@ -895,8 +735,6 @@ func (n *Notifier) checkMissed() {
 	n.deliverAll(deliveries)
 }
 
-// wantPush returns the devices that get a push of kind by their settings. It
-// checks at most one time if the owner is away from the Mac.
 func (n *Notifier) wantPush(devices []pair.Device, kind pushKind) []pair.Device {
 	away := sync.OnceValue(func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), awayCheckTimeout)
@@ -915,9 +753,6 @@ func (n *Notifier) wantPush(devices []pair.Device, kind pushKind) []pair.Device 
 	return out
 }
 
-// seesPanel reports whether d shows the Live Activity panel. When the owner
-// turns Live Activities off, iOS removes the panel, and the server learns that
-// only from the setting.
 func (n *Notifier) seesPanel(d pair.Device) bool {
 	return d.LiveActivityEnabled && n.showsPanel(d.ID)
 }
@@ -929,8 +764,6 @@ func (n *Notifier) holdPushLocked(deviceID string, h heldPush) {
 	n.held[deviceID][h.target.id] = h
 }
 
-// holdLocked holds back an outgoing push, because Rekku is active on the
-// screen of its device.
 func (n *Notifier) holdLocked(p *outgoingPush) {
 	n.dropLocked(p)
 	n.holdPushLocked(p.key.device, heldPush{kind: p.kind, target: p.target})
@@ -962,8 +795,6 @@ func (n *Notifier) tryLaterLocked(p *outgoingPush, delay time.Duration) {
 	p.timer = n.afterFunc(delay, func() { n.try(p) })
 }
 
-// try sends an outgoing push now, if the device still wants it. As in fire,
-// the checks run without the lock, and the push can end or change meanwhile.
 func (n *Notifier) try(p *outgoingPush) {
 	n.mu.Lock()
 	if n.outgoing[p.key] != p {
@@ -972,16 +803,18 @@ func (n *Notifier) try(p *outgoingPush) {
 	}
 	p.timer = nil
 	agent := p.target.agent
+	origReqID := agent.OpenRequestID
+	origReason := agent.Reason
 	needDetail := !p.target.isAuto && !p.target.detailFetched
 	n.mu.Unlock()
 
 	device := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return d.ID != p.key.device })
 	targets := n.wantPush(device, p.kind)
-	var detail PushDetail
+	var detail Detail
 	detailFetched := false
 	if len(targets) > 0 && needDetail {
-		detail = n.fetchDetail(agent)
-		detailFetched = true
+		detail = n.fetchDetail(context.Background(), agent)
+		detailFetched = !detail.empty() || !needsLiveFetch(agent)
 	}
 
 	n.mu.Lock()
@@ -1001,7 +834,7 @@ func (n *Notifier) try(p *outgoingPush) {
 		n.mu.Unlock()
 		return
 	}
-	if detailFetched {
+	if detailFetched && p.target.agent.OpenRequestID == origReqID && p.target.agent.Reason == origReason {
 		p.target.detail = detail
 		p.target.detailFetched = true
 	}
@@ -1010,7 +843,6 @@ func (n *Notifier) try(p *outgoingPush) {
 	n.deliver(d)
 }
 
-// deliver makes one try of a push and takes its result.
 func (n *Notifier) deliver(d delivery) {
 	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 	defer cancel()
@@ -1045,8 +877,6 @@ func (n *Notifier) deliver(d delivery) {
 	}
 }
 
-// startTryLocked counts a try of p and makes its notification. The caller must
-// then call deliver.
 func (n *Notifier) startTryLocked(p *outgoingPush, d pair.Device, now time.Time) delivery {
 	p.tries++
 	p.cooldown.sending++
@@ -1055,7 +885,6 @@ func (n *Notifier) startTryLocked(p *outgoingPush, d pair.Device, now time.Time)
 	_, heard := n.lastAudible[d.APNs.Token]
 	notif.Silent = p.kind.silent() || heard
 	if !notif.Silent {
-		// If the push fails, deliver takes this back.
 		n.lastAudible[d.APNs.Token] = now
 	}
 	return delivery{push: p, device: d, notif: notif, at: now}

@@ -1,10 +1,18 @@
 package push
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"rekku/internal/protocol"
 )
@@ -85,7 +93,7 @@ func TestNotificationActions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := newNotification(tt.kind, tt.agent, PushDetail{}, time.Time{})
+			got := newNotification(tt.kind, tt.agent, Detail{}, time.Time{})
 			if got.Category != tt.wantCategory || got.Request != tt.wantRequest {
 				t.Errorf("got category=%q request=%q, want category=%q request=%q",
 					got.Category, got.Request, tt.wantCategory, tt.wantRequest)
@@ -132,44 +140,108 @@ func TestAutomationTargetNotificationActions(t *testing.T) {
 	}
 }
 
-func TestAPNsPayloadMarshaling(t *testing.T) {
-	withAction, err := json.Marshal(apnsPayload{
-		APS: apnsAPS{
-			Alert:             apnsAlert{Title: "rekku", Body: "Run tests"},
-			Sound:             "default",
-			Category:          CategoryApproval,
-			InterruptionLevel: "active",
-		},
-		Agent:   "a1",
-		Request: "1:req-1",
-	})
+func newTestAPNsClient(t *testing.T, handler http.HandlerFunc) *Client {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var decoded map[string]any
-	if err := json.Unmarshal(withAction, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	aps, _ := decoded["aps"].(map[string]any)
-	if aps["category"] != CategoryApproval {
-		t.Errorf("aps.category = %v, want %q", aps["category"], CategoryApproval)
-	}
-	if decoded["request"] != "1:req-1" {
-		t.Errorf("request = %v, want %q", decoded["request"], "1:req-1")
-	}
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+	c := NewClient(key, "KID", "TID", "com.example.rekku")
+	c.prodHost = ts.URL
+	c.sandboxHost = ts.URL
+	c.httpClient = ts.Client()
+	return c
+}
 
-	withoutAction, err := json.Marshal(apnsPayload{
-		APS: apnsAPS{
-			Alert:             apnsAlert{Title: "rekku", Body: "The last turn failed"},
-			Sound:             "default",
-			InterruptionLevel: "active",
-		},
-		Agent: "a2",
+func TestClientSendPayloadAndHeaders(t *testing.T) {
+	type captured struct {
+		header http.Header
+		body   []byte
+	}
+	var got captured
+	client := newTestAPNsClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = captured{header: r.Header.Clone(), body: body}
+		w.WriteHeader(http.StatusOK)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(withoutAction), `"category"`) || strings.Contains(string(withoutAction), `"request"`) {
-		t.Errorf("expected category and request to be omitted: %s", withoutAction)
-	}
+
+	t.Run("approval payload carries category and request at priority 10", func(t *testing.T) {
+		n := newNotification(pushWaiting, protocol.Agent{
+			Agent: "a1", Project: "rekku", Kind: protocol.KindClaude,
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+			OpenRequestID: "1:req-1",
+		}, Detail{RequestDetail: "Bash: go test ./..."}, time.Time{})
+		if err := client.Send(context.Background(), "tok", false, n); err != nil {
+			t.Fatal(err)
+		}
+		if got.header.Get("apns-priority") != "10" {
+			t.Errorf("apns-priority = %q, want 10", got.header.Get("apns-priority"))
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(got.body, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		aps, _ := decoded["aps"].(map[string]any)
+		if aps["category"] != CategoryApproval {
+			t.Errorf("aps.category = %v, want %q", aps["category"], CategoryApproval)
+		}
+		if decoded["request"] != "1:req-1" {
+			t.Errorf("request = %v, want 1:req-1", decoded["request"])
+		}
+	})
+
+	t.Run("passive silent done push uses priority 5 and omits request", func(t *testing.T) {
+		n := newNotification(pushDone, protocol.Agent{
+			Agent: "a2", Project: "rekku", Kind: protocol.KindClaude, Status: protocol.AgentDone,
+		}, Detail{}, time.Time{})
+		n.Silent = true
+		if err := client.Send(context.Background(), "tok", false, n); err != nil {
+			t.Fatal(err)
+		}
+		if got.header.Get("apns-priority") != "5" {
+			t.Errorf("apns-priority = %q, want 5", got.header.Get("apns-priority"))
+		}
+		if strings.Contains(string(got.body), `"request"`) || strings.Contains(string(got.body), `"sound"`) {
+			t.Errorf("unexpected fields in done payload: %s", got.body)
+		}
+	})
+
+	t.Run("collapse id caps on UTF-8 rune boundary at 64 bytes", func(t *testing.T) {
+		n := Notification{
+			Title:      "rekku",
+			Body:       "ok",
+			Agent:      "a1",
+			CollapseID: strings.Repeat("🔥", 30),
+		}
+		if err := client.Send(context.Background(), "tok", false, n); err != nil {
+			t.Fatal(err)
+		}
+		cid := got.header.Get("apns-collapse-id")
+		if len(cid) > maxCollapseIDBytes || !utf8.ValidString(cid) {
+			t.Errorf("collapse-id len=%d valid=%v value=%q", len(cid), utf8.ValidString(cid), cid)
+		}
+	})
+
+	t.Run("caps marshaled alert JSON at 4096 bytes with emoji", func(t *testing.T) {
+		huge := strings.Repeat("🚀", 1500)
+		n := Notification{
+			Title:    huge,
+			Subtitle: huge,
+			Body:     huge,
+			ThreadID: huge,
+			Agent:    "a1",
+		}
+		if err := client.Send(context.Background(), "tok", false, n); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.body) > maxAPNsPayloadBytes {
+			t.Errorf("alert JSON length = %d, want <= %d", len(got.body), maxAPNsPayloadBytes)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(got.body, &decoded); err != nil {
+			t.Fatalf("capped alert JSON invalid: %v", err)
+		}
+	})
 }

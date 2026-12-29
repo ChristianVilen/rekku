@@ -7,19 +7,9 @@ enum AgentPanelActionRunner {
     let request: BackgroundActionRequest
     switch action {
     case .approve(let agent, let requestID, let label):
-      request = BackgroundActionRequest(
-        agent: agent,
-        label: label,
-        failureVerb: "allow",
-        message: .approve(Approve(id: 0, action: .makeULID(), agent: agent, request: requestID)),
-        resolvesRequest: requestID)
+      request = .approve(agent: agent, request: requestID, label: label)
     case .deny(let agent, let requestID, let label):
-      request = BackgroundActionRequest(
-        agent: agent,
-        label: label,
-        failureVerb: "deny",
-        message: .deny(Deny(id: 0, action: .makeULID(), agent: agent, request: requestID)),
-        resolvesRequest: requestID)
+      request = .deny(agent: agent, request: requestID, label: label)
     }
     await LiveServices.shared.backgroundActions.sendFromLiveActivity(request)
   }

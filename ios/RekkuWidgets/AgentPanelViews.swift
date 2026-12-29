@@ -20,8 +20,8 @@ struct AgentPanelLockScreenView: View {
     .padding(.vertical, 14)
     .foregroundStyle(Theme.strong)
     .panelStale(isStale)
-    // The system cuts off a lock-screen panel above 160 points. A header, 3 rows, and "+N more"
-    // fit up to this size.
+    // The system cuts off a lock-screen panel above 160 points. A header, 3 rows (or 2 rows with
+    // the approval bar), and "+N more" fit up to this size.
     .dynamicTypeSize(...DynamicTypeSize.xLarge)
     .widgetURL(state.tapLink.url)
   }
@@ -41,30 +41,31 @@ struct PanelHeader: View {
         .font(.subheadline.weight(.semibold))
         .lineLimit(1)
         .frame(maxWidth: .infinity, alignment: .leading)
-      if !isStale, let awakeUntil, awakeUntil > Date.now {
-        PanelAwakeBadge(until: awakeUntil)
+      if !isStale, let awakeUntil {
+        let now = Date.now
+        if awakeUntil > now {
+          PanelAwakeBadge(now: now, until: awakeUntil)
+        }
       }
     }
   }
 }
 
-/// Compact keep-awake indicator and live countdown for the panel header.
 struct PanelAwakeBadge: View {
+  let now: Date
   let until: Date
 
-  /// Room for "1:59:59" in caption monospaced digits; live timer texts take all width offered.
-  @ScaledMetric(relativeTo: .caption) private var timerWidth = 48.0
+  /// Room for "23:59:59" in caption monospaced digits; live timer texts take all width offered.
+  @ScaledMetric(relativeTo: .caption) private var timerWidth = 56.0
 
   var body: some View {
-    let now = Date.now
-    let end = max(now, until)
     HStack(spacing: 2) {
       Image(systemName: "cup.and.saucer.fill")
         .imageScale(.small)
         .accessibilityHidden(true)
-      Text(timerInterval: now...end, countsDown: true)
+      Text(timerInterval: now...until, countsDown: true)
         .monospacedDigit()
-        .minimumScaleFactor(0.85)
+        .minimumScaleFactor(0.8)
         .multilineTextAlignment(.trailing)
         .frame(width: timerWidth, alignment: .trailing)
     }
@@ -73,17 +74,20 @@ struct PanelAwakeBadge: View {
     .lineLimit(1)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(
-      Text("Keeping Mac awake for \(Text(timerInterval: now...end, countsDown: true))"))
+      Text("Keeping Mac awake for \(Text(timerInterval: now...until, countsDown: true))"))
   }
 }
 
 struct PanelRowList: View {
   let rows: [PanelRow]
-  let more: Int
+  let more: Int?
 
   var body: some View {
     let firstApprovalIndex = rows.firstIndex { $0.status == .waiting && $0.request != nil }
-    let items = rows.enumerated().map { index, row in
+    let visibleRows = Self.visibleRows(from: rows, firstApprovalIndex: firstApprovalIndex)
+    let visibleApprovalIndex = visibleRows.firstIndex { $0.status == .waiting && $0.request != nil }
+    let effectiveMore = more.map { $0 + (rows.count - visibleRows.count) } ?? 0
+    let items = visibleRows.enumerated().map { index, row in
       PanelRowItem(
         id: row.agent.rawValue.isEmpty ? "row-\(index)" : row.agent.rawValue,
         index: index,
@@ -91,11 +95,11 @@ struct PanelRowList: View {
     }
     VStack(alignment: .leading, spacing: 2) {
       ForEach(items) { item in
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
           Link(destination: PanelLink(agent: item.row.agent).url) {
             PanelRowView(row: item.row)
           }
-          if item.index == firstApprovalIndex, let request = item.row.request {
+          if item.index == visibleApprovalIndex, let request = item.row.request {
             PanelApprovalBar(
               agent: item.row.agent,
               request: request,
@@ -104,12 +108,20 @@ struct PanelRowList: View {
           }
         }
       }
-      if more > 0 {
-        Text("+\(more) more")
+      if effectiveMore > 0 {
+        Text("+\(effectiveMore) more")
           .font(.footnote)
           .foregroundStyle(Theme.muted)
       }
     }
+  }
+
+  private static func visibleRows(from rows: [PanelRow], firstApprovalIndex: Int?) -> [PanelRow] {
+    guard let firstApprovalIndex, rows.count > 2 else { return rows }
+    if firstApprovalIndex < 2 {
+      return Array(rows.prefix(2))
+    }
+    return [rows[0], rows[firstApprovalIndex]]
   }
 }
 
@@ -140,7 +152,7 @@ struct PanelApprovalBar: View {
           .font(.caption.weight(.semibold))
           .foregroundStyle(Theme.failure)
           .padding(.horizontal, 10)
-          .padding(.vertical, 4)
+          .padding(.vertical, 5)
           .background(Theme.background, in: .capsule)
           .overlay {
             Capsule()
@@ -149,22 +161,23 @@ struct PanelApprovalBar: View {
           .clipShape(.capsule)
       }
       .buttonStyle(.plain)
+      .accessibilityLabel("Deny \(label)")
       Button(intent: ApproveRequestIntent(agent: agent, request: request, label: label)) {
         Text("Allow")
           .font(.caption.weight(.semibold))
           .foregroundStyle(Theme.onAccent)
           .padding(.horizontal, 10)
-          .padding(.vertical, 4)
+          .padding(.vertical, 5)
           .background(Theme.accent, in: .capsule)
           .clipShape(.capsule)
       }
       .buttonStyle(.plain)
+      .accessibilityLabel("Allow \(label)")
     }
   }
 }
 
-/// One agent: status, project, branch, compact status or progress hint, and the time in this
-/// status. It shows no title, because anybody can read the lock screen.
+/// Omits the title because the lock screen is visible to others.
 struct PanelRowView: View {
   let row: PanelRow
 
@@ -175,34 +188,42 @@ struct PanelRowView: View {
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
-      Image(systemName: row.panelSymbolName)
-        .foregroundStyle(row.panelColor)
-        .frame(width: symbolWidth)
-        .accessibilityLabel(row.panelAccessibilityLabel)
-      Text(row.project)
-        .fontWeight(row.status == .waiting ? .semibold : .regular)
-        .foregroundStyle(Theme.strong)
-        .layoutPriority(1)
-      Text(row.branch)
-        .foregroundStyle(Theme.muted)
-        .layoutPriority(1)
-      if row.status == .waiting, let tag = row.panelTag {
-        PanelStatusTag(text: tag, color: row.panelColor)
-      } else if row.status == .working, row.hasProgress {
-        PanelProgressHint(added: row.added, deleted: row.deleted, subagents: row.subagents)
+      HStack(alignment: .firstTextBaseline, spacing: 6) {
+        Image(systemName: row.panelSymbolName)
+          .foregroundStyle(row.panelColor)
+          .frame(width: symbolWidth)
+          .layoutPriority(2)
+          .accessibilityLabel(row.panelAccessibilityLabel)
+        Text(row.project)
+          .fontWeight(row.status == .waiting ? .semibold : .regular)
+          .foregroundStyle(Theme.strong)
+          .layoutPriority(1)
+        if !row.branch.isEmpty {
+          Text(row.branch)
+            .foregroundStyle(Theme.muted)
+        }
+        if row.status == .waiting, let tag = row.panelTag {
+          PanelStatusTag(text: tag, color: row.panelColor)
+            .layoutPriority(2)
+        } else if row.status == .working, row.hasProgress {
+          PanelProgressHint(added: row.added, deleted: row.deleted, subagents: row.subagents)
+            .layoutPriority(2)
+        }
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
       if let since = row.since {
-        // A live time text takes all the width that it gets, and it changes its width each
-        // minute. So it gets a fixed minimum and the names get the rest.
+        // Live time text takes all width offered and changes width each minute, so fix its width.
         Text(
           .currentDate,
           format: .agentRunTime(since: Date(timeIntervalSince1970: TimeInterval(since)))
         )
         .font(.footnote)
         .monospacedDigit()
+        .minimumScaleFactor(0.85)
         .foregroundStyle(row.status == .waiting ? row.panelColor : Theme.muted)
         .multilineTextAlignment(.trailing)
-        .frame(minWidth: timeWidth, maxWidth: .infinity, alignment: .trailing)
+        .frame(width: timeWidth, alignment: .trailing)
+        .layoutPriority(2)
       }
     }
     .font(.subheadline)
@@ -212,7 +233,6 @@ struct PanelRowView: View {
   }
 }
 
-/// Short non-private waiting tag shown inline in a panel row.
 struct PanelStatusTag: View {
   let text: LocalizedStringResource
   let color: Color
@@ -228,7 +248,6 @@ struct PanelStatusTag: View {
   }
 }
 
-/// Compact diff counts and active subagent count for a working panel row.
 struct PanelProgressHint: View {
   let added: Int?
   let deleted: Int?
@@ -262,18 +281,13 @@ struct PanelProgressHint: View {
   }
 }
 
-/// Dynamic Island, compact leading: the mark and the waiting count, or only the mark during
-/// post-finish cooldown.
 struct PanelCompactLeading: View {
   let waiting: Int
   let working: Int
   let done: Int
 
-  private var isDoneOnly: Bool {
-    waiting == 0 && working == 0 && done > 0
-  }
-
   var body: some View {
+    let isDoneOnly = PanelState.isDoneOnly(waiting: waiting, working: working, done: done)
     HStack(spacing: 4) {
       RekkuMark(lineWidth: 1.5)
         .frame(width: 20, height: 20)
@@ -289,20 +303,15 @@ struct PanelCompactLeading: View {
   }
 }
 
-/// Dynamic Island, compact trailing: the working count, or the done count during post-finish
-/// cooldown.
 struct PanelCompactTrailing: View {
   let waiting: Int
   let working: Int
   let done: Int
 
-  private var isDoneOnly: Bool {
-    waiting == 0 && working == 0 && done > 0
-  }
-
   var body: some View {
+    let isDoneOnly = PanelState.isDoneOnly(waiting: waiting, working: working, done: done)
     HStack(spacing: 4) {
-      Image(systemName: isDoneOnly ? "checkmark.circle.fill" : AgentStatus.working.symbolName)
+      Image(systemName: isDoneOnly ? AgentStatus.done.symbolName : AgentStatus.working.symbolName)
         .foregroundStyle(isDoneOnly ? AgentStatus.done.color : AgentStatus.working.color)
       Text(isDoneOnly ? done : working, format: .number)
         .fontWeight(.semibold)
@@ -314,8 +323,6 @@ struct PanelCompactTrailing: View {
   }
 }
 
-/// Dynamic Island, minimal: the waiting count, else a working dot, else a done checkmark, else the
-/// mark.
 struct PanelMinimal: View {
   let waiting: Int
   let working: Int
@@ -334,7 +341,7 @@ struct PanelMinimal: View {
           .fill(AgentStatus.working.color)
           .frame(width: 8, height: 8)
       } else if done > 0 {
-        Image(systemName: "checkmark.circle.fill")
+        Image(systemName: AgentStatus.done.symbolName)
           .foregroundStyle(AgentStatus.done.color)
       } else {
         RekkuMark(lineWidth: 1.5)
@@ -377,6 +384,10 @@ extension PanelState {
       return PanelLink(agent: first.agent)
     }
     return .agents
+  }
+
+  static func isDoneOnly(waiting: Int, working: Int, done: Int) -> Bool {
+    waiting == 0 && working == 0 && done > 0
   }
 
   static func needYou(_ count: Int) -> String {

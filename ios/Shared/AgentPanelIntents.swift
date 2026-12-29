@@ -10,6 +10,7 @@ enum AgentPanelAction: Sendable {
 struct ApproveRequestIntent: LiveActivityIntent {
   static let title: LocalizedStringResource = "Allow Request"
   static let openAppWhenRun: Bool = false
+  static let isDiscoverable: Bool = false
   static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
   @Parameter(title: "Agent")
@@ -42,6 +43,7 @@ struct ApproveRequestIntent: LiveActivityIntent {
 struct DenyRequestIntent: LiveActivityIntent {
   static let title: LocalizedStringResource = "Deny Request"
   static let openAppWhenRun: Bool = false
+  static let isDiscoverable: Bool = false
   static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 
   @Parameter(title: "Agent")

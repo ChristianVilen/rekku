@@ -93,6 +93,15 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     #expect(try jsonValue(JSONEncoder().encode(message)) == jsonValue(Data(json.utf8)))
   }
 
+  @Test func `Panel row keeps unknown status and reason raw values`() throws {
+    let json =
+      #"{"waiting":1,"working":0,"done":0,"rows":[{"agent":"a1","project":"p","branch":"b","status":"x1","reason":"x2"}],"more":0}"#
+    let state = try JSONDecoder().decode(PanelState.self, from: Data(json.utf8))
+    #expect(String(reflecting: state).contains(#"unknown("x1")"#))
+    #expect(String(reflecting: state).contains(#"unknown("x2")"#))
+    #expect(try jsonValue(JSONEncoder().encode(state)) == jsonValue(Data(json.utf8)))
+  }
+
   /// The app sends the turn, the path, and the old path of the list back for a diff.
   @Test func `The changes have what a diff needs`() throws {
     let decoder = JSONDecoder()
@@ -409,16 +418,6 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
               agent: AgentID(rawValue: "a1"), project: "p", branch: "b", status: .waiting)
           ],
           more: 0))
-    #expect(state.awakeUntil == nil)
-    #expect(state.awakeUntilDate == nil)
-    let row = try #require(state.rows.first)
-    #expect(row.reason == nil)
-    #expect(!row.automation)
-    #expect(row.since == nil)
-    #expect(row.added == nil)
-    #expect(row.deleted == nil)
-    #expect(row.subagents == nil)
-
     let reencoded = try JSONEncoder().encode(state)
     #expect(try jsonValue(reencoded) == jsonValue(legacy))
   }

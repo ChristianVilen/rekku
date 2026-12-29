@@ -7,16 +7,20 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
-	apnsProdHost    = "https://api.push.apple.com"
-	apnsSandboxHost = "https://api.sandbox.push.apple.com"
-	jwtCacheTTL     = 45 * time.Minute
-	httpTimeout     = 10 * time.Second
+	apnsProdHost        = "https://api.push.apple.com"
+	apnsSandboxHost     = "https://api.sandbox.push.apple.com"
+	jwtCacheTTL         = 45 * time.Minute
+	httpTimeout         = 10 * time.Second
+	maxAPNsPayloadBytes = 4096
+	maxCollapseIDBytes  = 64
 )
 
 // Notification is the alert sent to a paired device.
@@ -38,11 +42,13 @@ type Notification struct {
 // Client sends APNs push notifications over HTTP/2 using ES256 JWT auth.
 // It is safe for concurrent use.
 type Client struct {
-	key        *ecdsa.PrivateKey
-	keyID      string
-	teamID     string
-	topic      string
-	httpClient *http.Client
+	key         *ecdsa.PrivateKey
+	keyID       string
+	teamID      string
+	topic       string
+	httpClient  *http.Client
+	prodHost    string
+	sandboxHost string
 
 	mu            sync.Mutex
 	cachedJWT     string
@@ -53,10 +59,12 @@ type Client struct {
 // and bundle topic.
 func NewClient(key *ecdsa.PrivateKey, keyID, teamID, topic string) *Client {
 	return &Client{
-		key:    key,
-		keyID:  keyID,
-		teamID: teamID,
-		topic:  topic,
+		key:         key,
+		keyID:       keyID,
+		teamID:      teamID,
+		topic:       topic,
+		prodHost:    apnsProdHost,
+		sandboxHost: apnsSandboxHost,
 		httpClient: &http.Client{
 			Transport: &http.Transport{
 				ForceAttemptHTTP2: true,
@@ -97,19 +105,17 @@ type apnsErrorBody struct {
 	Reason string `json:"reason"`
 }
 
-const maxCollapseIDBytes = 64
-
 // Send posts a push notification to APNs for deviceToken. Use isInvalidToken
 // on the error to find out whether APNs rejected the token.
 func (c *Client) Send(ctx context.Context, deviceToken string, sandbox bool, n Notification) error {
 	aps := apnsAPS{
 		Alert: apnsAlert{
-			Title:    n.Title,
+			Title:    capRunes(n.Title, maxPushTextRunes),
 			Subtitle: n.Subtitle,
 			Body:     n.Body,
 		},
 		Sound:             "default",
-		ThreadID:          n.ThreadID,
+		ThreadID:          capRunes(n.ThreadID, maxPushTextRunes),
 		Category:          n.Category,
 		InterruptionLevel: "active",
 	}
@@ -119,23 +125,70 @@ func (c *Client) Send(ctx context.Context, deviceToken string, sandbox bool, n N
 	if n.Passive {
 		aps.InterruptionLevel = "passive"
 	}
-	header := http.Header{}
-	header.Set("apns-topic", c.topic)
-	header.Set("apns-push-type", "alert")
-	header.Set("apns-priority", "10")
-	if n.CollapseID != "" {
-		cid := n.CollapseID
-		if len(cid) > maxCollapseIDBytes {
-			cid = cid[:maxCollapseIDBytes]
-		}
-		header.Set("apns-collapse-id", cid)
-	}
-	_, err := c.post(ctx, deviceHost(sandbox)+"/3/device/"+deviceToken, header, apnsPayload{
+	payload := apnsPayload{
 		APS:     aps,
 		Agent:   n.Agent,
 		Request: n.Request,
-	})
+	}
+	body, err := fitAlertPayload(payload)
+	if err != nil {
+		return err
+	}
+	header := http.Header{}
+	header.Set("apns-topic", c.topic)
+	header.Set("apns-push-type", "alert")
+	priority := "10"
+	if n.Passive && n.Silent {
+		priority = "5"
+	}
+	header.Set("apns-priority", priority)
+	if n.CollapseID != "" {
+		header.Set("apns-collapse-id", capUTF8Bytes(n.CollapseID, maxCollapseIDBytes))
+	}
+	_, err = c.postBytes(ctx, c.deviceHost(sandbox)+"/3/device/"+deviceToken, header, body)
 	return err
+}
+
+func fitAlertPayload(p apnsPayload) ([]byte, error) {
+	body, err := json.Marshal(p)
+	if err != nil || len(body) <= maxAPNsPayloadBytes {
+		return body, err
+	}
+	for _, field := range []*string{&p.APS.Alert.Body, &p.APS.Alert.Subtitle, &p.APS.Alert.Title, &p.APS.ThreadID} {
+		for len(body) > maxAPNsPayloadBytes && *field != "" {
+			*field = shrinkRunes(*field)
+			body, err = json.Marshal(p)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(body) > maxAPNsPayloadBytes {
+		return nil, errors.New("APNs alert payload exceeds 4096 bytes")
+	}
+	return body, nil
+}
+
+func capUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || s == "" {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func shrinkRunes(s string) string {
+	r := []rune(s)
+	if len(r) <= 2 {
+		return ""
+	}
+	return string(r[:len(r)/2]) + "…"
 }
 
 func (c *Client) jwt(now time.Time) (string, error) {

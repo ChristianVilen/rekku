@@ -654,27 +654,22 @@ func (c *Client) sendAction(ctx context.Context, p *pending) (variant, error) {
 	}
 }
 
-// liveState returns the live state of an agent, from an open chat or from
-// Chasm.
-func (c *Client) liveState(ctx context.Context, agent string) (*live, error) {
+// subscribeOnce subscribes to topic, returns the first value extract yields,
+// and unsubscribes before returning.
+func subscribeOnce[T any](ctx context.Context, c *Client, topic any, extract func(variant) (T, bool)) (T, error) {
+	var zero T
 	c.mu.Lock()
-	for chat := range c.chats {
-		if chat.agent == agent && chat.view.state != nil {
-			defer c.mu.Unlock()
-			return chat.view.state, nil
-		}
-	}
 	if c.proc == nil {
 		c.mu.Unlock()
-		return nil, unavailable("The connection to Chasm was lost.")
+		return zero, unavailable("The connection to Chasm was lost.")
 	}
 	proc := c.proc
-	ch := make(chan *live, 1)
-	id := c.subscribeLocked(LiveTopic(agent), subscription{
+	ch := make(chan T, 1)
+	id := c.subscribeLocked(topic, subscription{
 		apply: func(msg variant) bool {
-			if l := liveOf(msg, c.log); l != nil {
+			if val, ok := extract(msg); ok {
 				select {
-				case ch <- l:
+				case ch <- val:
 				default:
 				}
 			}
@@ -691,16 +686,33 @@ func (c *Client) liveState(ctx context.Context, agent string) (*live, error) {
 		}
 	}()
 	select {
-	case l, ok := <-ch:
+	case val, ok := <-ch:
 		if !ok {
-			return nil, errRefused
+			return zero, errRefused
 		}
-		return l, nil
+		return val, nil
 	case <-proc.ended:
-		return nil, unavailable("The connection to Chasm was lost.")
+		return zero, unavailable("The connection to Chasm was lost.")
 	case <-ctx.Done():
-		return nil, unavailable("Chasm did not answer in time.")
+		return zero, unavailable("Chasm did not answer in time.")
 	}
+}
+
+// liveState returns the live state of an agent, from an open chat or from
+// Chasm.
+func (c *Client) liveState(ctx context.Context, agent string) (*live, error) {
+	c.mu.Lock()
+	for chat := range c.chats {
+		if chat.agent == agent && chat.view.state != nil {
+			defer c.mu.Unlock()
+			return chat.view.state, nil
+		}
+	}
+	c.mu.Unlock()
+	return subscribeOnce(ctx, c, LiveTopic(agent), func(msg variant) (*live, bool) {
+		l := liveOf(msg, c.log)
+		return l, l != nil
+	})
 }
 
 // fetchContent gets a part of the content of an item.

@@ -7,18 +7,23 @@ import os
 
 private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "push")
 
+enum NotificationUserInfoKey {
+  static let agent = "agent"
+  static let request = "request"
+}
+
 enum NotificationActionCategory {
   static let approval = "REKKU_APPROVAL"
   static let approvalSimple = "REKKU_APPROVAL_SIMPLE"
   static let question = "REKKU_QUESTION"
   static let done = "REKKU_DONE"
 
-  enum Action {
-    static let allow = "REKKU_ACTION_ALLOW"
-    static let deny = "REKKU_ACTION_DENY"
-    static let denyReason = "REKKU_ACTION_DENY_REASON"
-    static let answer = "REKKU_ACTION_ANSWER"
-    static let reply = "REKKU_ACTION_REPLY"
+  enum Action: String {
+    case allow = "REKKU_ACTION_ALLOW"
+    case deny = "REKKU_ACTION_DENY"
+    case denyReason = "REKKU_ACTION_DENY_REASON"
+    case answer = "REKKU_ACTION_ANSWER"
+    case reply = "REKKU_ACTION_REPLY"
   }
 }
 
@@ -112,27 +117,27 @@ final class PushManager {
 
   static func registerNotificationCategories() {
     let allow = UNNotificationAction(
-      identifier: NotificationActionCategory.Action.allow,
+      identifier: NotificationActionCategory.Action.allow.rawValue,
       title: "Allow",
       options: [.authenticationRequired])
     let deny = UNNotificationAction(
-      identifier: NotificationActionCategory.Action.deny,
+      identifier: NotificationActionCategory.Action.deny.rawValue,
       title: "Deny",
       options: [.authenticationRequired, .destructive])
     let denyReason = UNTextInputNotificationAction(
-      identifier: NotificationActionCategory.Action.denyReason,
+      identifier: NotificationActionCategory.Action.denyReason.rawValue,
       title: "Deny with reason…",
       options: [.authenticationRequired, .destructive],
       textInputButtonTitle: "Deny",
       textInputPlaceholder: "Reason")
     let answer = UNTextInputNotificationAction(
-      identifier: NotificationActionCategory.Action.answer,
+      identifier: NotificationActionCategory.Action.answer.rawValue,
       title: "Reply…",
       options: [.authenticationRequired],
       textInputButtonTitle: "Send",
       textInputPlaceholder: "Answer")
     let reply = UNTextInputNotificationAction(
-      identifier: NotificationActionCategory.Action.reply,
+      identifier: NotificationActionCategory.Action.reply.rawValue,
       title: "Reply…",
       options: [.authenticationRequired],
       textInputButtonTitle: "Send",
@@ -341,75 +346,82 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
   private nonisolated static func backgroundActionRequest(
     for response: UNNotificationResponse
   ) -> BackgroundActionRequest? {
+    guard let action = NotificationActionCategory.Action(rawValue: response.actionIdentifier) else {
+      return nil
+    }
     let notification = response.notification
     let agent = Self.agent(of: notification)
     let request = Self.request(of: notification)
     let title = notification.request.content.title
-    let label = title.isEmpty ? "Rekku" : title
     let userText = (response as? UNTextInputNotificationResponse)?.userText
       .trimmingCharacters(in: .whitespacesAndNewlines)
 
-    switch response.actionIdentifier {
-    case NotificationActionCategory.Action.allow:
-      guard let agent, let request else { return nil }
-      return BackgroundActionRequest(
-        agent: agent,
-        label: label,
-        failureVerb: "allow",
-        message: .approve(Approve(id: 0, action: .makeULID(), agent: agent, request: request)),
-        resolvesRequest: request)
-    case NotificationActionCategory.Action.deny:
-      guard let agent, let request else { return nil }
-      return BackgroundActionRequest(
-        agent: agent,
-        label: label,
-        failureVerb: "deny",
-        message: .deny(Deny(id: 0, action: .makeULID(), agent: agent, request: request)),
-        resolvesRequest: request)
-    case NotificationActionCategory.Action.denyReason:
-      guard let agent, let request else { return nil }
-      let reason = userText?.isEmpty == false ? userText : nil
-      return BackgroundActionRequest(
-        agent: agent,
-        label: label,
-        failureVerb: "deny",
-        message: .deny(
-          Deny(id: 0, action: .makeULID(), agent: agent, request: request, reason: reason)),
-        resolvesRequest: request)
-    case NotificationActionCategory.Action.answer:
-      guard let agent, let request, let text = userText, !text.isEmpty else { return nil }
-      return BackgroundActionRequest(
-        agent: agent,
-        label: label,
-        failureVerb: "send answer",
-        message: .answer(
-          Answer(
-            id: 0, action: .makeULID(), agent: agent, request: request,
-            answers: [QuestionAnswer(labels: [], text: text)])),
-        resolvesRequest: nil)
-    case NotificationActionCategory.Action.reply:
-      guard let agent, let text = userText, !text.isEmpty else { return nil }
-      return BackgroundActionRequest(
-        agent: agent,
-        label: label,
-        failureVerb: "send reply",
-        message: .prompt(
-          Prompt(id: 0, action: .makeULID(), agent: agent, text: text, mode: .steer)),
-        resolvesRequest: nil)
-    default:
+    guard let agent else {
+      logger.warning(
+        "Dropped notification action \(action.rawValue, privacy: .public): missing agent.")
       return nil
+    }
+
+    switch action {
+    case .allow:
+      guard let request else {
+        logger.warning(
+          "Dropped notification action \(action.rawValue, privacy: .public): missing request.")
+        return nil
+      }
+      return .approve(agent: agent, request: request, label: title)
+    case .deny:
+      guard let request else {
+        logger.warning(
+          "Dropped notification action \(action.rawValue, privacy: .public): missing request.")
+        return nil
+      }
+      return .deny(agent: agent, request: request, label: title)
+    case .denyReason:
+      guard let request else {
+        logger.warning(
+          "Dropped notification action \(action.rawValue, privacy: .public): missing request.")
+        return nil
+      }
+      let reason = userText?.isEmpty == false ? userText : nil
+      return .deny(agent: agent, request: request, label: title, reason: reason)
+    case .answer:
+      guard let request else {
+        logger.warning(
+          "Dropped notification action \(action.rawValue, privacy: .public): missing request.")
+        return nil
+      }
+      guard let text = userText, !text.isEmpty else {
+        logger.warning(
+          "Dropped notification action \(action.rawValue, privacy: .public): empty answer text.")
+        return nil
+      }
+      return .answer(agent: agent, request: request, label: title, text: text)
+    case .reply:
+      guard let text = userText, !text.isEmpty else {
+        logger.warning(
+          "Dropped notification action \(action.rawValue, privacy: .public): empty reply text.")
+        return nil
+      }
+      return .reply(agent: agent, label: title, text: text)
     }
   }
 
   private nonisolated static func agent(of notification: UNNotification) -> AgentID? {
-    guard let id = notification.request.content.userInfo["agent"] as? String, !id.isEmpty else {
+    guard
+      let id = notification.request.content.userInfo[NotificationUserInfoKey.agent] as? String,
+      !id.isEmpty
+    else {
       return nil
     }
     return AgentID(rawValue: id)
   }
 
   private nonisolated static func request(of notification: UNNotification) -> RequestID? {
-    guard let id = notification.request.content.userInfo["request"] as? String, !id.isEmpty else {
+    guard
+      let id = notification.request.content.userInfo[NotificationUserInfoKey.request] as? String,
+      !id.isEmpty
+    else {
       return nil
     }
     return RequestID(rawValue: id)

@@ -31,14 +31,10 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 		st.AwakeUntil = awakeUntil
 	}
 	shown := make([]protocol.PanelRow, 0, len(agents)+len(automations))
+	byAgent := make(map[string]int, len(agents))
 	for _, a := range agents {
 		switch a.Status {
-		case protocol.AgentWaiting:
-			st.Waiting++
-		case protocol.AgentWorking:
-			st.Working++
-		case protocol.AgentDone:
-			st.Done++
+		case protocol.AgentWaiting, protocol.AgentWorking, protocol.AgentDone:
 		default:
 			continue
 		}
@@ -58,6 +54,9 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 			row.Deleted = a.Deleted
 			row.Subagents = len(a.Subagents)
 		}
+		if row.Agent != "" {
+			byAgent[row.Agent] = len(shown)
+		}
 		shown = append(shown, row)
 	}
 	for _, run := range automations {
@@ -67,23 +66,21 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 		if run.Kind == protocol.AutomationFailed && run.Seen {
 			continue
 		}
-		st.Waiting++
 		agentID, branch, request, summary := "", "", "", ""
 		var chatReason protocol.AgentReason
 		if run.Chat != nil {
 			agentID = run.Chat.Agent
 			branch = run.Chat.Branch
 			chatReason = run.Chat.Reason
-			if run.Kind == protocol.AutomationAsks && run.Chat.Reason == protocol.ReasonApproval && run.Chat.OpenRequestID != "" {
-				request = run.Chat.OpenRequestID
-				summary = capRunes(cleanOpenRequest(run.Chat.OpenRequest, protocol.ReasonApproval), maxPanelRequestSummary)
+			if run.Kind == protocol.AutomationAsks {
+				request, summary = panelApproval(*run.Chat)
 			}
 		}
 		reason := chatReason
 		if run.Kind == protocol.AutomationFailed {
 			reason = cmp.Or(chatReason, protocol.ReasonTurnFailed)
 		}
-		shown = append(shown, protocol.PanelRow{
+		row := protocol.PanelRow{
 			Agent:          agentID,
 			Project:        run.Project,
 			Branch:         cmp.Or(branch, "Automation"),
@@ -93,7 +90,25 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 			Since:          optionalInt64(run.At),
 			Request:        request,
 			RequestSummary: summary,
-		})
+		}
+		if agentID != "" {
+			if idx, exists := byAgent[agentID]; exists {
+				shown[idx] = mergePanelRow(shown[idx], row)
+				continue
+			}
+			byAgent[agentID] = len(shown)
+		}
+		shown = append(shown, row)
+	}
+	for _, row := range shown {
+		switch row.Status {
+		case protocol.AgentWaiting:
+			st.Waiting++
+		case protocol.AgentWorking:
+			st.Working++
+		case protocol.AgentDone:
+			st.Done++
+		}
 	}
 	slices.SortStableFunc(shown, func(a, b protocol.PanelRow) int {
 		if c := cmp.Compare(panelStatusOrder[a.Status], panelStatusOrder[b.Status]); c != 0 {
@@ -108,12 +123,47 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 	n := min(len(shown), maxPanelRows)
 	st.Rows = make([]protocol.PanelRow, n)
 	copy(st.Rows, shown[:n])
+	hasSummary := false
+	for i := range st.Rows {
+		if !hasSummary && st.Rows[i].Status == protocol.AgentWaiting && st.Rows[i].Request != "" {
+			hasSummary = true
+			continue
+		}
+		st.Rows[i].RequestSummary = ""
+	}
 	st.More = len(shown) - n
 	return st
 }
 
+// mergePanelRow keeps the more informative entry when an automation run and an
+// agent row share the same chat agent ID.
+func mergePanelRow(existing, auto protocol.PanelRow) protocol.PanelRow {
+	if existing.Status != protocol.AgentWaiting {
+		if auto.Branch == "Automation" && existing.Branch != "" {
+			auto.Branch = existing.Branch
+		}
+		if auto.Since == 0 {
+			auto.Since = existing.Since
+		}
+		return auto
+	}
+	if existing.Request == "" && auto.Request != "" {
+		if auto.Branch == "Automation" && existing.Branch != "" {
+			auto.Branch = existing.Branch
+		}
+		if auto.Since == 0 {
+			auto.Since = existing.Since
+		}
+		return auto
+	}
+	if existing.Reason == "" {
+		existing.Reason = auto.Reason
+	}
+	return existing
+}
+
 func panelApproval(a protocol.Agent) (request, summary string) {
-	if a.Status == protocol.AgentWaiting && a.Reason == protocol.ReasonApproval && a.OpenRequestID != "" {
+	if a.Reason == protocol.ReasonApproval && a.OpenRequestID != "" {
 		return a.OpenRequestID, capRunes(cleanOpenRequest(a.OpenRequest, protocol.ReasonApproval), maxPanelRequestSummary)
 	}
 	return "", ""
@@ -133,7 +183,6 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// panelStartAlert builds the APNs alert required by push-to-start.
 func panelStartAlert(st protocol.PanelState) apnsAlert {
 	if st.Waiting+st.Working+st.Done == 1 && len(st.Rows) == 1 {
 		row := st.Rows[0]

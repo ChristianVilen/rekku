@@ -31,17 +31,31 @@ const idleTimeout = 2 * time.Minute
 
 // Server is the HTTPS server on the tailnet.
 type Server struct {
-	ts         *tsnet.Server
-	lc         *local.Client
-	ln         net.Listener
-	http       *http.Server
-	store      *pair.Store
-	hub        *Hub
-	previews   *previews
-	act        func(context.Context, protocol.ClientMessage) error
-	host       string
-	owner      tailcfg.UserID
-	ownerLogin string
+	ts            *tsnet.Server
+	lc            *local.Client
+	ln            net.Listener
+	http          *http.Server
+	store         *pair.Store
+	hub           *Hub
+	previews      *previews
+	act           func(context.Context, protocol.ClientMessage) error
+	actionSemOnce sync.Once
+	actionSem     chan struct{}
+	host          string
+	owner         tailcfg.UserID
+	ownerLogin    string
+}
+
+func (s *Server) acquireActionSlot() (release func(), ok bool) {
+	s.actionSemOnce.Do(func() {
+		s.actionSem = make(chan struct{}, maxRequests)
+	})
+	select {
+	case s.actionSem <- struct{}{}:
+		return func() { <-s.actionSem }, true
+	default:
+		return nil, false
+	}
 }
 
 // Start joins the tailnet as the device rekku, with the tsnet state in dir,

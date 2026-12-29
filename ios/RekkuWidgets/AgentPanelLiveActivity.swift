@@ -17,7 +17,8 @@ struct AgentPanelLiveActivity: Widget {
       DynamicIsland {
         // The expanded island is at most 160 points high, and its round corners cut off the ends
         // of the last row. So the rows keep away from the sides, the text size stops at Large,
-        // and "+N more" is left out: the counts in the header already show the other agents.
+        // `PanelRowList` caps rows at 2 when an approval bar is shown, and "+N more" is left out:
+        // the counts in the header already show the other agents.
         DynamicIslandExpandedRegion(.center) {
           PanelHeader(
             summary: context.state.summary,
@@ -29,7 +30,7 @@ struct AgentPanelLiveActivity: Widget {
           .dynamicTypeSize(...DynamicTypeSize.large)
         }
         DynamicIslandExpandedRegion(.bottom) {
-          PanelRowList(rows: context.state.rows, more: 0)
+          PanelRowList(rows: context.state.rows, more: nil)
             .padding(.horizontal, 10)
             .foregroundStyle(Theme.strong)
             .panelStale(context.isStale)

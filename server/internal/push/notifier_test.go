@@ -35,7 +35,7 @@ type harness struct {
 	// duringAway runs one time, inside the next away check.
 	duringAway  func()
 	panels      map[string]bool // device ID -> it shows the panel
-	detailFn    func(context.Context, protocol.Agent) PushDetail
+	detailFn    func(context.Context, protocol.Agent) Detail
 	detailCalls int
 
 	mu     sync.Mutex
@@ -71,7 +71,7 @@ func newHarness(t *testing.T, devices ...pair.Device) *harness {
 		},
 		devices:    func() []pair.Device { return slices.Clone(h.devices) },
 		showsPanel: func(id string) bool { return h.panels[id] },
-		detail: func(ctx context.Context, a protocol.Agent) PushDetail {
+		detail: func(ctx context.Context, a protocol.Agent) Detail {
 			h.mu.Lock()
 			h.detailCalls++
 			fn := h.detailFn
@@ -79,7 +79,7 @@ func newHarness(t *testing.T, devices ...pair.Device) *harness {
 			if fn != nil {
 				return fn(ctx, a)
 			}
-			return PushDetail{}
+			return Detail{}
 		},
 		send: func(_ context.Context, d pair.Device, notif Notification) error {
 			kind := "waiting"
@@ -335,12 +335,12 @@ func TestPushBody(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(string(tc.reason), func(t *testing.T) {
 			a := protocol.Agent{Project: "rekku", Reason: tc.reason}
-			got := newNotification(pushWaiting, a, PushDetail{}, testStart)
+			got := newNotification(pushWaiting, a, Detail{}, testStart)
 			if got.Subtitle != tc.plainSubtitle || got.Body != tc.plainBody {
 				t.Errorf("plain = (%q, %q), want (%q, %q)", got.Subtitle, got.Body, tc.plainSubtitle, tc.plainBody)
 			}
 			a.Title = "Fix export"
-			got = newNotification(pushWaiting, a, PushDetail{}, testStart)
+			got = newNotification(pushWaiting, a, Detail{}, testStart)
 			if got.Subtitle != tc.titledSub || got.Body != tc.titledBody {
 				t.Errorf("with title = (%q, %q), want (%q, %q)", got.Subtitle, got.Body, tc.titledSub, tc.titledBody)
 			}
@@ -354,7 +354,7 @@ func TestPushBodyCutsALongTitle(t *testing.T) {
 		{fits, fits},
 		{fits + "ä", strings.Repeat("ä", 199) + "…"},
 	} {
-		got := newNotification(pushDone, protocol.Agent{Project: "rekku", Title: tc.title}, PushDetail{}, testStart)
+		got := newNotification(pushDone, protocol.Agent{Project: "rekku", Title: tc.title}, Detail{}, testStart)
 		if got.Subtitle != "Done" || got.Body != tc.want {
 			t.Errorf("done = (%q, %q), want (%q, %q)", got.Subtitle, got.Body, "Done", tc.want)
 		}
@@ -386,7 +386,7 @@ func TestPushTextOfAWorktree(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := newNotification(tc.kind, tc.agent, PushDetail{}, testStart)
+			got := newNotification(tc.kind, tc.agent, Detail{}, testStart)
 			if got.Title != tc.title || got.Subtitle != tc.subtitle || got.Body != tc.body {
 				t.Errorf("text = %q / %q / %q, want %q / %q / %q", got.Title, got.Subtitle, got.Body, tc.title, tc.subtitle, tc.body)
 			}
@@ -1386,7 +1386,7 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 		name     string
 		kind     pushKind
 		agent    protocol.Agent
-		detail   PushDetail
+		detail   Detail
 		title    string
 		subtitle string
 		body     string
@@ -1398,7 +1398,7 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 				Project: "rekku", Branch: "feat", Title: "Fix bug",
 				Reason: protocol.ReasonApproval, OpenRequest: "approve Bash: old",
 			},
-			detail:   PushDetail{RequestDetail: "Bash: go test ./..."},
+			detail:   Detail{RequestDetail: "Bash: go test ./..."},
 			title:    "rekku · feat",
 			subtitle: "Needs approval · Fix bug",
 			body:     "Bash: go test ./...",
@@ -1433,7 +1433,7 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 				Project: "rekku", Branch: "ci", Title: "Workflow",
 				Reason: protocol.ReasonQuestion,
 			},
-			detail:   PushDetail{RequestDetail: "Which runner? (ubuntu-latest / self-hosted)"},
+			detail:   Detail{RequestDetail: "Which runner? (ubuntu-latest / self-hosted)"},
 			title:    "rekku · ci",
 			subtitle: "Question · Workflow",
 			body:     "Which runner? (ubuntu-latest / self-hosted)",
@@ -1445,7 +1445,7 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 				Project: "rekku", Branch: "main", Title: "Refactor",
 				Reason: protocol.ReasonTurnFailed,
 			},
-			detail:   PushDetail{ErrorMessage: "API Error: 529 — Overloaded"},
+			detail:   Detail{ErrorMessage: "API Error: 529 — Overloaded"},
 			title:    "rekku · main",
 			subtitle: "Turn failed · Refactor",
 			body:     "API Error: 529 — Overloaded",
@@ -1457,7 +1457,7 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 				Project: "rekku", Worktree: "new-wt",
 				Reason: protocol.ReasonSetupStopped,
 			},
-			detail:   PushDetail{ErrorMessage: "npm ci failed (exit status: 1)"},
+			detail:   Detail{ErrorMessage: "npm ci failed (exit status: 1)"},
 			title:    "rekku · new-wt",
 			subtitle: "Setup stopped",
 			body:     "npm ci failed (exit status: 1)",
@@ -1472,7 +1472,7 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 			},
 			title:    "rekku · main",
 			subtitle: "Rate limit reached · Big refactor",
-			body:     "Resets at 16:30, then continues",
+			body:     "Resets in 2h 30m, then continues",
 		},
 		{
 			name: "rate limited next day without continues",
@@ -1484,7 +1484,7 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 			},
 			title:    "rekku · main",
 			subtitle: "Rate limit reached",
-			body:     "Resets at Jun 16, 09:05",
+			body:     "Resets at " + time.Unix(nextDayReset, 0).Local().Format("Jan 2, 15:04 MST"),
 		},
 		{
 			name: "done with diff and reply preview",
@@ -1493,7 +1493,7 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 				Project: "rekku", Branch: "feat", Title: "Rich pushes",
 				Added: 42, Deleted: 7,
 			},
-			detail:   PushDetail{ReplyPreview: "Added 3-tier APNs alerts and tests."},
+			detail:   Detail{ReplyPreview: "Added 3-tier APNs alerts and tests."},
 			title:    "rekku · feat",
 			subtitle: "Done · Rich pushes",
 			body:     "+42 -7 · Added 3-tier APNs alerts and tests.",
@@ -1524,7 +1524,7 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 			agent: protocol.Agent{
 				Project: "rekku", Branch: "feat",
 			},
-			detail:   PushDetail{ReplyPreview: "All tests pass."},
+			detail:   Detail{ReplyPreview: "All tests pass."},
 			title:    "rekku · feat",
 			subtitle: "Done",
 			body:     "All tests pass.",
@@ -1535,11 +1535,22 @@ func TestFormatThreeTierNotifications(t *testing.T) {
 			agent: protocol.Agent{
 				Project: "rekku", Branch: "feat",
 				Reason:      protocol.ReasonApproval,
-				OpenRequest: strings.Repeat("å", maxTitleLength+10),
+				OpenRequest: strings.Repeat("å", maxPushTextRunes+10),
 			},
 			title:    "rekku · feat",
 			subtitle: "Needs approval",
-			body:     strings.Repeat("å", maxTitleLength-1) + "…",
+			body:     strings.Repeat("å", maxPushTextRunes-1) + "…",
+		},
+		{
+			name: "secrets scrubbed from detail",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "feat", Reason: protocol.ReasonApproval,
+			},
+			detail:   Detail{RequestDetail: "Bash: curl -H \"Authorization: Bearer sk-1234567890\" https://u:p@api.example/x?token=secret"},
+			title:    "rekku · feat",
+			subtitle: "Needs approval",
+			body:     `Bash: curl -H "Authorization: [redacted]" https://api.example/x`,
 		},
 	}
 
@@ -1559,8 +1570,8 @@ func TestDetailFetchedOnlyWhenPushGoesOut(t *testing.T) {
 		a := phone("A")
 		a.NotifyAlways = false
 		h := newHarness(t, a)
-		h.detailFn = func(_ context.Context, ag protocol.Agent) PushDetail {
-			return PushDetail{RequestDetail: "Bash: go test ./..."}
+		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+			return Detail{RequestDetail: "Bash: go test ./..."}
 		}
 		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
 		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval}})
@@ -1581,8 +1592,8 @@ func TestDetailFetchedOnlyWhenPushGoesOut(t *testing.T) {
 
 	t.Run("not fetched while app active, fetched on disconnect", func(t *testing.T) {
 		h := newHarness(t, phone("A"))
-		h.detailFn = func(_ context.Context, ag protocol.Agent) PushDetail {
-			return PushDetail{ReplyPreview: "All green."}
+		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+			return Detail{ReplyPreview: "All green."}
 		}
 		h.n.SetDeviceActive("A", true)
 		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
@@ -1605,8 +1616,8 @@ func TestDetailFetchedOnlyWhenPushGoesOut(t *testing.T) {
 	t.Run("retry reuses fetched detail without calling detail again", func(t *testing.T) {
 		h := newHarness(t, phone("A"))
 		h.sendErr["A"] = errNetwork
-		h.detailFn = func(_ context.Context, ag protocol.Agent) PushDetail {
-			return PushDetail{ErrorMessage: "API Error: 529 — Overloaded"}
+		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+			return Detail{ErrorMessage: "API Error: 529 — Overloaded"}
 		}
 		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
 		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonTurnFailed}})
@@ -1622,6 +1633,131 @@ func TestDetailFetchedOnlyWhenPushGoesOut(t *testing.T) {
 		}
 		if len(h.notifs) != 1 || h.notifs[0].Subtitle != "Turn failed" || h.notifs[0].Body != "API Error: 529 — Overloaded" {
 			t.Errorf("notif = %+v", h.notifs)
+		}
+	})
+
+	t.Run("capRunes handles non-positive limit", func(t *testing.T) {
+		if got := capRunes("hello", 0); got != "" {
+			t.Errorf("capRunes(0) = %q, want empty", got)
+		}
+		if got := capRunes("hello", -3); got != "" {
+			t.Errorf("capRunes(-3) = %q, want empty", got)
+		}
+	})
+
+	t.Run("stale detail discarded when OpenRequestID changes during fetchDetail", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+			h.n.HandleAgents([]protocol.Agent{{
+				Agent: "a1", Project: "rekku", Branch: "feat",
+				Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+				OpenRequestID: "2:req-new", OpenRequest: "Bash: new command",
+			}})
+			return Detail{RequestDetail: "Bash: old command"}
+		}
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
+		h.n.HandleAgents([]protocol.Agent{{
+			Agent: "a1", Project: "rekku", Branch: "feat",
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+			OpenRequestID: "1:req-old",
+		}})
+		h.runUntil(time.Minute)
+		if len(h.notifs) != 1 || h.notifs[0].Body != "Bash: new command" {
+			t.Errorf("notif = %+v, want fresh request without stale detail", h.notifs)
+		}
+	})
+
+	t.Run("empty detail on live-fetch reason retries instead of caching", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.sendErr["A"] = errNetwork
+		calls := 0
+		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+			calls++
+			if calls == 1 {
+				return Detail{}
+			}
+			return Detail{RequestDetail: "Bash: recovered"}
+		}
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
+		h.n.HandleAgents([]protocol.Agent{{
+			Agent: "a1", Project: "rekku", Branch: "feat",
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:req-1",
+		}})
+		h.runUntil(10 * time.Second)
+		if calls != 1 {
+			t.Fatalf("calls after first try = %d, want 1", calls)
+		}
+		h.sendErr["A"] = nil
+		h.runUntil(time.Minute)
+		if calls != 2 {
+			t.Fatalf("calls after retry = %d, want 2", calls)
+		}
+		if len(h.notifs) != 1 || h.notifs[0].Body != "Bash: recovered" {
+			t.Errorf("notif = %+v", h.notifs)
+		}
+	})
+
+	t.Run("fire preserves fetched detail on held push", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.away = true
+		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+			return Detail{RequestDetail: "Bash: fetched-before-hold"}
+		}
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
+		h.n.HandleAgents([]protocol.Agent{{
+			Agent: "a1", Project: "rekku", Branch: "feat",
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:req-1",
+		}})
+		orig := h.detailFn
+		h.detailFn = func(ctx context.Context, ag protocol.Agent) Detail {
+			h.n.SetDeviceActive("A", true)
+			return orig(ctx, ag)
+		}
+		h.runUntil(20 * time.Second)
+		h.wantSent()
+		h.disconnect("A")
+		h.runUntil(time.Minute)
+		if h.detailCalls != 1 {
+			t.Fatalf("detailCalls = %d, want 1 (should reuse detail from hold)", h.detailCalls)
+		}
+		if len(h.notifs) != 1 || h.notifs[0].Body != "Bash: fetched-before-hold" {
+			t.Errorf("notif = %+v", h.notifs)
+		}
+	})
+
+	t.Run("checkMissed fetches details concurrently and ignores closed notifier", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		var both sync.WaitGroup
+		both.Add(2)
+		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+			both.Done()
+			both.Wait()
+			return Detail{RequestDetail: "Bash: " + ag.Agent}
+		}
+		h.n.HandleAgents([]protocol.Agent{
+			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking},
+			{Agent: "a2", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking},
+		})
+		h.n.HandleAgents([]protocol.Agent{
+			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:r1"},
+			{Agent: "a2", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:r2"},
+		})
+		h.runUntil(10 * time.Second)
+		h.away = true
+		h.runUntil(time.Minute)
+		if len(h.notifs) != 2 {
+			t.Fatalf("got %d notifs, want 2", len(h.notifs))
+		}
+		h.n.Close()
+		h.n.mu.Lock()
+		timer := h.n.missedTimer
+		h.n.mu.Unlock()
+		if timer != nil {
+			t.Errorf("missedTimer should be nil after Close")
 		}
 	})
 }
@@ -1803,6 +1939,40 @@ func TestResetAgentCancelsAutomationChatPush(t *testing.T) {
 		h.wantSent()
 	})
 
+	t.Run("cancels outgoing and held pushes", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.sendErr["A"] = errNetwork
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
+		})
+		h.runUntil(10 * time.Second)
+		h.n.ResetAgent("chat-1")
+		h.n.mu.Lock()
+		outLen := len(h.n.outgoing)
+		h.n.mu.Unlock()
+		if outLen != 0 {
+			t.Fatalf("outgoing after ResetAgent = %d, want 0", outLen)
+		}
+
+		h.sendErr["A"] = nil
+		h.n.SetDeviceActive("A", true)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a2", Run: "r2", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
+		})
+		h.runUntil(20 * time.Second)
+		h.n.ResetAgent("chat-1")
+		h.n.mu.Lock()
+		heldLen := len(h.n.held["A"])
+		h.n.mu.Unlock()
+		if heldLen != 0 {
+			t.Fatalf("held after ResetAgent = %d, want 0", heldLen)
+		}
+		h.disconnect("A")
+		h.runUntil(time.Minute)
+		h.wantSent()
+	})
+
 	t.Run("ends cooldown", func(t *testing.T) {
 		h := newHarness(t, phone("A"))
 		h.n.HandleAutomations(nil)
@@ -1841,7 +2011,7 @@ func TestResetAutomationRun(t *testing.T) {
 		h.wantSent()
 	})
 
-	t.Run("cancels missed and outgoing pushes", func(t *testing.T) {
+	t.Run("cancels missed, outgoing, and held pushes", func(t *testing.T) {
 		a := phone("A")
 		a.NotifyAlways = false
 		h := newHarness(t, a)
@@ -1853,6 +2023,36 @@ func TestResetAutomationRun(t *testing.T) {
 		h.n.ResetAutomationRun("r1")
 		h.away = true
 		h.runUntil(time.Minute)
+		h.wantSent()
+
+		h.sendErr["A"] = errNetwork
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a2", Run: "r2", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
+		})
+		h.runUntil(70 * time.Second)
+		h.n.ResetAutomationRun("r2")
+		h.n.mu.Lock()
+		outLen := len(h.n.outgoing)
+		h.n.mu.Unlock()
+		if outLen != 0 {
+			t.Fatalf("outgoing after ResetAutomationRun = %d, want 0", outLen)
+		}
+
+		h.sendErr["A"] = nil
+		h.n.SetDeviceActive("A", true)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a3", Run: "r3", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
+		})
+		h.runUntil(80 * time.Second)
+		h.n.ResetAutomationRun("r3")
+		h.n.mu.Lock()
+		heldLen := len(h.n.held["A"])
+		h.n.mu.Unlock()
+		if heldLen != 0 {
+			t.Fatalf("held after ResetAutomationRun = %d, want 0", heldLen)
+		}
+		h.disconnect("A")
+		h.runUntil(2 * time.Minute)
 		h.wantSent()
 	})
 }

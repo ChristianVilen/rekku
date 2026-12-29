@@ -52,6 +52,11 @@ type recordedAct struct {
 // ready after each line.
 func play(t *testing.T, name string) *example {
 	t.Helper()
+	return playUntil(t, name, nil)
+}
+
+func playUntil(t *testing.T, name string, stop func(*example) bool) *example {
+	t.Helper()
 	c := New(Config{})
 	// This process only keeps the commands.
 	c.proc = &process{queued: make(chan struct{}, 1)}
@@ -68,6 +73,9 @@ func play(t *testing.T, name string) *example {
 		if e.chat == nil {
 			e.follow()
 			continue
+		}
+		if stop != nil && stop(e) {
+			return e
 		}
 		listed := "not in the list"
 		for _, a := range c.agents {
@@ -653,16 +661,34 @@ func TestOpenRequestIDSelection(t *testing.T) {
 			want: "2:req-b",
 		},
 		{
-			name: "falls back to first open_request_id when cause_id does not match",
+			name: "empty when cause_id does not match and multiple requests are open",
 			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Approval":{"tool":"Bash"}},"cause_id":"req:s1:9:other","cause_ms":1000}` +
 				`,"open_request_ids":[{"run":1,"provider":"req-a"},{"run":2,"provider":"req-b"}]`,
-			want: "1:req-a",
+			want: "",
 		},
 		{
-			name: "falls back to first non-empty provider when cause_id absent",
+			name: "empty when cause_id absent and multiple requests are open",
 			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Question":{}},"cause_ms":1000}` +
 				`,"open_request_ids":[{"run":1,"provider":""},{"run":2,"provider":"req-b"}]`,
+			want: "",
+		},
+		{
+			name: "falls back to single open_request_id when cause_id absent",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Question":{}},"cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":"req-only"}]`,
+			want: "1:req-only",
+		},
+		{
+			name: "selects matching open_request_id for ReasonOther",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"CustomWait":{}},"cause_id":"req:s1:2:req-b","cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":"req-a"},{"run":2,"provider":"req-b"}]`,
 			want: "2:req-b",
+		},
+		{
+			name: "empty when not waiting (TurnCompleted)",
+			extra: `,"effective_attention":{"rank":"FinishedUnread","reason":{"TurnCompleted":{}},"cause_id":"req:s1:1:req-a","cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":"req-a"}]`,
+			want: "",
 		},
 		{
 			name: "empty when not waiting on request reason",

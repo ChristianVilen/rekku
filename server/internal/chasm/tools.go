@@ -159,6 +159,61 @@ func (c toolCall) requestTitle() string {
 	return cmp.Or(c.name, "Use a tool")
 }
 
+func (c toolCall) approvalDetail() string {
+	switch c.kind {
+	case "Bash":
+		if cmd := c.str("command"); cmd != "" {
+			return "Bash: " + oneLine(scrubSensitive(cmd))
+		}
+		return "Run a command"
+	case "Edit", "MultiEdit", "NotebookEdit":
+		if files := c.files(); files != "" {
+			return "Edit " + oneLine(scrubSensitive(files))
+		}
+		return "Edit a file"
+	case "Write":
+		if files := c.files(); files != "" {
+			return "Write " + oneLine(scrubSensitive(files))
+		}
+		return "Write a file"
+	case "Read":
+		if files := c.files(); files != "" {
+			return "Read " + oneLine(scrubSensitive(files))
+		}
+		return "Read a file"
+	case "WebFetch":
+		if u := c.str("url"); u != "" {
+			return "Fetch " + oneLine(scrubSensitive(u))
+		}
+		return "Fetch a page"
+	case "WebSearch":
+		if q := c.str("query"); q != "" {
+			return "Search: " + oneLine(scrubSensitive(q))
+		}
+		return "Search the web"
+	case "ExitPlanMode":
+		if first := cleanMarkdownPreview(c.str("plan")); first != "" {
+			return oneLine("Plan: " + first)
+		}
+		return "Approve the plan"
+	case "Mcp":
+		name := mcpName(c.name)
+		if in := c.mainInput(); in != "" {
+			return name + ": " + oneLine(scrubSensitive(in))
+		}
+		return name
+	default:
+		name := c.name
+		if name == "" {
+			return "Use a tool"
+		}
+		if in := c.mainInput(); in != "" {
+			return name + ": " + oneLine(scrubSensitive(in))
+		}
+		return name
+	}
+}
+
 // sections shows the input of the call. patch is the change that the tool
 // reported, if it did.
 func (c toolCall) sections(patch []hunk) []protocol.Section {

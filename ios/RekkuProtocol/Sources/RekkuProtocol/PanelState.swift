@@ -25,7 +25,6 @@ public struct PanelState: Codable, Hashable, Sendable {
     self.awakeUntil = awakeUntil
   }
 
-  /// `awakeUntil` as a `Date`.
   public var awakeUntilDate: Date? {
     awakeUntil.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }
@@ -39,9 +38,7 @@ public struct PanelRow: Codable, Hashable, Sendable {
   /// The git branch, or the worktree name when the agent has no branch.
   public var branch: String
   public var status: AgentStatus
-  /// Why the agent is `waiting`.
   public var reason: AgentReason?
-  /// `true` when the row represents an automation run.
   @OmittedWhenFalse public var automation: Bool
   /// Unix seconds of the time when the agent got this status. An integer and not a `Date`,
   /// because ActivityKit decodes the `content-state` with a default `JSONDecoder`.
@@ -52,6 +49,7 @@ public struct PanelRow: Codable, Hashable, Sendable {
   public var deleted: Int?
   /// Number of subagents that work now. `nil` when there are none.
   public var subagents: Int?
+  /// Set only on approval rows.
   public var request: RequestID?
   /// Shown only when the device is unlocked (`.privacySensitive()`).
   public var requestSummary: String?

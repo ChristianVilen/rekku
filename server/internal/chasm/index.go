@@ -478,10 +478,8 @@ func (s session) openRequestID() string {
 			}
 		}
 	}
-	for _, id := range s.OpenRequestIDs {
-		if id.Provider != "" {
-			return id.String()
-		}
+	if len(s.OpenRequestIDs) == 1 && s.OpenRequestIDs[0].Provider != "" {
+		return s.OpenRequestIDs[0].String()
 	}
 	return ""
 }

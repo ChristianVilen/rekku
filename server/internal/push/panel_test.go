@@ -1,7 +1,10 @@
 package push
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -261,6 +264,93 @@ func TestBuildPanelState(t *testing.T) {
 				},
 			},
 		},
+		{
+			name: "requestSummary only on first waiting row with a request and scrubbed",
+			agents: []protocol.Agent{
+				{
+					Agent: "a1", Project: "rekku", Branch: "b1", Status: protocol.AgentWaiting,
+					Reason: protocol.ReasonQuestion, Since: new(at(80)),
+				},
+				{
+					Agent: "a2", Project: "rekku", Branch: "b2", Status: protocol.AgentWaiting,
+					Reason: protocol.ReasonApproval, OpenRequestID: "1:req-1",
+					OpenRequest: "approve Fetch https://u:p@host.test/p?token=secret",
+					Since:       new(at(60)),
+				},
+				{
+					Agent: "a3", Project: "rekku", Branch: "b3", Status: protocol.AgentWaiting,
+					Reason: protocol.ReasonApproval, OpenRequestID: "1:req-2",
+					OpenRequest: "approve Bash: echo second",
+					Since:       new(at(40)),
+				},
+			},
+			want: protocol.PanelState{
+				Waiting: 3,
+				Rows: []protocol.PanelRow{
+					{
+						Agent: "a1", Project: "rekku", Branch: "b1", Status: protocol.AgentWaiting,
+						Reason: protocol.ReasonQuestion, Since: at(80),
+					},
+					{
+						Agent: "a2", Project: "rekku", Branch: "b2", Status: protocol.AgentWaiting,
+						Reason: protocol.ReasonApproval, Since: at(60),
+						Request: "1:req-1", RequestSummary: "Fetch https://host.test/p",
+					},
+					{
+						Agent: "a3", Project: "rekku", Branch: "b3", Status: protocol.AgentWaiting,
+						Reason: protocol.ReasonApproval, Since: at(40),
+						Request: "1:req-2",
+					},
+				},
+			},
+		},
+		{
+			name: "deduplicates automation run whose chat agent appears in agents",
+			agents: []protocol.Agent{
+				{
+					Agent: "chat-1", Project: "rekku", Branch: "auto/nightly", Status: protocol.AgentWorking,
+					Since: new(at(50)),
+				},
+				{
+					Agent: "chat-2", Project: "rekku", Branch: "auto/audit", Status: protocol.AgentWaiting,
+					Reason: protocol.ReasonApproval, OpenRequestID: "1:req-2", OpenRequest: "Bash: ls",
+					Since: new(at(40)),
+				},
+			},
+			automations: []protocol.AutomationRun{
+				{
+					Automation: "auto-1", Run: "run-1", Name: "Nightly",
+					Project: "rekku", Kind: protocol.AutomationAsks, At: new(at(30)),
+					Chat: &protocol.Agent{
+						Agent: "chat-1", Branch: "auto/nightly",
+						Reason: protocol.ReasonApproval, OpenRequestID: "1:req-1", OpenRequest: "Bash: pwd",
+					},
+				},
+				{
+					Automation: "auto-2", Run: "run-2", Name: "Audit",
+					Project: "rekku", Kind: protocol.AutomationAsks, At: new(at(20)),
+					Chat: &protocol.Agent{
+						Agent: "chat-2", Branch: "auto/audit",
+						Reason: protocol.ReasonApproval,
+					},
+				},
+			},
+			want: protocol.PanelState{
+				Waiting: 2,
+				Rows: []protocol.PanelRow{
+					{
+						Agent: "chat-2", Project: "rekku", Branch: "auto/audit", Status: protocol.AgentWaiting,
+						Reason: protocol.ReasonApproval, Since: at(40),
+						Request: "1:req-2", RequestSummary: "Bash: ls",
+					},
+					{
+						Agent: "chat-1", Project: "rekku", Branch: "auto/nightly", Status: protocol.AgentWaiting,
+						Reason: protocol.ReasonApproval, Automation: true, Since: at(30),
+						Request: "1:req-1",
+					},
+				},
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -345,20 +435,69 @@ func TestPanelStartAlert(t *testing.T) {
 	}
 }
 
-func TestAPNsAlertSubtitleJSON(t *testing.T) {
-	withSub, err := json.Marshal(apnsAlert{Title: "rekku · main", Subtitle: "Needs approval", Body: "Bash: go test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(withSub) != `{"title":"rekku · main","subtitle":"Needs approval","body":"Bash: go test"}` {
-		t.Errorf("with subtitle = %s", withSub)
-	}
+func TestClientPanelPayloadAndSizeCap(t *testing.T) {
+	var body []byte
+	client := newTestAPNsClient(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+	})
+	now := time.Unix(1_796_886_000, 0)
 
-	noSub, err := json.Marshal(apnsAlert{Title: "rekku · main", Body: "Finished"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(noSub) != `{"title":"rekku · main","body":"Finished"}` {
-		t.Errorf("without subtitle = %s", noSub)
-	}
+	t.Run("start panel sends alert and content-state JSON", func(t *testing.T) {
+		st := protocol.PanelState{
+			Waiting: 1,
+			Rows: []protocol.PanelRow{{
+				Agent: "a1", Project: "rekku", Branch: "main",
+				Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+				Request: "1:r1", RequestSummary: "Bash: go test",
+			}},
+		}
+		if err := client.StartPanel(context.Background(), "tok", false, "ch-1", st, now); err != nil {
+			t.Fatal(err)
+		}
+		var decoded struct {
+			APS struct {
+				Alert        apnsAlert           `json:"alert"`
+				ContentState protocol.PanelState `json:"content-state"`
+			} `json:"aps"`
+		}
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.APS.Alert != (apnsAlert{Title: "rekku · main", Body: "Needs your approval"}) {
+			t.Errorf("alert = %+v", decoded.APS.Alert)
+		}
+		if decoded.APS.ContentState.Rows[0].RequestSummary != "Bash: go test" {
+			t.Errorf("content-state = %+v", decoded.APS.ContentState)
+		}
+	})
+
+	t.Run("update panel shrinks RequestSummary then Branch then Project to fit 4096 bytes", func(t *testing.T) {
+		huge := strings.Repeat("🚀", 800)
+		st := protocol.PanelState{
+			Waiting: 1,
+			Rows: []protocol.PanelRow{{
+				Agent: "a1", Project: huge, Branch: huge,
+				Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+				Request: "1:r1", RequestSummary: huge,
+			}},
+		}
+		if err := client.UpdatePanel(context.Background(), "ch-1", false, st, now, true); err != nil {
+			t.Fatal(err)
+		}
+		if len(body) > maxAPNsPayloadBytes {
+			t.Errorf("panel JSON length = %d, want <= %d", len(body), maxAPNsPayloadBytes)
+		}
+		var decoded struct {
+			APS struct {
+				ContentState protocol.PanelState `json:"content-state"`
+			} `json:"aps"`
+		}
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			t.Fatalf("invalid panel JSON: %v", err)
+		}
+		if decoded.APS.ContentState.Rows[0].RequestSummary != "" {
+			t.Errorf("expected RequestSummary to be shrunk first, got len=%d", len(decoded.APS.ContentState.Rows[0].RequestSummary))
+		}
+	})
 }

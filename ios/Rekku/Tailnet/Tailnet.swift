@@ -179,13 +179,14 @@ final class Tailnet {
     }
   }
 
-  /// Ensures the node is running and returns the proxied `URLSession` for a short-lived background
-  /// action. Unlike `waitForProxySession()`, this fails immediately if interactive login or
-  /// machine approval is required, probes an already-running loopback listener, and enforces
+  /// Fails immediately when interactive auth is needed, probes the loopback listener, and enforces
   /// `timeout`.
   func waitForProxySessionForBackground(timeout: Duration) async throws -> URLSession {
     try Task.checkCancellation()
     let deadline = ContinuousClock.now + timeout
+    guard ContinuousClock.now < deadline else {
+      throw Failure.timedOut
+    }
 
     switch state {
     case .signedOut: throw Failure.signedOut
@@ -196,16 +197,24 @@ final class Tailnet {
         let currentGen = generation
         let probeError = await Self.probeLocalAPI(loopback: currentLoopback)
         try Task.checkCancellation()
-        if !Self.isDeadLoopbackError(probeError) {
+        if !Self.isDeadLoopbackError(probeError, includeTimeout: true) {
           if state == .running, self.generation == currentGen, let session = proxySessionValue {
             return session
           }
         } else {
+          guard ContinuousClock.now < deadline else {
+            throw Failure.timedOut
+          }
+          restartBackoffCount = 0
           restartNode(generation: currentGen)
         }
       }
     case .idle, .starting, .failed:
       break
+    }
+
+    guard ContinuousClock.now < deadline else {
+      throw Failure.timedOut
     }
 
     switch state {
@@ -602,10 +611,13 @@ final class Tailnet {
     }
   }
 
-  private nonisolated static func isDeadLoopbackError(_ error: (any Error)?) -> Bool {
+  private nonisolated static func isDeadLoopbackError(
+    _ error: (any Error)?, includeTimeout: Bool = false
+  ) -> Bool {
     guard let error else { return false }
-    if let urlError = error as? URLError, urlError.code == .cannotConnectToHost {
-      return true
+    if let urlError = error as? URLError {
+      if urlError.code == .cannotConnectToHost { return true }
+      if includeTimeout && urlError.code == .timedOut { return true }
     }
     let nsError = error as NSError
     return nsError.domain == NSPOSIXErrorDomain
@@ -731,6 +743,11 @@ final class Tailnet {
   ) async throws -> (URLSession, TailscaleNode.LoopbackConfig) {
     let config = URLSessionConfiguration.ephemeral
     let loopback = try await config.proxyVia(node)
+    config.proxyConfigurations = config.proxyConfigurations.map { proxyConfig in
+      var updated = proxyConfig
+      updated.allowFailover = false
+      return updated
+    }
     // Raise URLSession's default 60 s request timeout so idle proxied connections stay open
     // (tailscale/tailscale#21220 hits the same default on the IPN bus watch).
     config.timeoutIntervalForRequest = busWatchTimeout

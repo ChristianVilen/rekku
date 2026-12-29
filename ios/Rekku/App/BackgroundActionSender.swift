@@ -14,16 +14,66 @@ struct BackgroundActionRequest: Sendable {
   let failureVerb: String
   let message: ClientMessage
   let resolvesRequest: RequestID?
+  let marksWorkingOnSuccess: Bool
+
+  static func approve(agent: AgentID, request: RequestID, label: String) -> Self {
+    BackgroundActionRequest(
+      agent: agent,
+      label: normalizedLabel(label),
+      failureVerb: "allow",
+      message: .approve(Approve(id: 0, action: .makeULID(), agent: agent, request: request)),
+      resolvesRequest: request,
+      marksWorkingOnSuccess: true)
+  }
+
+  static func deny(
+    agent: AgentID, request: RequestID, label: String, reason: String? = nil
+  ) -> Self {
+    BackgroundActionRequest(
+      agent: agent,
+      label: normalizedLabel(label),
+      failureVerb: "deny",
+      message: .deny(
+        Deny(id: 0, action: .makeULID(), agent: agent, request: request, reason: reason)),
+      resolvesRequest: request,
+      marksWorkingOnSuccess: false)
+  }
+
+  static func answer(agent: AgentID, request: RequestID, label: String, text: String) -> Self {
+    BackgroundActionRequest(
+      agent: agent,
+      label: normalizedLabel(label),
+      failureVerb: "send answer",
+      message: .answer(
+        Answer(
+          id: 0, action: .makeULID(), agent: agent, request: request,
+          answers: [QuestionAnswer(labels: [], text: text)])),
+      resolvesRequest: nil,
+      marksWorkingOnSuccess: false)
+  }
+
+  static func reply(agent: AgentID, label: String, text: String) -> Self {
+    BackgroundActionRequest(
+      agent: agent,
+      label: normalizedLabel(label),
+      failureVerb: "send reply",
+      message: .prompt(
+        Prompt(id: 0, action: .makeULID(), agent: agent, text: text, mode: .steer)),
+      resolvesRequest: nil,
+      marksWorkingOnSuccess: false)
+  }
+
+  private static func normalizedLabel(_ label: String) -> String {
+    label.isEmpty ? "Rekku" : label
+  }
 }
 
-/// Sends a single user action over `POST /v1/action` from a lock-screen notification action or
-/// Live Activity button without opening the app.
 @MainActor
 final class BackgroundActionSender {
   private static let totalBudget: Duration = .seconds(22)
   private static let maxTailnetWait: Duration = .seconds(18)
-  private static let minHTTPTimeout: TimeInterval = 4
   private static let maxHTTPTimeout: TimeInterval = 15
+  private static let noRedirectDelegate = NoRedirectDelegate()
 
   private let hosts: HostStore
   private let tailnet: Tailnet
@@ -34,23 +84,36 @@ final class BackgroundActionSender {
   }
 
   func sendFromNotification(_ request: BackgroundActionRequest) async {
-    let state = NotificationBackgroundState()
-    state.taskID = UIApplication.shared.beginBackgroundTask(withName: "RekkuBackgroundAction") {
+    await sendInBackground(request, taskName: "RekkuBackgroundAction")
+  }
+
+  func sendFromLiveActivity(_ request: BackgroundActionRequest) async {
+    await sendInBackground(request, taskName: "RekkuLiveActivityAction")
+  }
+
+  private func sendInBackground(_ request: BackgroundActionRequest, taskName: String) async {
+    let state = BackgroundTaskState()
+    state.taskID = UIApplication.shared.beginBackgroundTask(withName: taskName) {
       MainActor.assumeIsolated {
         state.workTask?.cancel()
+        state.expired = true
         if !state.settled {
           state.settled = true
           Self.scheduleFailureNotification(
             title: request.label,
             body: "Could not \(request.failureVerb) — tap to open",
-            agent: request.agent)
+            agent: request.agent
+          ) {
+            state.endBackgroundTaskIfNeeded()
+          }
+        } else if !state.failureAddInFlight {
+          state.endBackgroundTaskIfNeeded()
         }
-        state.endBackgroundTaskIfNeeded()
       }
     }
 
     let task = Task { @MainActor in
-      await self.perform(request, notificationState: state)
+      await self.perform(request, state: state)
       state.settled = true
     }
     state.workTask = task
@@ -59,13 +122,9 @@ final class BackgroundActionSender {
     state.endBackgroundTaskIfNeeded()
   }
 
-  func sendFromLiveActivity(_ request: BackgroundActionRequest) async {
-    await perform(request, notificationState: nil)
-  }
-
   private func perform(
     _ request: BackgroundActionRequest,
-    notificationState: NotificationBackgroundState?
+    state: BackgroundTaskState
   ) async {
     let startedAt = ContinuousClock.now
     let deadline = startedAt + Self.totalBudget
@@ -85,37 +144,48 @@ final class BackgroundActionSender {
         logger.error("Background action aborted: Rekku is not paired with a Mac.")
         await postFailureIfNeeded(
           "Rekku is not paired with a Mac — tap to open",
-          for: request, notificationState: notificationState)
+          for: request, state: state)
         return
       }
       host = currentHost
       token = storedToken
     } catch {
       logger.error(
-        "Background action aborted: could not read device token: \(error.localizedDescription, privacy: .public)"
+        "Background action aborted: could not read device token: \(error.localizedDescription)"
       )
       await postFailureIfNeeded(
         "Rekku is not paired with a Mac — tap to open",
-        for: request, notificationState: notificationState)
+        for: request, state: state)
       return
     }
 
-    let tailnetTimeout = min(deadline - ContinuousClock.now, Self.maxTailnetWait)
+    let remainingForTailnet = deadline - ContinuousClock.now
+    guard remainingForTailnet > .milliseconds(500) else {
+      logger.error(
+        "Background action timed out before waiting for Tailscale (kind=\(kind, privacy: .public))"
+      )
+      await postFailureIfNeeded(
+        "Could not \(request.failureVerb) — tap to open",
+        for: request, state: state)
+      return
+    }
+
+    let tailnetTimeout = min(remainingForTailnet, Self.maxTailnetWait)
     let session: URLSession
     do {
       session = try await tailnet.waitForProxySessionForBackground(timeout: tailnetTimeout)
     } catch {
-      let elapsedMs = Self.durationMilliseconds(ContinuousClock.now - startedAt)
+      let elapsedMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
       logger.error(
-        "Background action failed waiting for Tailscale (kind=\(kind, privacy: .public), elapsedMs=\(elapsedMs, privacy: .public)): \(error.localizedDescription, privacy: .public)"
+        "Background action failed waiting for Tailscale (kind=\(kind, privacy: .public), elapsedMs=\(elapsedMs, privacy: .public)): \(error.localizedDescription)"
       )
       await postFailureIfNeeded(
         "Could not \(request.failureVerb) — tap to open",
-        for: request, notificationState: notificationState)
+        for: request, state: state)
       return
     }
 
-    let tailnetReadyMs = Self.durationMilliseconds(ContinuousClock.now - startedAt)
+    let tailnetReadyMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
     logger.notice(
       "Background action Tailscale ready (kind=\(kind, privacy: .public), tailnetReadyMs=\(tailnetReadyMs, privacy: .public))"
     )
@@ -124,12 +194,23 @@ final class BackgroundActionSender {
       logger.error("Background action aborted: invalid host URL.")
       await postFailureIfNeeded(
         "Could not \(request.failureVerb) — tap to open",
-        for: request, notificationState: notificationState)
+        for: request, state: state)
       return
     }
 
     let remainingSeconds = Self.durationSeconds(deadline - ContinuousClock.now)
-    let requestTimeout = min(max(remainingSeconds, Self.minHTTPTimeout), Self.maxHTTPTimeout)
+    guard remainingSeconds > 0.5 else {
+      let totalMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
+      logger.error(
+        "Background action timed out before HTTP request (kind=\(kind, privacy: .public), totalMs=\(totalMs, privacy: .public))"
+      )
+      await postFailureIfNeeded(
+        "Could not \(request.failureVerb) — tap to open",
+        for: request, state: state)
+      return
+    }
+
+    let requestTimeout = min(remainingSeconds, Self.maxHTTPTimeout)
     var urlRequest = URLRequest(url: url, timeoutInterval: requestTimeout)
     urlRequest.httpMethod = "POST"
     urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -137,52 +218,61 @@ final class BackgroundActionSender {
     do {
       urlRequest.httpBody = try JSONEncoder().encode(request.message)
     } catch {
-      logger.error(
-        "Background action failed encoding body: \(error.localizedDescription, privacy: .public)")
+      logger.error("Background action failed encoding body: \(error.localizedDescription)")
       await postFailureIfNeeded(
         "Could not \(request.failureVerb) — tap to open",
-        for: request, notificationState: notificationState)
+        for: request, state: state)
       return
     }
 
     let data: Data
     let response: URLResponse
     do {
-      (data, response) = try await session.data(for: urlRequest)
+      (data, response) = try await session.data(for: urlRequest, delegate: Self.noRedirectDelegate)
     } catch {
-      let totalMs = Self.durationMilliseconds(ContinuousClock.now - startedAt)
+      let totalMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
       logger.error(
-        "Background action HTTP request failed (kind=\(kind, privacy: .public), totalMs=\(totalMs, privacy: .public)): \(error.localizedDescription, privacy: .public)"
+        "Background action HTTP request failed (kind=\(kind, privacy: .public), totalMs=\(totalMs, privacy: .public)): \(error.localizedDescription)"
       )
       await postFailureIfNeeded(
         "Could not \(request.failureVerb) — tap to open",
-        for: request, notificationState: notificationState)
+        for: request, state: state)
       return
     }
 
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    let totalMs = Self.durationMilliseconds(ContinuousClock.now - startedAt)
+    let totalMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
     logger.notice(
       "Background action completed (kind=\(kind, privacy: .public), status=\(status, privacy: .public), totalMs=\(totalMs, privacy: .public))"
     )
 
     if (200..<300).contains(status) {
+      state.settled = true
       if let resolvedRequest = request.resolvesRequest {
         await updateLocalLiveActivity(
-          agent: request.agent, resolvedRequest: resolvedRequest, markWorking: true)
+          agent: request.agent,
+          resolvedRequest: resolvedRequest,
+          markWorking: request.marksWorkingOnSuccess)
       }
+      return
+    }
+
+    if status == 401 {
+      await postFailureIfNeeded(
+        "Device is not paired — tap to open",
+        for: request, state: state)
       return
     }
 
     let actionError = try? JSONDecoder().decode(ActionError.self, from: data)
     if status == 409 || actionError?.code == .outdated {
+      await postFailureIfNeeded(
+        "Already handled — tap to open",
+        for: request, state: state)
       if let resolvedRequest = request.resolvesRequest {
         await updateLocalLiveActivity(
           agent: request.agent, resolvedRequest: resolvedRequest, markWorking: false)
       }
-      await postFailureIfNeeded(
-        "Already handled — tap to open",
-        for: request, notificationState: notificationState)
       return
     }
 
@@ -191,28 +281,34 @@ final class BackgroundActionSender {
       if status == 503 || actionError.code == .chasmUnavailable || trimmed.isEmpty {
         await postFailureIfNeeded(
           "Could not \(request.failureVerb) — tap to open",
-          for: request, notificationState: notificationState)
+          for: request, state: state)
       } else {
         await postFailureIfNeeded(
           "\(trimmed) Tap to open.",
-          for: request, notificationState: notificationState)
+          for: request, state: state)
       }
       return
     }
 
     await postFailureIfNeeded(
       "Could not \(request.failureVerb) — tap to open",
-      for: request, notificationState: notificationState)
+      for: request, state: state)
   }
 
   private func postFailureIfNeeded(
     _ body: String,
     for request: BackgroundActionRequest,
-    notificationState: NotificationBackgroundState?
+    state: BackgroundTaskState
   ) async {
-    guard notificationState?.settled != true else { return }
+    guard !state.settled else { return }
+    state.settled = true
+    state.failureAddInFlight = true
     await Self.postFailureNotification(
       title: request.label, body: body, agent: request.agent)
+    state.failureAddInFlight = false
+    if state.expired {
+      state.endBackgroundTaskIfNeeded()
+    }
   }
 
   private func updateLocalLiveActivity(
@@ -237,8 +333,28 @@ final class BackgroundActionSender {
         updated.rows[index].since = Int(Date.now.timeIntervalSince1970)
         updated.waiting = max(0, updated.waiting - 1)
         updated.working += 1
+        updated.rows = updated.rows
+          .enumerated()
+          .sorted { lhs, rhs in
+            let lhsOrder = Self.statusSortOrder(lhs.element.status)
+            let rhsOrder = Self.statusSortOrder(rhs.element.status)
+            if lhsOrder != rhsOrder { return lhsOrder < rhsOrder }
+            return lhs.offset < rhs.offset
+          }
+          .map(\.element)
+      } else if updated.rows[index].reason == .approval {
+        updated.rows[index].reason = nil
       }
       await activity.update(ActivityContent(state: updated, staleDate: activity.content.staleDate))
+    }
+  }
+
+  private static func statusSortOrder(_ status: AgentStatus) -> Int {
+    switch status {
+    case .waiting: 0
+    case .working: 1
+    case .done: 2
+    case .idle, .unknown: 3
     }
   }
 
@@ -249,7 +365,7 @@ final class BackgroundActionSender {
     content.title = title.isEmpty ? "Rekku" : title
     content.body = body
     content.sound = .default
-    content.userInfo = ["agent": agent.rawValue]
+    content.userInfo = [NotificationUserInfoKey.agent: agent.rawValue]
     return UNNotificationRequest(
       identifier: "rekku-action-failed-\(agent.rawValue)",
       content: content,
@@ -261,18 +377,23 @@ final class BackgroundActionSender {
     do {
       try await UNUserNotificationCenter.current().add(request)
     } catch {
-      logger.error(
-        "Could not schedule fallback notification: \(error.localizedDescription, privacy: .public)")
+      logger.error("Could not schedule fallback notification: \(error.localizedDescription)")
     }
   }
 
-  private static func scheduleFailureNotification(title: String, body: String, agent: AgentID) {
+  private static func scheduleFailureNotification(
+    title: String,
+    body: String,
+    agent: AgentID,
+    completion: @escaping @MainActor () -> Void
+  ) {
     let request = makeFailureNotificationRequest(title: title, body: body, agent: agent)
     UNUserNotificationCenter.current().add(request) { error in
       if let error {
-        logger.error(
-          "Could not schedule fallback notification: \(error.localizedDescription, privacy: .public)"
-        )
+        logger.error("Could not schedule fallback notification: \(error.localizedDescription)")
+      }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated(completion)
       }
     }
   }
@@ -291,16 +412,25 @@ final class BackgroundActionSender {
     let (seconds, attoseconds) = duration.components
     return TimeInterval(seconds) + TimeInterval(attoseconds) / 1_000_000_000_000_000_000
   }
+}
 
-  private static func durationMilliseconds(_ duration: Duration) -> Int {
-    let (seconds, attoseconds) = duration.components
-    return Int(seconds * 1_000 + attoseconds / 1_000_000_000_000_000)
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @escaping @Sendable (URLRequest?) -> Void
+  ) {
+    completionHandler(nil)
   }
 }
 
 @MainActor
-private final class NotificationBackgroundState {
+private final class BackgroundTaskState {
   var settled = false
+  var expired = false
+  var failureAddInFlight = false
   var taskID = UIBackgroundTaskIdentifier.invalid
   var workTask: Task<Void, Never>?
 

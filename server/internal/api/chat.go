@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"log/slog"
-	"strings"
 	"sync"
 
 	"rekku/internal/chasm"
@@ -124,35 +122,6 @@ func (c *conn) openItemReq(m protocol.OpenItem) {
 	})
 }
 
-func (c *conn) prompt(m protocol.Prompt) {
-	if strings.TrimSpace(m.Text) == "" && len(m.Images) == 0 {
-		c.replyError(&m.ID, protocol.ErrorBadMessage, "The prompt is empty.")
-		return
-	}
-	if !c.promptFits(m.ID, m.Text) {
-		return
-	}
-	// The phone keeps the prompts of an agent in order: it sends the next one
-	// only after the answer to the one before.
-	c.background(func() { c.act(m.ID, m.Agent, "prompt", m) })
-}
-
-// newAgent leaves the other checks of the message to the client.
-func (c *conn) newAgent(m protocol.NewAgent) {
-	if c.promptFits(m.ID, m.Text) {
-		c.background(func() { c.act(m.ID, "", "newAgent", m) })
-	}
-}
-
-// promptFits answers the request with an error if text is too long.
-func (c *conn) promptFits(id int64, text string) bool {
-	if len(text) > maxPrompt {
-		c.replyError(&id, protocol.ErrorBadMessage, "The prompt is longer than 256 KiB.")
-		return false
-	}
-	return true
-}
-
 // background runs f on a goroutine, because Chasm can take seconds to answer.
 // It waits while maxRequests of them run.
 func (c *conn) background(f func()) {
@@ -167,30 +136,15 @@ func (c *conn) background(f func()) {
 	})
 }
 
-// act runs an action and answers the phone. The log never has the text of a
-// prompt or an answer.
 func (c *conn) act(id int64, agent, kind string, m protocol.ClientMessage) {
-	attrs := []any{"device", c.device, "agent", agent, "kind", kind}
-	if err := c.hub.chasm.Act(c.ctx, m); err != nil {
-		slog.Warn("action", append(attrs, "err", err)...)
+	if err := c.hub.runAction(c.ctx, nil, c.device, "ws", agent, kind, m); err != nil {
 		c.replyFailure(id, err)
 		return
-	}
-	slog.Info("action", append(attrs, "result", "ok")...)
-	if seen, ok := m.(protocol.MarkAutomationSeen); ok {
-		c.hub.noteAutomationInteraction(seen.Run)
-	} else {
-		c.hub.noteInteraction(agent)
 	}
 	c.replyOK(id)
 }
 
-// replyFailure answers a request that Chasm did not do.
 func (c *conn) replyFailure(id int64, err error) {
-	var failure *chasm.Error
-	if errors.As(err, &failure) {
-		c.replyError(&id, failure.Code, failure.Message)
-		return
-	}
-	c.replyError(&id, protocol.ErrorChasmUnavailable, "The server could not reach Chasm.")
+	code, msg := unwrapActionError(err)
+	c.replyError(&id, code, msg)
 }
