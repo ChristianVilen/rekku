@@ -309,14 +309,33 @@ func TestLongWaitingPrompts(t *testing.T) {
 }
 
 func TestHiddenSessions(t *testing.T) {
+	for _, tt := range []struct {
+		fields       string
+		forPhoneOnly bool
+	}{
+		{`"harness":"Codex","status":{"Idle":{}}`, false},
+		{`"harness":"Claude","status":{"Idle":{}},"role":{"SideChat":{"of":"01REKKVTEST000000000000002"}}`, false},
+		{`"harness":"Claude","status":{"Idle":{}},"role":{"AutomationRun":{}}`, false},
+		{`"harness":"Claude","status":{"Idle":{}},"disposition":{"Archived":{"since_ms":1}}`, true},
+	} {
+		x := indexOf(t, sessionRow(tt.fields))
+		if agents := x.agents(); len(agents) != 0 || x.has(testAgent) {
+			t.Errorf("%s is shown: %+v", tt.fields, agents)
+		}
+		if got := x.hasOrArchived(testAgent); got != tt.forPhoneOnly {
+			t.Errorf("%s: hasOrArchived = %v, want %v", tt.fields, got, tt.forPhoneOnly)
+		}
+	}
+}
+
+func TestOrdinarySessionRoles(t *testing.T) {
 	for _, fields := range []string{
-		`"harness":"Codex","status":{"Idle":{}}`,
-		`"harness":"Claude","status":{"Idle":{}},"side_chat_of":"01REKKVTEST000000000000002"`,
-		`"harness":"Claude","status":{"Idle":{}},"disposition":{"Archived":{"since_ms":1}}`,
+		`"harness":"Claude","status":{"Idle":{}}`,
+		`"harness":"Claude","status":{"Idle":{}},"role":{"Ordinary":{}}`,
 	} {
 		x := indexOf(t, sessionRow(fields))
-		if agents := x.agents(); len(agents) != 0 || x.has(testAgent) {
-			t.Errorf("%s is shown: %+v", fields, agents)
+		if agents := x.agents(); len(agents) != 1 || !x.has(testAgent) || !x.hasOrArchived(testAgent) {
+			t.Errorf("%s is not shown: %+v", fields, agents)
 		}
 	}
 }

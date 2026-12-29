@@ -41,14 +41,14 @@ type session struct {
 	ID  string `json:"id"`
 	Cwd string `json:"cwd"`
 	// Parent is the ID of the agent that started this one.
-	Parent     string       `json:"parent"`
-	SideChatOf *string      `json:"side_chat_of"`
-	Project    string       `json:"project"`
-	Worktree   *worktreeKey `json:"worktree"`
-	Title      string       `json:"title"`
-	Status     variant      `json:"status"`
-	Clock      variant      `json:"clock"`
-	Attention  *attention   `json:"effective_attention"`
+	Parent    string       `json:"parent"`
+	Role      variant      `json:"role"`
+	Project   string       `json:"project"`
+	Worktree  *worktreeKey `json:"worktree"`
+	Title     string       `json:"title"`
+	Status    variant      `json:"status"`
+	Clock     variant      `json:"clock"`
+	Attention *attention   `json:"effective_attention"`
 	// Unseen means that the last turn has something that the owner has not
 	// read.
 	Unseen bool `json:"unseen"`
@@ -264,11 +264,17 @@ var harnessKinds = map[string]protocol.AgentKind{
 	agyHarness:    protocol.KindAgy,
 }
 
+// ordinary reports whether s is a regular chat, not a side chat or an
+// automation run. Chasm leaves out role when it is Ordinary.
+func (s session) ordinary() bool {
+	return s.Role.name == "" || s.Role.name == "Ordinary"
+}
+
 // forPhone reports whether s is an agent that the phone can show, archived or
 // not.
 func (s session) forPhone() bool {
 	_, known := harnessKinds[s.Harness]
-	return known && s.SideChatOf == nil
+	return known && s.ordinary()
 }
 
 // shown reports whether s belongs in the agent list.

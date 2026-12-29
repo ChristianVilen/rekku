@@ -619,7 +619,7 @@ While the state is not `connected`, the phone keeps the agents and the chat on t
 
 ### `agents`
 
-The full list of agents. It has the Claude Code and Antigravity agents of Chasm. It leaves out archived agents, side chats, and agents of other kinds.
+The full list of agents. It has the Claude Code and Antigravity agents of Chasm. It leaves out archived agents, side chats, automation runs, and agents of other kinds.
 
 | Field | Type | Meaning |
 |---|---|---|

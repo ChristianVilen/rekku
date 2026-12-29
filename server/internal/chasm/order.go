@@ -221,7 +221,7 @@ func (x *index) cards() []*card {
 	}
 	byKey := map[cardKey]*card{}
 	for _, s := range x.sessions {
-		if s.SideChatOf != nil || s.Disposition.name == "Archived" {
+		if !s.ordinary() || s.Disposition.name == "Archived" {
 			continue
 		}
 		c := card{key: worktreeKey{s.Project, s.Cwd}}

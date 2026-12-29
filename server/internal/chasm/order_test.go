@@ -167,6 +167,15 @@ func TestOrder(t *testing.T) {
 				chat("pips", "a", "/wt/2", 1, ""), started("skin", "/wt/1", 2, "core"), chat("core", "a", "/wt/3", 3, ""),
 			}, &sidebar{rows: []string{layout("a", "/wt/1", window(pane("skin")), window(terminalPane))}}, "core pips skin",
 		},
+		{
+			"side chats and automation runs do not affect worker placement", []string{
+				chat("pips", "a", "/wt/2", 1, ""),
+				started("skin", "/wt/1", 2, "core"),
+				chat("side", "a", "/wt/1", 2, `,"role":{"SideChat":{"of":"skin"}}`),
+				chat("auto", "a", "/wt/1", 2, `,"role":{"AutomationRun":{}}`),
+				chat("core", "a", "/wt/3", 3, `,"role":{"Ordinary":{}}`),
+			}, nil, "core skin pips",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -176,6 +185,27 @@ func TestOrder(t *testing.T) {
 			}
 			if got := order(x); got != tt.want {
 				t.Errorf("order = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCardsSessionRoles(t *testing.T) {
+	tests := []struct {
+		name  string
+		extra string
+		want  int
+	}{
+		{"omitted role", "", 1},
+		{"ordinary role", `,"role":{"Ordinary":{}}`, 1},
+		{"side chat", `,"role":{"SideChat":{"of":"c0"}}`, 0},
+		{"automation run", `,"role":{"AutomationRun":{}}`, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := indexOf(t, append(append([]string{}, orderRows...), chat("c1", "a", "/a", 1, tt.extra))...)
+			if got := len(x.cards()); got != tt.want {
+				t.Errorf("cards = %d, want %d", got, tt.want)
 			}
 		})
 	}
@@ -223,12 +253,14 @@ func TestProjectsByActivity(t *testing.T) {
 			"a snoozed agent does not raise its project",
 			[]string{quiet, chat("b1", "b", "/b", 1, ""), working(chat("b2", "b", "/b", 9, snoozed))}, nil, "a1 b1 b2",
 		},
+		{"an ordinary role raises its project", []string{quiet, working(chat("b1", "b", "/b", 1, `,"role":{"Ordinary":{}}`))}, nil, "b1 a1"},
 		{
 			"an agent that the phone does not show raises no project", []string{
 				quiet, chat("b1", "b", "/b", 1, ""),
 				working(strings.Replace(chat("b2", "b", "/b", 9, ""), "Claude", "Codex", 1)),
-				working(chat("b3", "b", "/b", 9, `,"side_chat_of":"b1"`)),
-				working(chat("b4", "b", "/b", 9, `,"disposition":{"Archived":{}}`)),
+				working(chat("b3", "b", "/b", 9, `,"role":{"SideChat":{"of":"b1"}}`)),
+				working(chat("b4", "b", "/b", 9, `,"role":{"AutomationRun":{}}`)),
+				working(chat("b5", "b", "/b", 9, `,"disposition":{"Archived":{}}`)),
 			}, nil, "a1 b1",
 		},
 		{
