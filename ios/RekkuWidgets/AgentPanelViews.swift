@@ -1,3 +1,4 @@
+import AppIntents
 import RekkuProtocol
 import SwiftUI
 import WidgetKit
@@ -81,10 +82,26 @@ struct PanelRowList: View {
   let more: Int
 
   var body: some View {
+    let firstApprovalIndex = rows.firstIndex { $0.status == .waiting && $0.request != nil }
+    let items = rows.enumerated().map { index, row in
+      PanelRowItem(
+        id: row.agent.rawValue.isEmpty ? "row-\(index)" : row.agent.rawValue,
+        index: index,
+        row: row)
+    }
     VStack(alignment: .leading, spacing: 2) {
-      ForEach(rows.enumerated(), id: \.offset) { _, row in
-        Link(destination: PanelLink(agent: row.agent).url) {
-          PanelRowView(row: row)
+      ForEach(items) { item in
+        VStack(alignment: .leading, spacing: 4) {
+          Link(destination: PanelLink(agent: item.row.agent).url) {
+            PanelRowView(row: item.row)
+          }
+          if item.index == firstApprovalIndex, let request = item.row.request {
+            PanelApprovalBar(
+              agent: item.row.agent,
+              request: request,
+              label: item.row.actionLabel,
+              summary: item.row.requestSummary)
+          }
         }
       }
       if more > 0 {
@@ -92,6 +109,56 @@ struct PanelRowList: View {
           .font(.footnote)
           .foregroundStyle(Theme.muted)
       }
+    }
+  }
+}
+
+private struct PanelRowItem: Identifiable {
+  let id: String
+  let index: Int
+  let row: PanelRow
+}
+
+struct PanelApprovalBar: View {
+  let agent: AgentID
+  let request: RequestID
+  let label: String
+  let summary: String?
+
+  var body: some View {
+    HStack(spacing: 6) {
+      if let summary, !summary.isEmpty {
+        Text(summary)
+          .font(.caption)
+          .foregroundStyle(Theme.muted)
+          .lineLimit(1)
+          .privacySensitive()
+      }
+      Spacer(minLength: 4)
+      Button(intent: DenyRequestIntent(agent: agent, request: request, label: label)) {
+        Text("Deny")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(Theme.failure)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 4)
+          .background(Theme.background, in: .capsule)
+          .overlay {
+            Capsule()
+              .strokeBorder(Theme.border, lineWidth: 1)
+          }
+          .clipShape(.capsule)
+      }
+      .buttonStyle(.plain)
+      Button(intent: ApproveRequestIntent(agent: agent, request: request, label: label)) {
+        Text("Allow")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(Theme.onAccent)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 4)
+          .background(Theme.accent, in: .capsule)
+          .clipShape(.capsule)
+      }
+      .buttonStyle(.plain)
     }
   }
 }
@@ -284,6 +351,12 @@ extension View {
   func panelStale(_ isStale: Bool) -> some View {
     grayscale(isStale ? 1 : 0)
       .opacity(isStale ? 0.6 : 1)
+  }
+}
+
+extension PanelRow {
+  var actionLabel: String {
+    branch.isEmpty ? project : "\(project) · \(branch)"
   }
 }
 

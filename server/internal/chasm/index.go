@@ -63,19 +63,20 @@ type session struct {
 	ID  string `json:"id"`
 	Cwd string `json:"cwd"`
 	// Parent is the ID of the agent that started this one.
-	Parent      string            `json:"parent"`
-	SideChatOf  *string           `json:"side_chat_of"`
-	Role        variant           `json:"role"`
-	RunOf       *automationRunRef `json:"run_of"`
-	Project     string            `json:"project"`
-	Profile     string            `json:"profile"`
-	Worktree    *worktreeKey      `json:"worktree"`
-	Title       string            `json:"title"`
-	Status      variant           `json:"status"`
-	Clock       variant           `json:"clock"`
-	Attention   *attention        `json:"effective_attention"`
-	OpenRequest string            `json:"open_request"`
-	UsageLimit  *chasmUsageLimit  `json:"usage_limit"`
+	Parent         string            `json:"parent"`
+	SideChatOf     *string           `json:"side_chat_of"`
+	Role           variant           `json:"role"`
+	RunOf          *automationRunRef `json:"run_of"`
+	Project        string            `json:"project"`
+	Profile        string            `json:"profile"`
+	Worktree       *worktreeKey      `json:"worktree"`
+	Title          string            `json:"title"`
+	Status         variant           `json:"status"`
+	Clock          variant           `json:"clock"`
+	Attention      *attention        `json:"effective_attention"`
+	OpenRequest    string            `json:"open_request"`
+	OpenRequestIDs []requestID       `json:"open_request_ids"`
+	UsageLimit     *chasmUsageLimit  `json:"usage_limit"`
 	// Unseen means that the last turn has something that the owner has not
 	// read.
 	Unseen bool `json:"unseen"`
@@ -95,6 +96,7 @@ type subagent struct {
 type attention struct {
 	Rank    variant `json:"rank"`
 	Reason  variant `json:"reason"`
+	CauseID string  `json:"cause_id"`
 	CauseMs int64   `json:"cause_ms"`
 }
 
@@ -420,8 +422,11 @@ func (x *index) agent(s session, c *card) protocol.Agent {
 	a.Status, a.Reason, sinceMs = s.status()
 	a.Since = optionalSeconds(sinceMs)
 	a.Snoozed, a.SnoozedUntil, a.SnoozedUntilWoken = s.snooze()
-	if a.Status == protocol.AgentWaiting && isRequestReason(a.Reason) && strings.TrimSpace(s.OpenRequest) != "" {
-		a.OpenRequest = oneLine(s.OpenRequest)
+	if a.Status == protocol.AgentWaiting && isRequestReason(a.Reason) {
+		if strings.TrimSpace(s.OpenRequest) != "" {
+			a.OpenRequest = oneLine(s.OpenRequest)
+		}
+		a.OpenRequestID = s.openRequestID()
 	}
 	if a.Status == protocol.AgentWaiting && a.Reason == protocol.ReasonRateLimited && s.Attention != nil {
 		var rl struct {
@@ -458,6 +463,27 @@ func (x *index) agent(s session, c *card) protocol.Agent {
 
 func isRequestReason(r protocol.AgentReason) bool {
 	return r == protocol.ReasonApproval || r == protocol.ReasonQuestion || r == protocol.ReasonOther
+}
+
+func (s session) openRequestID() string {
+	if len(s.OpenRequestIDs) == 0 {
+		return ""
+	}
+	if s.Attention != nil {
+		if rest, ok := strings.CutPrefix(s.Attention.CauseID, "req:"+s.ID+":"); ok && rest != "" {
+			for _, id := range s.OpenRequestIDs {
+				if id.Provider != "" && id.String() == rest {
+					return rest
+				}
+			}
+		}
+	}
+	for _, id := range s.OpenRequestIDs {
+		if id.Provider != "" {
+			return id.String()
+		}
+	}
+	return ""
 }
 
 // optionalSeconds converts Chasm's milliseconds, and returns nil for 0.

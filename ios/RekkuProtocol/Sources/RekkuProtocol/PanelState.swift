@@ -52,11 +52,15 @@ public struct PanelRow: Codable, Hashable, Sendable {
   public var deleted: Int?
   /// Number of subagents that work now. `nil` when there are none.
   public var subagents: Int?
+  public var request: RequestID?
+  /// Shown only when the device is unlocked (`.privacySensitive()`).
+  public var requestSummary: String?
 
   public init(
     agent: AgentID, project: String, branch: String, status: AgentStatus,
     reason: AgentReason? = nil, automation: Bool = false, since: Int? = nil,
-    added: Int? = nil, deleted: Int? = nil, subagents: Int? = nil
+    added: Int? = nil, deleted: Int? = nil, subagents: Int? = nil,
+    request: RequestID? = nil, requestSummary: String? = nil
   ) {
     self.agent = agent
     self.project = project
@@ -68,5 +72,7 @@ public struct PanelRow: Codable, Hashable, Sendable {
     self.added = added
     self.deleted = deleted
     self.subagents = subagents
+    self.request = request
+    self.requestSummary = requestSummary
   }
 }

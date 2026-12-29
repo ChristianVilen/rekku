@@ -75,7 +75,9 @@ struct AgentPanelLiveActivity: Widget {
       rows: [
         PanelRow(
           agent: AgentID(rawValue: "a1"), project: "weather-app", branch: "fix-login",
-          status: .waiting, reason: .approval, since: secondsAgo(4 * 60))
+          status: .waiting, reason: .approval, since: secondsAgo(4 * 60),
+          request: RequestID(rawValue: "1:req-1"),
+          requestSummary: "Bash: cargo test --workspace")
       ],
       more: 0)
 
@@ -84,7 +86,9 @@ struct AgentPanelLiveActivity: Widget {
       rows: [
         PanelRow(
           agent: AgentID(rawValue: "a1"), project: "weather-app", branch: "fix-login",
-          status: .waiting, reason: .question, since: secondsAgo(4 * 60)),
+          status: .waiting, reason: .approval, since: secondsAgo(4 * 60),
+          request: RequestID(rawValue: "1:req-1"),
+          requestSummary: "Bash: cargo test --workspace"),
         PanelRow(
           agent: AgentID(rawValue: "a2"), project: "weather-app", branch: "main",
           status: .working, since: secondsAgo(12 * 60), added: 42, deleted: 7, subagents: 2),

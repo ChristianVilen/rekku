@@ -3,6 +3,7 @@ package push
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -199,6 +200,66 @@ func TestBuildPanelState(t *testing.T) {
 				},
 			},
 			want: protocol.PanelState{Rows: []protocol.PanelRow{}},
+		},
+		{
+			name: "approval row carries request ID and capped summary; non-approval waiting does not",
+			agents: []protocol.Agent{
+				{
+					Agent: "a1", Project: "rekku", Branch: "fix-tests", Status: protocol.AgentWaiting,
+					Reason: protocol.ReasonApproval, OpenRequestID: "1:req-1",
+					OpenRequest: "  " + strings.Repeat("x", 100) + "  ",
+					Since:       new(at(60)),
+				},
+				{
+					Agent: "a2", Project: "rekku", Branch: "q", Status: protocol.AgentWaiting,
+					Reason: protocol.ReasonQuestion, OpenRequestID: "1:req-2",
+					OpenRequest: "Which target?",
+					Since:       new(at(40)),
+				},
+				{
+					Agent: "a3", Project: "rekku", Branch: "fail", Status: protocol.AgentWaiting,
+					Reason: protocol.ReasonTurnFailed, OpenRequestID: "1:req-3",
+					OpenRequest: "API error",
+					Since:       new(at(20)),
+				},
+			},
+			want: protocol.PanelState{
+				Waiting: 3,
+				Rows: []protocol.PanelRow{
+					{
+						Agent: "a1", Project: "rekku", Branch: "fix-tests", Status: protocol.AgentWaiting,
+						Reason: protocol.ReasonApproval, Since: at(60),
+						Request: "1:req-1", RequestSummary: strings.Repeat("x", 79) + "…",
+					},
+					{Agent: "a2", Project: "rekku", Branch: "q", Status: protocol.AgentWaiting, Reason: protocol.ReasonQuestion, Since: at(40)},
+					{Agent: "a3", Project: "rekku", Branch: "fail", Status: protocol.AgentWaiting, Reason: protocol.ReasonTurnFailed, Since: at(20)},
+				},
+			},
+		},
+		{
+			name: "asking automation with approval chat carries request ID and capped summary",
+			automations: []protocol.AutomationRun{
+				{
+					Automation: "auto-1", Run: "run-1", Name: "Nightly",
+					Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Run cargo test",
+					At: new(at(30)),
+					Chat: &protocol.Agent{
+						Agent: "chat-1", Branch: "auto/nightly",
+						Reason: protocol.ReasonApproval, OpenRequestID: "2:req-9",
+						OpenRequest: "  " + strings.Repeat("y", 90) + "  ",
+					},
+				},
+			},
+			want: protocol.PanelState{
+				Waiting: 1,
+				Rows: []protocol.PanelRow{
+					{
+						Agent: "chat-1", Project: "rekku", Branch: "auto/nightly", Status: protocol.AgentWaiting,
+						Reason: protocol.ReasonApproval, Automation: true, Since: at(30),
+						Request: "2:req-9", RequestSummary: strings.Repeat("y", 79) + "…",
+					},
+				},
+			},
 		},
 	}
 	for _, tc := range tests {

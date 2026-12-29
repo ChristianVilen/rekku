@@ -122,12 +122,36 @@ func TestOutdatedAnswers(t *testing.T) {
 
 func TestWrongNumberOfAnswers(t *testing.T) {
 	state := liveState(t, `{"state":{"open_requests":[{"id":{"run":2,"provider":"a"},"req":{"Question":{"questions":[{"question":"Which?"},{"question":"Where?"}]}}}]}}`)
-	p, err := newPending(protocol.Answer{Action: testAction, Agent: testAgent, Request: "2:a", Answers: []protocol.QuestionAnswer{{Text: "x"}}})
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name    string
+		answers []protocol.QuestionAnswer
+		wantMsg string
+	}{
+		{
+			name:    "single answer to multi-question request",
+			answers: []protocol.QuestionAnswer{{Text: "x"}},
+			wantMsg: "This question has multiple parts. Open Rekku to answer it.",
+		},
+		{
+			name:    "zero answers",
+			answers: nil,
+			wantMsg: "The number of answers is not the number of questions.",
+		},
 	}
-	_, err = p.fromLive(state)
-	wantCode(t, err, protocol.ErrorBadMessage)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := newPending(protocol.Answer{Action: testAction, Agent: testAgent, Request: "2:a", Answers: tt.answers})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = p.fromLive(state)
+			wantCode(t, err, protocol.ErrorBadMessage)
+			var e *Error
+			if errors.As(err, &e) && e.Message != tt.wantMsg {
+				t.Errorf("message = %q, want %q", e.Message, tt.wantMsg)
+			}
+		})
+	}
 }
 
 func TestBadActions(t *testing.T) {

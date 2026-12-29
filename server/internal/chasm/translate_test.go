@@ -34,7 +34,8 @@ type example struct {
 	settings []protocol.Settings
 	// lists holds how the agent list shows the agent of the chat, each
 	// different value in order.
-	lists []string
+	lists          []string
+	openRequestIDs []string
 	// subagents are the newest ones of any agent.
 	subagents []protocol.Subagent
 	acts      []recordedAct
@@ -75,6 +76,9 @@ func play(t *testing.T, name string) *example {
 			}
 			if a.Agent == e.chat.agent {
 				listed = listLine(a)
+				if len(e.openRequestIDs) == 0 || e.openRequestIDs[len(e.openRequestIDs)-1] != a.OpenRequestID {
+					e.openRequestIDs = append(e.openRequestIDs, a.OpenRequestID)
+				}
 			}
 			status := strings.TrimSuffix(string(a.Status)+" "+string(a.Reason), " ")
 			if a.Agent == e.chat.agent && (len(e.statuses) == 0 || e.statuses[len(e.statuses)-1] != status) {
@@ -437,6 +441,12 @@ func TestApprovals(t *testing.T) {
 	if err != nil || id.Run != 1 || id.Provider == "" || id.String() != r.Request {
 		t.Errorf("request ID %q = %+v, %v", r.Request, id, err)
 	}
+	wantLines(t, "openRequestIDs", e.openRequestIDs, []string{
+		"", "1:req-2000004", "", "1:req-2000011", "", "1:req-2000018", "",
+	})
+	if got := e.agent(t).OpenRequestID; got != "" {
+		t.Errorf("final openRequestID = %q, want empty", got)
+	}
 }
 
 func TestQuestions(t *testing.T) {
@@ -457,6 +467,9 @@ func TestQuestions(t *testing.T) {
 	}
 	if !slices.Contains(e.phone.chat(), "notice complete: Answered: ubuntu-latest, Linux, Somewhere else") {
 		t.Errorf("no notice for the answer: %q", e.phone.chat())
+	}
+	if !slices.Contains(e.openRequestIDs, "1:req-3000004") {
+		t.Errorf("openRequestIDs = %q, want 1:req-3000004", e.openRequestIDs)
 	}
 }
 
@@ -618,5 +631,62 @@ func TestAgy(t *testing.T) {
 	}
 	if _, r := e.firstRequest(t); r.TakesReason {
 		t.Errorf("an Antigravity agent takes no reason: %+v", r)
+	}
+	if !slices.Contains(e.openRequestIDs, "1:1") {
+		t.Errorf("openRequestIDs = %q, want 1:1", e.openRequestIDs)
+	}
+}
+
+func TestOpenRequestIDSelection(t *testing.T) {
+	sessionRow := func(extra string) string {
+		return chat("s1", "a", "/a", 1, extra)
+	}
+	tests := []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{
+			name: "cause_id selects matching open_request_id",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Approval":{"tool":"Bash"}},"cause_id":"req:s1:2:req-b","cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":"req-a"},{"run":2,"provider":"req-b"}]`,
+			want: "2:req-b",
+		},
+		{
+			name: "falls back to first open_request_id when cause_id does not match",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Approval":{"tool":"Bash"}},"cause_id":"req:s1:9:other","cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":"req-a"},{"run":2,"provider":"req-b"}]`,
+			want: "1:req-a",
+		},
+		{
+			name: "falls back to first non-empty provider when cause_id absent",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Question":{}},"cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":""},{"run":2,"provider":"req-b"}]`,
+			want: "2:req-b",
+		},
+		{
+			name: "empty when not waiting on request reason",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"TurnFailed":{}},"cause_id":"req:s1:1:req-a","cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":"req-a"}]`,
+			want: "",
+		},
+		{
+			name: "malformed open_request_ids does not drop session",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Approval":{"tool":"Bash"}},"cause_ms":1000}` +
+				`,"open_request_ids":"not-an-array"`,
+			want: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			x := indexOf(t, append(slices.Clone(orderRows), sessionRow(tt.extra))...)
+			agents := x.agents()
+			if len(agents) != 1 {
+				t.Fatalf("got %d agents, want 1", len(agents))
+			}
+			if agents[0].OpenRequestID != tt.want {
+				t.Errorf("OpenRequestID = %q, want %q", agents[0].OpenRequestID, tt.want)
+			}
+		})
 	}
 }

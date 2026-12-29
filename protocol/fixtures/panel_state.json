@@ -9,7 +9,9 @@
       "branch": "main",
       "status": "waiting",
       "reason": "approval",
-      "since": 1796886808
+      "since": 1796886808,
+      "request": "1:req-1",
+      "requestSummary": "Run npm test"
     },
     {
       "agent": "agent-orchard-2",

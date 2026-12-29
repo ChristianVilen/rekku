@@ -242,7 +242,8 @@ func TestDecodeTypes(t *testing.T) {
 	wantAgent := Agent{
 		Agent: "agent-orchard-1", Project: "orchard", ProjectID: "project-orchard", Profile: workProfile,
 		Worktree: "orchard", Branch: "main",
-		Status: AgentWaiting, Reason: ReasonApproval, OpenRequest: "Run npm test", Since: &since,
+		Status: AgentWaiting, Reason: ReasonApproval, OpenRequest: "Run npm test",
+		OpenRequestID: "1:req-1", Since: &since,
 		Title: "Add the harvest report", Kind: KindClaude, Model: "example-model",
 		Uncommitted: true, Commits: 3, Main: true, Added: 114, Deleted: 31,
 		Subagents: []Subagent{
@@ -416,6 +417,7 @@ func TestDecodeTypes(t *testing.T) {
 			{
 				Agent: "agent-orchard-1", Project: "orchard", Branch: "main",
 				Status: AgentWaiting, Reason: ReasonApproval, Since: 1796886808,
+				Request: "1:req-1", RequestSummary: "Run npm test",
 			},
 			{
 				Agent: "agent-orchard-2", Project: "orchard", Branch: "auto/nightly",

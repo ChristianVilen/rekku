@@ -158,6 +158,8 @@ type pushTarget struct {
 	agentID       string
 	collapseID    string
 	threadID      string
+	category      string
+	request       string
 	agent         protocol.Agent
 	detail        PushDetail
 	detailFetched bool
@@ -211,6 +213,10 @@ func automationTarget(key string, run protocol.AutomationRun) pushTarget {
 	case protocol.AutomationFinding:
 		subtitle = "Automation finding"
 	}
+	var category, request string
+	if run.Kind == protocol.AutomationAsks && run.Chat != nil {
+		category, request = notificationAction(pushWaiting, *run.Chat)
+	}
 	body := capRunes(strings.TrimSpace(run.Summary), maxTitleLength)
 	if body == "" {
 		body = "Needs your attention"
@@ -224,6 +230,8 @@ func automationTarget(key string, run protocol.AutomationRun) pushTarget {
 		agentID:    chatAgent,
 		collapseID: "rekku-auto-" + cmp.Or(run.Run, run.Automation),
 		threadID:   formatThreadID(run.Project),
+		category:   category,
+		request:    request,
 	}
 }
 
@@ -236,6 +244,8 @@ func (t pushTarget) notification(kind pushKind, now time.Time) Notification {
 			Agent:      t.agentID,
 			CollapseID: t.collapseID,
 			ThreadID:   t.threadID,
+			Category:   t.category,
+			Request:    t.request,
 		}
 	}
 	return newNotification(kind, t.agent, t.detail, now)

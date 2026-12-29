@@ -27,6 +27,8 @@ type Notification struct {
 	Agent      string
 	CollapseID string
 	ThreadID   string
+	Category   string
+	Request    string
 	// Silent leaves out the sound.
 	Silent bool
 	// Passive keeps the screen dark.
@@ -72,14 +74,16 @@ func NewClient(key *ecdsa.PrivateKey, keyID, teamID, topic string) *Client {
 }
 
 type apnsPayload struct {
-	APS   apnsAPS `json:"aps"`
-	Agent string  `json:"agent"`
+	APS     apnsAPS `json:"aps"`
+	Agent   string  `json:"agent"`
+	Request string  `json:"request,omitempty"`
 }
 
 type apnsAPS struct {
 	Alert             apnsAlert `json:"alert"`
 	Sound             string    `json:"sound,omitempty"`
 	ThreadID          string    `json:"thread-id,omitempty"`
+	Category          string    `json:"category,omitempty"`
 	InterruptionLevel string    `json:"interruption-level,omitempty"`
 }
 
@@ -106,6 +110,7 @@ func (c *Client) Send(ctx context.Context, deviceToken string, sandbox bool, n N
 		},
 		Sound:             "default",
 		ThreadID:          n.ThreadID,
+		Category:          n.Category,
 		InterruptionLevel: "active",
 	}
 	if n.Silent {
@@ -126,8 +131,9 @@ func (c *Client) Send(ctx context.Context, deviceToken string, sandbox bool, n N
 		header.Set("apns-collapse-id", cid)
 	}
 	_, err := c.post(ctx, deviceHost(sandbox)+"/3/device/"+deviceToken, header, apnsPayload{
-		APS:   aps,
-		Agent: n.Agent,
+		APS:     aps,
+		Agent:   n.Agent,
+		Request: n.Request,
 	})
 	return err
 }

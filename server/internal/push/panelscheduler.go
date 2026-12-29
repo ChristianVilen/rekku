@@ -822,7 +822,7 @@ func samePanelStructure(a, b protocol.PanelState) bool {
 		ra, rb := a.Rows[i], b.Rows[i]
 		if ra.Agent != rb.Agent || ra.Project != rb.Project || ra.Branch != rb.Branch ||
 			ra.Status != rb.Status || ra.Reason != rb.Reason || ra.Automation != rb.Automation ||
-			ra.Since != rb.Since {
+			ra.Since != rb.Since || ra.Request != rb.Request || ra.RequestSummary != rb.RequestSummary {
 			return false
 		}
 	}

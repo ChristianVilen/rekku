@@ -10,7 +10,10 @@ import (
 	"rekku/internal/protocol"
 )
 
-const maxPanelRows = 3
+const (
+	maxPanelRows           = 3
+	maxPanelRequestSummary = 80
+)
 
 var panelStatusOrder = map[protocol.AgentStatus]int{
 	protocol.AgentWaiting: 0,
@@ -49,6 +52,7 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 		switch a.Status {
 		case protocol.AgentWaiting:
 			row.Reason = a.Reason
+			row.Request, row.RequestSummary = panelApproval(a)
 		case protocol.AgentWorking:
 			row.Added = a.Added
 			row.Deleted = a.Deleted
@@ -64,25 +68,31 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 			continue
 		}
 		st.Waiting++
-		agentID, branch := "", ""
+		agentID, branch, request, summary := "", "", "", ""
 		var chatReason protocol.AgentReason
 		if run.Chat != nil {
 			agentID = run.Chat.Agent
 			branch = run.Chat.Branch
 			chatReason = run.Chat.Reason
+			if run.Kind == protocol.AutomationAsks && run.Chat.Reason == protocol.ReasonApproval && run.Chat.OpenRequestID != "" {
+				request = run.Chat.OpenRequestID
+				summary = capRunes(cleanOpenRequest(run.Chat.OpenRequest, protocol.ReasonApproval), maxPanelRequestSummary)
+			}
 		}
 		reason := chatReason
 		if run.Kind == protocol.AutomationFailed {
 			reason = cmp.Or(chatReason, protocol.ReasonTurnFailed)
 		}
 		shown = append(shown, protocol.PanelRow{
-			Agent:      agentID,
-			Project:    run.Project,
-			Branch:     cmp.Or(branch, "Automation"),
-			Status:     protocol.AgentWaiting,
-			Reason:     reason,
-			Automation: true,
-			Since:      optionalInt64(run.At),
+			Agent:          agentID,
+			Project:        run.Project,
+			Branch:         cmp.Or(branch, "Automation"),
+			Status:         protocol.AgentWaiting,
+			Reason:         reason,
+			Automation:     true,
+			Since:          optionalInt64(run.At),
+			Request:        request,
+			RequestSummary: summary,
 		})
 	}
 	slices.SortStableFunc(shown, func(a, b protocol.PanelRow) int {
@@ -100,6 +110,13 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 	copy(st.Rows, shown[:n])
 	st.More = len(shown) - n
 	return st
+}
+
+func panelApproval(a protocol.Agent) (request, summary string) {
+	if a.Status == protocol.AgentWaiting && a.Reason == protocol.ReasonApproval && a.OpenRequestID != "" {
+		return a.OpenRequestID, capRunes(cleanOpenRequest(a.OpenRequest, protocol.ReasonApproval), maxPanelRequestSummary)
+	}
+	return "", ""
 }
 
 func optionalInt64(p *int64) int64 {

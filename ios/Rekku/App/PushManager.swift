@@ -7,6 +7,21 @@ import os
 
 private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "push")
 
+enum NotificationActionCategory {
+  static let approval = "REKKU_APPROVAL"
+  static let approvalSimple = "REKKU_APPROVAL_SIMPLE"
+  static let question = "REKKU_QUESTION"
+  static let done = "REKKU_DONE"
+
+  enum Action {
+    static let allow = "REKKU_ACTION_ALLOW"
+    static let deny = "REKKU_ACTION_DENY"
+    static let denyReason = "REKKU_ACTION_DENY_REASON"
+    static let answer = "REKKU_ACTION_ANSWER"
+    static let reply = "REKKU_ACTION_REPLY"
+  }
+}
+
 /// Manages APNs registration, notification preferences, and notification taps.
 @MainActor
 @Observable
@@ -93,6 +108,59 @@ final class PushManager {
 
   static func memory(authorizationStatus: UNAuthorizationStatus = .authorized) -> PushManager {
     PushManager(backing: .memory, authorizationStatus: authorizationStatus)
+  }
+
+  static func registerNotificationCategories() {
+    let allow = UNNotificationAction(
+      identifier: NotificationActionCategory.Action.allow,
+      title: "Allow",
+      options: [.authenticationRequired])
+    let deny = UNNotificationAction(
+      identifier: NotificationActionCategory.Action.deny,
+      title: "Deny",
+      options: [.authenticationRequired, .destructive])
+    let denyReason = UNTextInputNotificationAction(
+      identifier: NotificationActionCategory.Action.denyReason,
+      title: "Deny with reason…",
+      options: [.authenticationRequired, .destructive],
+      textInputButtonTitle: "Deny",
+      textInputPlaceholder: "Reason")
+    let answer = UNTextInputNotificationAction(
+      identifier: NotificationActionCategory.Action.answer,
+      title: "Reply…",
+      options: [.authenticationRequired],
+      textInputButtonTitle: "Send",
+      textInputPlaceholder: "Answer")
+    let reply = UNTextInputNotificationAction(
+      identifier: NotificationActionCategory.Action.reply,
+      title: "Reply…",
+      options: [.authenticationRequired],
+      textInputButtonTitle: "Send",
+      textInputPlaceholder: "Message")
+
+    let categories: Set<UNNotificationCategory> = [
+      UNNotificationCategory(
+        identifier: NotificationActionCategory.approval,
+        actions: [allow, deny, denyReason],
+        intentIdentifiers: [],
+        options: []),
+      UNNotificationCategory(
+        identifier: NotificationActionCategory.approvalSimple,
+        actions: [allow, deny],
+        intentIdentifiers: [],
+        options: []),
+      UNNotificationCategory(
+        identifier: NotificationActionCategory.question,
+        actions: [answer],
+        intentIdentifiers: [],
+        options: []),
+      UNNotificationCategory(
+        identifier: NotificationActionCategory.done,
+        actions: [reply],
+        intentIdentifiers: [],
+        options: []),
+    ]
+    UNUserNotificationCenter.current().setNotificationCategories(categories)
   }
 
   func refreshAuthorizationStatus() {
@@ -193,6 +261,7 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     UNUserNotificationCenter.current().delegate = self
+    PushManager.registerNotificationCategories()
     return true
   }
 
@@ -234,19 +303,101 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping @Sendable () -> Void
   ) {
-    let link: PanelLink? =
-      response.actionIdentifier == UNNotificationDefaultActionIdentifier
-      ? Self.agent(of: response.notification).map(PanelLink.agent) ?? .agents
-      : nil
-    runOnMainActor {
-      if let link {
+    if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+      let link = Self.agent(of: response.notification).map(PanelLink.agent) ?? .agents
+      runOnMainActor {
         if let push = self.push {
           push.didTapNotification(link)
         } else {
           self.pendingLink = link
         }
+        completionHandler()
       }
+      return
+    }
+
+    if response.actionIdentifier == UNNotificationDismissActionIdentifier {
+      runOnMainActor {
+        completionHandler()
+      }
+      return
+    }
+
+    if let actionRequest = Self.backgroundActionRequest(for: response) {
+      runOnMainActor {
+        Task { @MainActor in
+          await LiveServices.shared.backgroundActions.sendFromNotification(actionRequest)
+          completionHandler()
+        }
+      }
+      return
+    }
+
+    runOnMainActor {
       completionHandler()
+    }
+  }
+
+  private nonisolated static func backgroundActionRequest(
+    for response: UNNotificationResponse
+  ) -> BackgroundActionRequest? {
+    let notification = response.notification
+    let agent = Self.agent(of: notification)
+    let request = Self.request(of: notification)
+    let title = notification.request.content.title
+    let label = title.isEmpty ? "Rekku" : title
+    let userText = (response as? UNTextInputNotificationResponse)?.userText
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+
+    switch response.actionIdentifier {
+    case NotificationActionCategory.Action.allow:
+      guard let agent, let request else { return nil }
+      return BackgroundActionRequest(
+        agent: agent,
+        label: label,
+        failureVerb: "allow",
+        message: .approve(Approve(id: 0, action: .makeULID(), agent: agent, request: request)),
+        resolvesRequest: request)
+    case NotificationActionCategory.Action.deny:
+      guard let agent, let request else { return nil }
+      return BackgroundActionRequest(
+        agent: agent,
+        label: label,
+        failureVerb: "deny",
+        message: .deny(Deny(id: 0, action: .makeULID(), agent: agent, request: request)),
+        resolvesRequest: request)
+    case NotificationActionCategory.Action.denyReason:
+      guard let agent, let request else { return nil }
+      let reason = userText?.isEmpty == false ? userText : nil
+      return BackgroundActionRequest(
+        agent: agent,
+        label: label,
+        failureVerb: "deny",
+        message: .deny(
+          Deny(id: 0, action: .makeULID(), agent: agent, request: request, reason: reason)),
+        resolvesRequest: request)
+    case NotificationActionCategory.Action.answer:
+      guard let agent, let request, let text = userText, !text.isEmpty else { return nil }
+      return BackgroundActionRequest(
+        agent: agent,
+        label: label,
+        failureVerb: "send answer",
+        message: .answer(
+          Answer(
+            id: 0, action: .makeULID(), agent: agent, request: request,
+            answers: [QuestionAnswer(labels: [], text: text)])),
+        resolvesRequest: nil)
+    case NotificationActionCategory.Action.reply:
+      guard let agent, let text = userText, !text.isEmpty else { return nil }
+      return BackgroundActionRequest(
+        agent: agent,
+        label: label,
+        failureVerb: "send reply",
+        message: .prompt(
+          Prompt(id: 0, action: .makeULID(), agent: agent, text: text, mode: .steer)),
+        resolvesRequest: nil)
+    default:
+      return nil
     }
   }
 
@@ -255,6 +406,13 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
       return nil
     }
     return AgentID(rawValue: id)
+  }
+
+  private nonisolated static func request(of notification: UNNotification) -> RequestID? {
+    guard let id = notification.request.content.userInfo["request"] as? String, !id.isEmpty else {
+      return nil
+    }
+    return RequestID(rawValue: id)
   }
 
   // UIKit asserts that the `didReceive` completion handler runs on the main thread. Using the

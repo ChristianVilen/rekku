@@ -10,6 +10,13 @@ import (
 	"rekku/internal/protocol"
 )
 
+const (
+	CategoryApproval       = "REKKU_APPROVAL"
+	CategoryApprovalSimple = "REKKU_APPROVAL_SIMPLE"
+	CategoryQuestion       = "REKKU_QUESTION"
+	CategoryDone           = "REKKU_DONE"
+)
+
 // PushDetail holds extra context fetched from Chasm right before a push is sent.
 type PushDetail struct {
 	RequestDetail string
@@ -17,8 +24,25 @@ type PushDetail struct {
 	ReplyPreview  string
 }
 
+func notificationAction(kind pushKind, a protocol.Agent) (category, request string) {
+	switch {
+	case kind == pushDone:
+		return CategoryDone, ""
+	case kind == pushWaiting && a.Reason == protocol.ReasonApproval && a.OpenRequestID != "":
+		if a.Kind == protocol.KindClaude {
+			return CategoryApproval, a.OpenRequestID
+		}
+		return CategoryApprovalSimple, a.OpenRequestID
+	case kind == pushWaiting && a.Reason == protocol.ReasonQuestion && a.OpenRequestID != "":
+		return CategoryQuestion, a.OpenRequestID
+	default:
+		return "", ""
+	}
+}
+
 func newNotification(kind pushKind, agent protocol.Agent, detail PushDetail, now time.Time) Notification {
 	subtitle, body := formatSubtitleAndBody(kind, agent, detail, now)
+	category, request := notificationAction(kind, agent)
 	return Notification{
 		Title:      formatTitle(agent.Project, agent.Worktree, agent.Branch),
 		Subtitle:   subtitle,
@@ -26,6 +50,8 @@ func newNotification(kind pushKind, agent protocol.Agent, detail PushDetail, now
 		Agent:      agent.Agent,
 		CollapseID: "rekku-" + agent.Agent,
 		ThreadID:   formatThreadID(agent.Project),
+		Category:   category,
+		Request:    request,
 		Passive:    kind == pushDone,
 	}
 }

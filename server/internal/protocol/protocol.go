@@ -592,13 +592,14 @@ type Agent struct {
 	Agent   string `json:"agent"`
 	Project string `json:"project"`
 	// ProjectID is empty when Chasm has no project for the agent.
-	ProjectID   string      `json:"projectId,omitempty"`
-	Profile     *Profile    `json:"profile,omitempty"`
-	Worktree    string      `json:"worktree"`
-	Branch      string      `json:"branch,omitempty"`
-	Status      AgentStatus `json:"status"`
-	Reason      AgentReason `json:"reason,omitempty"`
-	OpenRequest string      `json:"openRequest,omitempty"`
+	ProjectID     string      `json:"projectId,omitempty"`
+	Profile       *Profile    `json:"profile,omitempty"`
+	Worktree      string      `json:"worktree"`
+	Branch        string      `json:"branch,omitempty"`
+	Status        AgentStatus `json:"status"`
+	Reason        AgentReason `json:"reason,omitempty"`
+	OpenRequest   string      `json:"openRequest,omitempty"`
+	OpenRequestID string      `json:"openRequestId,omitempty"`
 	// Since is the Unix time in seconds when the agent got this status, or of
 	// the last activity of an idle agent.
 	Since       *int64    `json:"since,omitempty"`
@@ -1005,8 +1006,8 @@ type HTTPError struct {
 // the content-state of an ActivityKit push, not through the WebSocket, so it
 // has no type field. Required fields are always present so ActivityKit's
 // default JSONDecoder can decode the payload; optional fields (AwakeUntil on
-// PanelState; Reason, Automation, Since, Added, Deleted, and Subagents on
-// PanelRow) are absent when zero or false.
+// PanelState; Reason, Automation, Since, Added, Deleted, Subagents, Request,
+// and RequestSummary on PanelRow) are absent when zero, empty, or false.
 type PanelState struct {
 	Waiting int        `json:"waiting"`
 	Working int        `json:"working"`
@@ -1020,7 +1021,8 @@ type PanelState struct {
 }
 
 // PanelRow is one agent in the panel. It has no agent title, because the
-// lock screen is visible to other persons.
+// lock screen is visible to other persons. RequestSummary is shown only when
+// the device is unlocked (.privacySensitive()).
 type PanelRow struct {
 	Agent   string `json:"agent"`
 	Project string `json:"project"`
@@ -1032,10 +1034,12 @@ type PanelRow struct {
 	Automation bool        `json:"automation,omitempty"`
 	// Since is the Unix time in seconds when the agent got this status, or
 	// 0 if it is not known.
-	Since     int64 `json:"since,omitempty"`
-	Added     int   `json:"added,omitempty"`
-	Deleted   int   `json:"deleted,omitempty"`
-	Subagents int   `json:"subagents,omitempty"`
+	Since          int64  `json:"since,omitempty"`
+	Added          int    `json:"added,omitempty"`
+	Deleted        int    `json:"deleted,omitempty"`
+	Subagents      int    `json:"subagents,omitempty"`
+	Request        string `json:"request,omitempty"`
+	RequestSummary string `json:"requestSummary,omitempty"`
 }
 
 // A nil slice would encode as null, and the protocol never uses null.

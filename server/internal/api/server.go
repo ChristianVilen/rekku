@@ -20,6 +20,7 @@ import (
 	"tailscale.com/tsnet"
 
 	"rekku/internal/pair"
+	"rekku/internal/protocol"
 )
 
 // Version is the version of the rekku server and CLI.
@@ -37,6 +38,7 @@ type Server struct {
 	store      *pair.Store
 	hub        *Hub
 	previews   *previews
+	act        func(context.Context, protocol.ClientMessage) error
 	host       string
 	owner      tailcfg.UserID
 	ownerLogin string
@@ -166,6 +168,7 @@ func (s *Server) routes() http.Handler {
 func (s *Server) deviceRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/ws", s.handleWS)
+	mux.HandleFunc("POST /v1/action", s.handleAction)
 	mux.HandleFunc("POST /v1/images", s.handleUploadImage)
 	mux.HandleFunc("GET /v1/images/{image}", s.handleImage)
 	return mux

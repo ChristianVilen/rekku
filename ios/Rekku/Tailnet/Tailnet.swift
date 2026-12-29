@@ -51,6 +51,10 @@ final class Tailnet {
   enum Failure: LocalizedError {
     case notRunning
     case signedOut
+    case needsLogin
+    case needsApproval
+    case timedOut
+    case failed(String)
     case missingStateDirectory
     case invalidLoopbackAddress
     case busStatus(Int)
@@ -59,6 +63,10 @@ final class Tailnet {
       switch self {
       case .notRunning: "Tailscale is not running."
       case .signedOut: "Signed out of Tailscale."
+      case .needsLogin: "Tailscale sign-in is required."
+      case .needsApproval: "This device needs approval on your tailnet."
+      case .timedOut: "Timed out waiting for Tailscale."
+      case .failed(let message): message
       case .missingStateDirectory: "Could not locate Application Support for Tailscale state."
       case .invalidLoopbackAddress: "Tailscale loopback proxy returned an invalid address."
       case .busStatus(let status): "Tailscale local API returned HTTP \(status)."
@@ -93,6 +101,8 @@ final class Tailnet {
   @ObservationIgnored private var busReceivedNotify = false
   @ObservationIgnored private var restartBackoffCount = 0
   @ObservationIgnored private var runningWaiters:
+    [UUID: CheckedContinuation<URLSession, any Error>] = [:]
+  @ObservationIgnored private var backgroundWaiters:
     [UUID: CheckedContinuation<URLSession, any Error>] = [:]
   @ObservationIgnored private var loggedNodeRunningForGeneration = -1
 
@@ -165,6 +175,98 @@ final class Tailnet {
     } onCancel: {
       Task { @MainActor [weak self] in
         self?.cancelWaiter(waiterID)
+      }
+    }
+  }
+
+  /// Ensures the node is running and returns the proxied `URLSession` for a short-lived background
+  /// action. Unlike `waitForProxySession()`, this fails immediately if interactive login or
+  /// machine approval is required, probes an already-running loopback listener, and enforces
+  /// `timeout`.
+  func waitForProxySessionForBackground(timeout: Duration) async throws -> URLSession {
+    try Task.checkCancellation()
+    let deadline = ContinuousClock.now + timeout
+
+    switch state {
+    case .signedOut: throw Failure.signedOut
+    case .needsLogin: throw Failure.needsLogin
+    case .needsApproval: throw Failure.needsApproval
+    case .running:
+      if let currentLoopback = loopback, proxySessionValue != nil {
+        let currentGen = generation
+        let probeError = await Self.probeLocalAPI(loopback: currentLoopback)
+        try Task.checkCancellation()
+        if !Self.isDeadLoopbackError(probeError) {
+          if state == .running, self.generation == currentGen, let session = proxySessionValue {
+            return session
+          }
+        } else {
+          restartNode(generation: currentGen)
+        }
+      }
+    case .idle, .starting, .failed:
+      break
+    }
+
+    switch state {
+    case .signedOut: throw Failure.signedOut
+    case .needsLogin: throw Failure.needsLogin
+    case .needsApproval: throw Failure.needsApproval
+    case .running:
+      if let session = proxySessionValue {
+        return session
+      }
+    case .idle, .failed:
+      start()
+    case .starting:
+      break
+    }
+
+    guard ContinuousClock.now < deadline else {
+      throw Failure.timedOut
+    }
+
+    let waiterID = UUID()
+    let timeoutTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(until: deadline)
+      guard !Task.isCancelled else { return }
+      self?.failBackgroundWaiter(waiterID, with: Failure.timedOut)
+    }
+    defer { timeoutTask.cancel() }
+
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        if Task.isCancelled {
+          continuation.resume(throwing: CancellationError())
+          return
+        }
+        switch state {
+        case .running:
+          if let session = proxySessionValue {
+            continuation.resume(returning: session)
+            return
+          }
+        case .signedOut:
+          continuation.resume(throwing: Failure.signedOut)
+          return
+        case .needsLogin:
+          continuation.resume(throwing: Failure.needsLogin)
+          return
+        case .needsApproval:
+          continuation.resume(throwing: Failure.needsApproval)
+          return
+        case .failed(let message):
+          continuation.resume(throwing: Failure.failed(message))
+          return
+        case .idle, .starting:
+          break
+        }
+        backgroundWaiters[waiterID] = continuation
+      }
+    } onCancel: {
+      timeoutTask.cancel()
+      Task { @MainActor [weak self] in
+        self?.failBackgroundWaiter(waiterID, with: CancellationError())
       }
     }
   }
@@ -278,6 +380,13 @@ final class Tailnet {
     let old = state
     guard old != newState else { return }
     state = newState
+    switch newState {
+    case .needsLogin: failBackgroundWaiters(with: Failure.needsLogin)
+    case .needsApproval: failBackgroundWaiters(with: Failure.needsApproval)
+    case .signedOut: failBackgroundWaiters(with: Failure.signedOut)
+    case .failed(let message): failBackgroundWaiters(with: Failure.failed(message))
+    case .idle, .starting, .running: break
+    }
     onStateChanged?(old, newState)
   }
 
@@ -399,6 +508,11 @@ final class Tailnet {
       let waiters = runningWaiters
       runningWaiters.removeAll()
       for continuation in waiters.values {
+        continuation.resume(returning: session)
+      }
+      let bgWaiters = backgroundWaiters
+      backgroundWaiters.removeAll()
+      for continuation in bgWaiters.values {
         continuation.resume(returning: session)
       }
     }
@@ -560,6 +674,20 @@ final class Tailnet {
   private func failWaiters(with error: any Error) {
     let waiters = runningWaiters
     runningWaiters.removeAll()
+    for continuation in waiters.values {
+      continuation.resume(throwing: error)
+    }
+    failBackgroundWaiters(with: error)
+  }
+
+  private func failBackgroundWaiter(_ id: UUID, with error: any Error) {
+    guard let continuation = backgroundWaiters.removeValue(forKey: id) else { return }
+    continuation.resume(throwing: error)
+  }
+
+  private func failBackgroundWaiters(with error: any Error) {
+    let waiters = backgroundWaiters
+    backgroundWaiters.removeAll()
     for continuation in waiters.values {
       continuation.resume(throwing: error)
     }

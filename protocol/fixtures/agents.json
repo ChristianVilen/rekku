@@ -14,6 +14,7 @@
       "status": "waiting",
       "reason": "approval",
       "openRequest": "Run npm test",
+      "openRequestId": "1:req-1",
       "since": 1796886808,
       "title": "Add the harvest report",
       "kind": "claude",

@@ -109,9 +109,9 @@ final class AppModel {
 
   /// The model for real use: the Keychain, `UserDefaults`, an embedded Tailscale node, and a WebSocket.
   static func live() -> AppModel {
-    let keychain = Keychain(service: Bundle.main.bundleIdentifier ?? "com.christianvilen.rekku")
-    let hosts = HostStore(backing: .persistent(.standard, keychain))
-    let tailnet = Tailnet()
+    let services = LiveServices.shared
+    let hosts = services.hosts
+    let tailnet = services.tailnet
     let model = AppModel(
       hosts: hosts,
       push: .live(),

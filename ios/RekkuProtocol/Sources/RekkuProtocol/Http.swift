@@ -37,6 +37,9 @@ public struct PairError: Codable, Equatable, Sendable {
 /// The body when `POST /v1/images` or `GET /v1/images/<image>` fails. It is the same as for pairing.
 public typealias ImageError = PairError
 
+/// The body when `POST /v1/action` fails. It is the same as for pairing.
+public typealias ActionError = PairError
+
 /// One image that the Mac has. It is the `200` answer of `POST /v1/images`, and it is in the
 /// `images` of a prompt or tool item.
 public struct ChatImage: Codable, Hashable, Identifiable, Sendable {

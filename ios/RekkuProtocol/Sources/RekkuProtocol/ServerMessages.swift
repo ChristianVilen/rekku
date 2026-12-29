@@ -70,6 +70,7 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
   /// Why the agent is `waiting`.
   public var reason: AgentReason?
   public var openRequest: String?
+  public var openRequestId: RequestID?
   /// Unix seconds of the time when the agent got this status, or of the last activity of an idle
   /// agent.
   public var since: Int?
@@ -107,11 +108,12 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
   public init(
     agent: AgentID, project: String, projectId: ProjectID? = nil, profile: Profile? = nil,
     worktree: String, branch: String? = nil, status: AgentStatus, reason: AgentReason? = nil,
-    openRequest: String? = nil, since: Int? = nil, title: String? = nil, kind: AgentKind,
-    model: String? = nil, uncommitted: Bool = false, commits: Int? = nil, main: Bool = false,
-    added: Int? = nil, deleted: Int? = nil, subagents: [Subagent]? = nil, snoozed: Bool = false,
-    snoozedUntil: Int? = nil, snoozedUntilWoken: Bool = false, previews: [DevServer]? = nil,
-    startedBy: ActionID? = nil, usageLimit: UsageLimit? = nil
+    openRequest: String? = nil, openRequestId: RequestID? = nil, since: Int? = nil,
+    title: String? = nil, kind: AgentKind, model: String? = nil, uncommitted: Bool = false,
+    commits: Int? = nil, main: Bool = false, added: Int? = nil, deleted: Int? = nil,
+    subagents: [Subagent]? = nil, snoozed: Bool = false, snoozedUntil: Int? = nil,
+    snoozedUntilWoken: Bool = false, previews: [DevServer]? = nil, startedBy: ActionID? = nil,
+    usageLimit: UsageLimit? = nil
   ) {
     self.agent = agent
     self.project = project
@@ -122,6 +124,7 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
     self.status = status
     self.reason = reason
     self.openRequest = openRequest
+    self.openRequestId = openRequestId
     self.since = since
     self.title = title
     self.kind = kind
