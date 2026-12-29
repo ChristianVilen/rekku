@@ -48,7 +48,7 @@ Go, from `server/`:
 iOS, from `ios/`:
 
 - Generate the Xcode project: `xcodegen generate`. Run it after each change to `project.yml` and after you add or remove files.
-- Build, test, and run the app with the Xcode MCP tools (server `xcode`). Xcode must be open with `ios/Rekku.xcodeproj`.
+- Build, install, and run the app on the worktree's Chasm device (`chasm device`). Read `chasm skill device` first. From the repo root, build with `chasm device build --project ios/Rekku.xcodeproj --scheme Rekku`, install with `chasm device install`, and launch with `chasm device launch <REKKU_IOS_BUNDLE_ID> -- -demo` (read `REKKU_IOS_BUNDLE_ID` from `config/Local.xcconfig`). Leave the device open with the app on screen when you finish, so the user can try it beside the chat. Use the Xcode MCP tools (server `xcode`, with `ios/Rekku.xcodeproj` open) for `xcodebuild` tests or as a fallback when Chasm devices are not available.
 - Run the app without a Mac: the launch argument `-demo` (debug builds only) uses an invented Mac. `ios/Rekku/Debug/DemoServer.swift` lists the other `-demo...` arguments, for example `-demoOutdatedAfter <seconds>`.
 - Test the protocol package: `swift test --package-path RekkuProtocol`
 - Check format: `swift format lint --recursive .`
@@ -80,7 +80,7 @@ macOS, from `macos/`:
 ## Swift work
 
 - Before you write SwiftUI, read the `swiftui-specialist` skill. For APIs new in iOS 27, read `swiftui-whats-new-27`. For iPad layout, read `app-resizability`.
-- Check each UI change on the simulator with the `device-interaction` skill. Always start the app with `-demo`, because a simulator can hold a real pairing.
+- Check each iOS UI change on the worktree's Chasm device (`chasm skill device`). Always start the app with `-demo`, because a simulator can hold a real pairing. Use `device-interaction` only as a fallback when Chasm devices are not available.
 - Write Swift tests with Swift Testing. The `modernize-tests` skill has the rules.
 
 ## Tests
