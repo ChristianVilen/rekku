@@ -10,13 +10,24 @@ public struct PanelState: Codable, Hashable, Sendable {
   public var rows: [PanelRow]
   /// The number of agents that have no row.
   public var more: Int
+  /// Unix seconds of the time when keep-awake ends. An integer and not a `Date`, because
+  /// ActivityKit decodes the `content-state` with a default `JSONDecoder`.
+  public var awakeUntil: Int?
 
-  public init(waiting: Int, working: Int, done: Int, rows: [PanelRow], more: Int) {
+  public init(
+    waiting: Int, working: Int, done: Int, rows: [PanelRow], more: Int, awakeUntil: Int? = nil
+  ) {
     self.waiting = waiting
     self.working = working
     self.done = done
     self.rows = rows
     self.more = more
+    self.awakeUntil = awakeUntil
+  }
+
+  /// `awakeUntil` as a `Date`.
+  public var awakeUntilDate: Date? {
+    awakeUntil.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }
 }
 
@@ -28,17 +39,34 @@ public struct PanelRow: Codable, Hashable, Sendable {
   /// The git branch, or the worktree name when the agent has no branch.
   public var branch: String
   public var status: AgentStatus
+  /// Why the agent is `waiting`.
+  public var reason: AgentReason?
+  /// `true` when the row represents an automation run.
+  @OmittedWhenFalse public var automation: Bool
   /// Unix seconds of the time when the agent got this status. An integer and not a `Date`,
   /// because ActivityKit decodes the `content-state` with a default `JSONDecoder`.
   public var since: Int?
+  /// Lines that the worktree adds, compared with its base. `nil` when there are none.
+  public var added: Int?
+  /// Lines that the worktree deletes, compared with its base. `nil` when there are none.
+  public var deleted: Int?
+  /// Number of subagents that work now. `nil` when there are none.
+  public var subagents: Int?
 
   public init(
-    agent: AgentID, project: String, branch: String, status: AgentStatus, since: Int? = nil
+    agent: AgentID, project: String, branch: String, status: AgentStatus,
+    reason: AgentReason? = nil, automation: Bool = false, since: Int? = nil,
+    added: Int? = nil, deleted: Int? = nil, subagents: Int? = nil
   ) {
     self.agent = agent
     self.project = project
     self.branch = branch
     self.status = status
+    self.reason = reason
+    self.automation = automation
     self.since = since
+    self.added = added
+    self.deleted = deleted
+    self.subagents = subagents
   }
 }

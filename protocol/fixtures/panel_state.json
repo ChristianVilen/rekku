@@ -1,6 +1,6 @@
 {
-  "waiting": 1,
-  "working": 3,
+  "waiting": 2,
+  "working": 2,
   "done": 1,
   "rows": [
     {
@@ -8,21 +8,29 @@
       "project": "orchard",
       "branch": "main",
       "status": "waiting",
+      "reason": "approval",
       "since": 1796886808
+    },
+    {
+      "agent": "agent-orchard-2",
+      "project": "orchard",
+      "branch": "auto/nightly",
+      "status": "waiting",
+      "reason": "turnFailed",
+      "automation": true,
+      "since": 1796886750
     },
     {
       "agent": "agent-lighthouse-4",
       "project": "lighthouse",
       "branch": "feat/stairs",
       "status": "working",
-      "since": 1796886700
-    },
-    {
-      "agent": "agent-lighthouse-5",
-      "project": "lighthouse",
-      "branch": "roof",
-      "status": "done"
+      "since": 1796886700,
+      "added": 42,
+      "deleted": 12,
+      "subagents": 2
     }
   ],
-  "more": 2
+  "more": 2,
+  "awakeUntil": 1796894000
 }

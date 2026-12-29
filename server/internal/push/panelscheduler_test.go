@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"rekku/internal/pair"
+	"rekku/internal/power"
 	"rekku/internal/protocol"
 )
 
@@ -66,6 +67,7 @@ type fakePanelSender struct {
 
 	mu         sync.Mutex
 	calls      []panelCall
+	states     []protocol.PanelState
 	made       map[string]int   // environment -> the number of channels made
 	unknown    map[string]bool  // the channels that APNs does not know
 	startErr   map[string]error // device ID -> the error of its start
@@ -123,6 +125,9 @@ func (f *fakePanelSender) StartPanel(_ context.Context, token string, sandbox bo
 	// iphone gives each device the token "la-<ID>".
 	device := strings.TrimPrefix(token, "la-")
 	err := f.begin(&panelCall{kind: "start", device: device, channel: channel, state: panelSummary(st)}, sandbox)
+	f.mu.Lock()
+	f.states = append(f.states, st)
+	f.mu.Unlock()
 	defer f.finish()
 	if during := f.duringStart; during != nil {
 		f.duringStart = nil
@@ -135,6 +140,9 @@ func (f *fakePanelSender) StartPanel(_ context.Context, token string, sandbox bo
 
 func (f *fakePanelSender) UpdatePanel(_ context.Context, channel string, sandbox bool, st protocol.PanelState, _ time.Time, urgent bool) error {
 	err := f.begin(&panelCall{kind: "update", channel: channel, state: panelSummary(st), urgent: urgent}, sandbox)
+	f.mu.Lock()
+	f.states = append(f.states, st)
+	f.mu.Unlock()
 	defer f.finish()
 	f.mu.Lock()
 	block, entered := f.block, f.entered
@@ -1237,5 +1245,121 @@ func TestPanelSchedulerWithAutomations(t *testing.T) {
 		h.runUntil(16 * time.Minute)
 		h.wantCalls(updateCall(15*time.Minute+3*time.Second, "1 working", true))
 		h.wantStored("A")
+	})
+}
+
+func TestPanelSchedulerAwake(t *testing.T) {
+	t.Run("updates running panel urgently on awake change and clear", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(10 * time.Second)
+		h.wantCalls(startCall(0, "A", "1 working"))
+
+		until := testStart.Add(2 * time.Hour)
+		h.s.HandleAwake(power.State{Active: true, ManualUntil: until})
+		h.runUntil(20 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "1 working", true),
+		)
+		if got := h.sender.states[1].AwakeUntil; got != until.Unix() {
+			t.Errorf("AwakeUntil = %d, want %d", got, until.Unix())
+		}
+
+		// Duplicate state sends nothing.
+		h.s.HandleAwake(power.State{Active: true, ManualUntil: until})
+		h.runUntil(30 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "1 working", true),
+		)
+
+		// Clearing keep-awake sends an urgent update with AwakeUntil == 0.
+		h.s.HandleAwake(power.State{})
+		h.runUntil(40 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "1 working", true),
+			updateCall(33*time.Second, "1 working", true),
+		)
+		if got := h.sender.states[2].AwakeUntil; got != 0 {
+			t.Errorf("cleared AwakeUntil = %d, want 0", got)
+		}
+	})
+
+	t.Run("awake before agents is included on panel start without starting early", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		until := testStart.Add(time.Hour)
+		h.s.HandleAwake(power.State{Active: true, ManualUntil: until})
+		h.runUntil(10 * time.Second)
+		h.wantCalls()
+
+		h.set("a1", "working")
+		h.wantCalls(startCall(10*time.Second, "A", "1 working"))
+		if got := h.sender.states[0].AwakeUntil; got != until.Unix() {
+			t.Errorf("start AwakeUntil = %d, want %d", got, until.Unix())
+		}
+	})
+}
+
+func TestPanelSchedulerProgressDebounce(t *testing.T) {
+	t.Run("progress-only changes debounce 15s and send priority 5", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.s.HandleAgents([]protocol.Agent{
+			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 5},
+		})
+		h.runUntil(10 * time.Second)
+		h.wantCalls(startCall(0, "A", "1 working"))
+
+		// Rapid diff and subagent updates coalesce into one non-urgent push after 15s.
+		h.s.HandleAgents([]protocol.Agent{
+			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 20, Deleted: 3},
+		})
+		h.runUntil(15 * time.Second)
+		h.s.HandleAgents([]protocol.Agent{
+			{
+				Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking,
+				Added: 45, Deleted: 10, Subagents: []protocol.Subagent{{Title: "helper"}},
+			},
+		})
+		h.runUntil(25*time.Second - ms)
+		h.wantCalls(startCall(0, "A", "1 working"))
+
+		h.runUntil(30 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(25*time.Second, "1 working", false),
+		)
+		row := h.sender.states[1].Rows[0]
+		if row.Added != 45 || row.Deleted != 10 || row.Subagents != 1 {
+			t.Errorf("progress row = %+v, want Added=45 Deleted=10 Subagents=1", row)
+		}
+	})
+
+	t.Run("structural change supersedes pending progress update with 3s priority 10", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.s.HandleAgents([]protocol.Agent{
+			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 5},
+		})
+		h.runUntil(10 * time.Second)
+
+		// Progress-only change at 10s would fire at 25s.
+		h.s.HandleAgents([]protocol.Agent{
+			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 30},
+		})
+		h.runUntil(12 * time.Second)
+
+		// Structural change at 12s fires urgently at 15s (3s later).
+		h.s.HandleAgents([]protocol.Agent{
+			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval},
+		})
+		h.runUntil(30 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(15*time.Second, "1 needs you", true),
+		)
+		if got := h.sender.states[1].Rows[0].Reason; got != protocol.ReasonApproval {
+			t.Errorf("reason = %q, want approval", got)
+		}
 	})
 }

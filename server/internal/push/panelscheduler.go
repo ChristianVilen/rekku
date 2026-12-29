@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"rekku/internal/pair"
+	"rekku/internal/power"
 	"rekku/internal/protocol"
 )
 
@@ -18,6 +19,10 @@ const (
 	// panelDebounce collects the changes of a few seconds into one update,
 	// because Apple limits the priority 10 updates for each hour.
 	panelDebounce = 3 * time.Second
+	// panelProgressDebounce collects frequent working-progress updates (diff
+	// counts and subagents) into priority 5 updates so they do not use Apple's
+	// hourly priority 10 budget.
+	panelProgressDebounce = 15 * time.Second
 	// panelHeartbeat is the time from the last send to the next quiet
 	// update. Keep it shorter than panelStaleAfter.
 	panelHeartbeat = 10 * time.Minute
@@ -119,6 +124,7 @@ type PanelScheduler struct {
 	seeded      bool // the first agent snapshot came
 	agents      []protocol.Agent
 	automations []protocol.AutomationRun
+	awakeUntil  int64
 	current     protocol.PanelState
 	// active is true while an agent is working or waiting, or an automation
 	// needs attention. idleSince is when the last one stopped, or zero while
@@ -140,8 +146,11 @@ type PanelScheduler struct {
 	// lastSendAt is when the first panel started, or the last update that
 	// reached the panels.
 	lastSendAt time.Time
-	// changeAt is when the panels started to show old content, or zero.
+	// changeAt is when the panels started to show old structural content, or zero.
 	changeAt time.Time
+	// progressChangeAt is when only working progress (diff counts or subagents)
+	// changed since lastSent, or zero.
+	progressChangeAt time.Time
 	// retryAt holds back the next update or end after one failed.
 	retryAt time.Time
 	tried   map[string]panelTry // device ID -> its last failed start
@@ -207,8 +216,28 @@ func (s *PanelScheduler) HandleAutomations(list []protocol.AutomationRun) {
 	}
 }
 
+// HandleAwake updates the keep-awake deadline shown in the panel.
+func (s *PanelScheduler) HandleAwake(st power.State) {
+	if s == nil {
+		return
+	}
+	var until int64
+	if st.Active && !st.ManualUntil.IsZero() {
+		until = st.ManualUntil.Unix()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.awakeUntil == until {
+		return
+	}
+	s.awakeUntil = until
+	if s.seeded {
+		s.rebuildLocked(s.now())
+	}
+}
+
 func (s *PanelScheduler) rebuildLocked(now time.Time) {
-	state := BuildPanelState(s.agents, s.automations)
+	state := BuildPanelState(s.agents, s.automations, s.awakeUntil)
 	s.current = state
 	s.active = state.Waiting > 0 || state.Working > 0
 	switch {
@@ -434,15 +463,29 @@ func (s *PanelScheduler) nextLocked(now time.Time, devices []pair.Device) (panel
 			return panelAction{}, false
 		}
 		s.changeAt = time.Time{}
-		if s.unsentLocked() {
+		if s.structuralChangeLocked() {
+			s.progressChangeAt = time.Time{}
 			return s.channelActionLocked(panelUpdate, shown, true, false), true
+		}
+		if s.unsentLocked() && s.progressChangeAt.IsZero() {
+			s.progressChangeAt = now
+		}
+	}
+	grey := !now.Before(s.lastSendAt.Add(panelStaleAfter))
+	if !s.progressChangeAt.IsZero() && !grey {
+		if now.Before(s.progressChangeAt.Add(panelProgressDebounce)) {
+			return panelAction{}, false
+		}
+		s.progressChangeAt = time.Time{}
+		if s.unsentLocked() {
+			return s.channelActionLocked(panelUpdate, shown, s.structuralChangeLocked(), false), true
 		}
 	}
 	if !now.Before(s.lastSendAt.Add(panelHeartbeat)) {
+		s.progressChangeAt = time.Time{}
 		// A panel that is grey already needs priority 10, because a locked
 		// phone shows a quiet update late.
-		grey := !now.Before(s.lastSendAt.Add(panelStaleAfter))
-		return s.channelActionLocked(panelUpdate, shown, grey || s.unsentLocked(), false), true
+		return s.channelActionLocked(panelUpdate, shown, grey || s.structuralChangeLocked(), false), true
 	}
 	return panelAction{}, false
 }
@@ -531,9 +574,13 @@ func (s *PanelScheduler) nextDeadlineLocked(devices []pair.Device) time.Time {
 	switch {
 	case s.rec.shown():
 		// A failed start is tried again at the next change or heartbeat.
-		if !s.changeAt.IsZero() {
+		switch {
+		case !s.changeAt.IsZero():
 			add(later(s.changeAt.Add(panelDebounce), s.retryAt))
-		} else {
+		case !s.progressChangeAt.IsZero():
+			add(later(s.progressChangeAt.Add(panelProgressDebounce), s.retryAt))
+			add(later(s.lastSendAt.Add(panelStaleAfter), s.retryAt))
+		default:
 			add(later(s.lastSendAt.Add(panelHeartbeat), s.retryAt))
 		}
 	case s.rec.Running != nil || s.active:
@@ -635,11 +682,11 @@ func (s *PanelScheduler) applyLocked(act panelAction, now time.Time) bool {
 	switch {
 	case !s.rec.shown():
 		s.lastSent, s.lastSendAt = nil, time.Time{}
-		s.changeAt, s.retryAt = time.Time{}, time.Time{}
+		s.changeAt, s.progressChangeAt, s.retryAt = time.Time{}, time.Time{}, time.Time{}
 	case !wasShown:
 		state := act.state
 		s.lastSent, s.lastSendAt = &state, now
-		s.changeAt, s.retryAt = time.Time{}, time.Time{}
+		s.changeAt, s.progressChangeAt, s.retryAt = time.Time{}, time.Time{}, time.Time{}
 	}
 	s.noteChangeLocked(now)
 	return changed
@@ -695,13 +742,27 @@ func (s *PanelScheduler) followDevicesLocked(devices []pair.Device) bool {
 // noteChangeLocked starts the wait for an update when the panels do not show
 // the current state.
 func (s *PanelScheduler) noteChangeLocked(now time.Time) {
-	if s.rec.shown() && s.changeAt.IsZero() && s.unsentLocked() {
-		s.changeAt = now
+	if !s.rec.shown() || !s.unsentLocked() {
+		return
+	}
+	if s.structuralChangeLocked() {
+		if s.changeAt.IsZero() {
+			s.changeAt = now
+		}
+		s.progressChangeAt = time.Time{}
+		return
+	}
+	if s.changeAt.IsZero() && s.progressChangeAt.IsZero() {
+		s.progressChangeAt = now
 	}
 }
 
 func (s *PanelScheduler) unsentLocked() bool {
 	return s.lastSent == nil || !samePanelState(*s.lastSent, s.current)
+}
+
+func (s *PanelScheduler) structuralChangeLocked() bool {
+	return s.lastSent == nil || !samePanelStructure(*s.lastSent, s.current)
 }
 
 // wakeLocked makes run evaluate no later than at. While a push is on its
@@ -749,7 +810,23 @@ func logPanelPush(act panelAction, p panelPush) {
 
 func samePanelState(a, b protocol.PanelState) bool {
 	return a.Waiting == b.Waiting && a.Working == b.Working && a.Done == b.Done &&
-		a.More == b.More && slices.Equal(a.Rows, b.Rows)
+		a.More == b.More && a.AwakeUntil == b.AwakeUntil && slices.Equal(a.Rows, b.Rows)
+}
+
+func samePanelStructure(a, b protocol.PanelState) bool {
+	if a.Waiting != b.Waiting || a.Working != b.Working || a.Done != b.Done ||
+		a.More != b.More || a.AwakeUntil != b.AwakeUntil || len(a.Rows) != len(b.Rows) {
+		return false
+	}
+	for i := range a.Rows {
+		ra, rb := a.Rows[i], b.Rows[i]
+		if ra.Agent != rb.Agent || ra.Project != rb.Project || ra.Branch != rb.Branch ||
+			ra.Status != rb.Status || ra.Reason != rb.Reason || ra.Automation != rb.Automation ||
+			ra.Since != rb.Since {
+			return false
+		}
+	}
+	return true
 }
 
 func later(a, b time.Time) time.Time {

@@ -33,8 +33,10 @@ type harness struct {
 	away       bool
 	awayChecks int
 	// duringAway runs one time, inside the next away check.
-	duringAway func()
-	panels     map[string]bool // device ID -> it shows the panel
+	duringAway  func()
+	panels      map[string]bool // device ID -> it shows the panel
+	detailFn    func(context.Context, protocol.Agent) PushDetail
+	detailCalls int
 
 	mu     sync.Mutex
 	sent   []sentPush
@@ -69,9 +71,20 @@ func newHarness(t *testing.T, devices ...pair.Device) *harness {
 		},
 		devices:    func() []pair.Device { return slices.Clone(h.devices) },
 		showsPanel: func(id string) bool { return h.panels[id] },
+		detail: func(ctx context.Context, a protocol.Agent) PushDetail {
+			h.mu.Lock()
+			h.detailCalls++
+			fn := h.detailFn
+			h.mu.Unlock()
+			if fn != nil {
+				return fn(ctx, a)
+			}
+			return PushDetail{}
+		},
 		send: func(_ context.Context, d pair.Device, notif Notification) error {
 			kind := "waiting"
-			if strings.HasPrefix(notif.CollapseID, "rekku-") && !strings.HasPrefix(notif.CollapseID, "rekku-auto-") && notif.Body == "Finished" {
+			if !strings.HasPrefix(notif.CollapseID, "rekku-auto-") &&
+				(notif.Subtitle == "Done" || strings.HasPrefix(notif.Subtitle, "Done · ") || notif.Body == "Finished") {
 				kind = "done"
 			}
 			if want := kind == "done"; notif.Passive != want {
@@ -303,28 +316,33 @@ func TestDonePushOnlyAfterWorking(t *testing.T) {
 func TestPushBody(t *testing.T) {
 	tests := []struct {
 		reason        protocol.AgentReason
-		plain, titled string
+		plainSubtitle string
+		plainBody     string
+		titledSub     string
+		titledBody    string
 	}{
-		{"approval", "Needs your approval", "Needs your approval: Fix export"},
-		{"question", "Has a question", "Has a question: Fix export"},
-		{"turnFailed", "The last turn failed", "The last turn failed: Fix export"},
-		{"runLost", "Stopped unexpectedly", "Stopped unexpectedly: Fix export"},
-		{"rateLimited", "Rate limit reached", "Rate limit reached: Fix export"},
-		{"signedOut", "Needs a new sign-in", "Needs a new sign-in: Fix export"},
-		{"setupStopped", "The setup stopped", "The setup stopped: Fix export"},
-		{"other", "Waiting for your input", "Needs your input: Fix export"},
-		{"", "Waiting for your input", "Needs your input: Fix export"},
-		{"somethingNew", "Waiting for your input", "Needs your input: Fix export"},
+		{"approval", "", "Needs your approval", "Needs approval", "Fix export"},
+		{"question", "", "Has a question", "Question", "Fix export"},
+		{"turnFailed", "", "The last turn failed", "Turn failed", "Fix export"},
+		{"runLost", "", "Stopped unexpectedly", "Stopped unexpectedly", "Fix export"},
+		{"rateLimited", "", "Rate limit reached", "Rate limit reached", "Fix export"},
+		{"signedOut", "Needs sign-in", "Sign in again on the Mac", "Needs sign-in · Fix export", "Sign in again on the Mac"},
+		{"setupStopped", "", "The setup stopped", "Setup stopped", "Fix export"},
+		{"other", "", "Waiting for your input", "Needs input", "Fix export"},
+		{"", "", "Waiting for your input", "Needs input", "Fix export"},
+		{"somethingNew", "", "Waiting for your input", "Needs input", "Fix export"},
 	}
 	for _, tc := range tests {
 		t.Run(string(tc.reason), func(t *testing.T) {
 			a := protocol.Agent{Project: "rekku", Reason: tc.reason}
-			if got := formatBody(pushWaiting, a); got != tc.plain {
-				t.Errorf("body = %q, want %q", got, tc.plain)
+			got := newNotification(pushWaiting, a, PushDetail{}, testStart)
+			if got.Subtitle != tc.plainSubtitle || got.Body != tc.plainBody {
+				t.Errorf("plain = (%q, %q), want (%q, %q)", got.Subtitle, got.Body, tc.plainSubtitle, tc.plainBody)
 			}
 			a.Title = "Fix export"
-			if got := formatBody(pushWaiting, a); got != tc.titled {
-				t.Errorf("body with a title = %q, want %q", got, tc.titled)
+			got = newNotification(pushWaiting, a, PushDetail{}, testStart)
+			if got.Subtitle != tc.titledSub || got.Body != tc.titledBody {
+				t.Errorf("with title = (%q, %q), want (%q, %q)", got.Subtitle, got.Body, tc.titledSub, tc.titledBody)
 			}
 		})
 	}
@@ -333,43 +351,44 @@ func TestPushBody(t *testing.T) {
 func TestPushBodyCutsALongTitle(t *testing.T) {
 	fits := strings.Repeat("ä", 200)
 	for _, tc := range []struct{ title, want string }{
-		{fits, "Done: " + fits},
-		{fits + "ä", "Done: " + strings.Repeat("ä", 199) + "…"},
+		{fits, fits},
+		{fits + "ä", strings.Repeat("ä", 199) + "…"},
 	} {
-		if got := formatBody(pushDone, protocol.Agent{Project: "rekku", Title: tc.title}); got != tc.want {
-			t.Errorf("body = %q, want %q", got, tc.want)
+		got := newNotification(pushDone, protocol.Agent{Project: "rekku", Title: tc.title}, PushDetail{}, testStart)
+		if got.Subtitle != "Done" || got.Body != tc.want {
+			t.Errorf("done = (%q, %q), want (%q, %q)", got.Subtitle, got.Body, "Done", tc.want)
 		}
 	}
 }
 
 func TestPushTextOfAWorktree(t *testing.T) {
 	tests := []struct {
-		name        string
-		kind        pushKind
-		agent       protocol.Agent
-		title, body string
+		name                  string
+		kind                  pushKind
+		agent                 protocol.Agent
+		title, subtitle, body string
 	}{
 		{
 			"linked worktree", pushDone,
 			protocol.Agent{Project: "rekku", Worktree: "fix-export", Branch: "feat/export", Title: "Fix the CSV export"},
-			"rekku · fix-export", "Done: Fix the CSV export",
+			"rekku · fix-export", "Done", "Fix the CSV export",
 		},
 		{
 			"main checkout", pushWaiting,
 			protocol.Agent{Project: "rekku", Worktree: "rekku", Branch: "main", Title: "Fix the CSV export"},
-			"rekku · main", "Needs your input: Fix the CSV export",
+			"rekku · main", "Needs input", "Fix the CSV export",
 		},
 		{
 			"title is the worktree", pushDone,
 			protocol.Agent{Project: "rekku", Worktree: "fix-export", Title: "fix-export"},
-			"rekku · fix-export", "Finished",
+			"rekku · fix-export", "", "Finished",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := newNotification(tc.kind, tc.agent)
-			if got.Title != tc.title || got.Body != tc.body {
-				t.Errorf("text = %q, %q, want %q, %q", got.Title, got.Body, tc.title, tc.body)
+			got := newNotification(tc.kind, tc.agent, PushDetail{}, testStart)
+			if got.Title != tc.title || got.Subtitle != tc.subtitle || got.Body != tc.body {
+				t.Errorf("text = %q / %q / %q, want %q / %q / %q", got.Title, got.Subtitle, got.Body, tc.title, tc.subtitle, tc.body)
 			}
 		})
 	}
@@ -1358,23 +1377,253 @@ func TestNoSendsAfterClose(t *testing.T) {
 	})
 }
 
-func TestFormatBodyOpenRequest(t *testing.T) {
-	a := protocol.Agent{
-		Project:     "rekku",
-		Title:       "Fix bug",
-		Reason:      protocol.ReasonApproval,
-		OpenRequest: "  Run go test ./...  ",
+func TestFormatThreeTierNotifications(t *testing.T) {
+	sameDay := time.Date(2026, 6, 15, 14, 0, 0, 0, time.Local)
+	sameDayReset := time.Date(2026, 6, 15, 16, 30, 0, 0, time.Local).Unix()
+	nextDayReset := time.Date(2026, 6, 16, 9, 5, 0, 0, time.Local).Unix()
+
+	tests := []struct {
+		name     string
+		kind     pushKind
+		agent    protocol.Agent
+		detail   PushDetail
+		title    string
+		subtitle string
+		body     string
+	}{
+		{
+			name: "approval with rich detail and title",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "feat", Title: "Fix bug",
+				Reason: protocol.ReasonApproval, OpenRequest: "approve Bash: old",
+			},
+			detail:   PushDetail{RequestDetail: "Bash: go test ./..."},
+			title:    "rekku · feat",
+			subtitle: "Needs approval · Fix bug",
+			body:     "Bash: go test ./...",
+		},
+		{
+			name: "approval falls back to cleaned openRequest",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "feat", Title: "Fix bug",
+				Reason: protocol.ReasonApproval, OpenRequest: "  approve Bash: go test ./...  ",
+			},
+			title:    "rekku · feat",
+			subtitle: "Needs approval · Fix bug",
+			body:     "Bash: go test ./...",
+		},
+		{
+			name: "approval openRequest ExitPlanMode raw json becomes Approve the plan",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "feat",
+				Reason:      protocol.ReasonApproval,
+				OpenRequest: `approve ExitPlanMode: {"plan":"1. Do thing"}`,
+			},
+			title:    "rekku · feat",
+			subtitle: "Needs approval",
+			body:     "Approve the plan",
+		},
+		{
+			name: "question with options detail",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "ci", Title: "Workflow",
+				Reason: protocol.ReasonQuestion,
+			},
+			detail:   PushDetail{RequestDetail: "Which runner? (ubuntu-latest / self-hosted)"},
+			title:    "rekku · ci",
+			subtitle: "Question · Workflow",
+			body:     "Which runner? (ubuntu-latest / self-hosted)",
+		},
+		{
+			name: "turn failed with clean error",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "main", Title: "Refactor",
+				Reason: protocol.ReasonTurnFailed,
+			},
+			detail:   PushDetail{ErrorMessage: "API Error: 529 — Overloaded"},
+			title:    "rekku · main",
+			subtitle: "Turn failed · Refactor",
+			body:     "API Error: 529 — Overloaded",
+		},
+		{
+			name: "setup stopped with error",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Worktree: "new-wt",
+				Reason: protocol.ReasonSetupStopped,
+			},
+			detail:   PushDetail{ErrorMessage: "npm ci failed (exit status: 1)"},
+			title:    "rekku · new-wt",
+			subtitle: "Setup stopped",
+			body:     "npm ci failed (exit status: 1)",
+		},
+		{
+			name: "rate limited same day continues",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "main", Title: "Big refactor",
+				Reason:     protocol.ReasonRateLimited,
+				UsageLimit: &protocol.UsageLimit{ResetsAt: &sameDayReset, Continues: true},
+			},
+			title:    "rekku · main",
+			subtitle: "Rate limit reached · Big refactor",
+			body:     "Resets at 16:30, then continues",
+		},
+		{
+			name: "rate limited next day without continues",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "main",
+				Reason:     protocol.ReasonRateLimited,
+				UsageLimit: &protocol.UsageLimit{ResetsAt: &nextDayReset},
+			},
+			title:    "rekku · main",
+			subtitle: "Rate limit reached",
+			body:     "Resets at Jun 16, 09:05",
+		},
+		{
+			name: "done with diff and reply preview",
+			kind: pushDone,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "feat", Title: "Rich pushes",
+				Added: 42, Deleted: 7,
+			},
+			detail:   PushDetail{ReplyPreview: "Added 3-tier APNs alerts and tests."},
+			title:    "rekku · feat",
+			subtitle: "Done · Rich pushes",
+			body:     "+42 -7 · Added 3-tier APNs alerts and tests.",
+		},
+		{
+			name: "done with added diff only",
+			kind: pushDone,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "feat", Added: 15,
+			},
+			title:    "rekku · feat",
+			subtitle: "Done",
+			body:     "+15",
+		},
+		{
+			name: "done with deleted diff only",
+			kind: pushDone,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "feat", Deleted: 9,
+			},
+			title:    "rekku · feat",
+			subtitle: "Done",
+			body:     "-9",
+		},
+		{
+			name: "done with reply preview only",
+			kind: pushDone,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "feat",
+			},
+			detail:   PushDetail{ReplyPreview: "All tests pass."},
+			title:    "rekku · feat",
+			subtitle: "Done",
+			body:     "All tests pass.",
+		},
+		{
+			name: "long openRequest is capped",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Branch: "feat",
+				Reason:      protocol.ReasonApproval,
+				OpenRequest: strings.Repeat("å", maxTitleLength+10),
+			},
+			title:    "rekku · feat",
+			subtitle: "Needs approval",
+			body:     strings.Repeat("å", maxTitleLength-1) + "…",
+		},
 	}
-	if got := formatBody(pushWaiting, a); got != "Run go test ./..." {
-		t.Errorf("formatBody(waiting) = %q, want %q", got, "Run go test ./...")
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := newNotification(tc.kind, tc.agent, tc.detail, sameDay)
+			if got.Title != tc.title || got.Subtitle != tc.subtitle || got.Body != tc.body {
+				t.Errorf("got = (%q, %q, %q), want (%q, %q, %q)",
+					got.Title, got.Subtitle, got.Body, tc.title, tc.subtitle, tc.body)
+			}
+		})
 	}
-	if got := formatBody(pushDone, a); got != "Done: Fix bug" {
-		t.Errorf("formatBody(done) = %q, want %q", got, "Done: Fix bug")
-	}
-	a.OpenRequest = strings.Repeat("å", maxTitleLength+10)
-	if got := formatBody(pushWaiting, a); got != strings.Repeat("å", maxTitleLength-1)+"…" {
-		t.Errorf("truncated openRequest = %q", got)
-	}
+}
+
+func TestDetailFetchedOnlyWhenPushGoesOut(t *testing.T) {
+	t.Run("not fetched while owner at Mac, fetched when owner leaves", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.detailFn = func(_ context.Context, ag protocol.Agent) PushDetail {
+			return PushDetail{RequestDetail: "Bash: go test ./..."}
+		}
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval}})
+		h.runUntil(20 * time.Second)
+		if h.detailCalls != 0 {
+			t.Fatalf("detailCalls while at Mac = %d, want 0", h.detailCalls)
+		}
+
+		h.away = true
+		h.runUntil(time.Minute)
+		if h.detailCalls != 1 {
+			t.Fatalf("detailCalls after leaving Mac = %d, want 1", h.detailCalls)
+		}
+		if len(h.notifs) != 1 || h.notifs[0].Subtitle != "Needs approval" || h.notifs[0].Body != "Bash: go test ./..." {
+			t.Errorf("notif = %+v", h.notifs)
+		}
+	})
+
+	t.Run("not fetched while app active, fetched on disconnect", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.detailFn = func(_ context.Context, ag protocol.Agent) PushDetail {
+			return PushDetail{ReplyPreview: "All green."}
+		}
+		h.n.SetDeviceActive("A", true)
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentDone}})
+		h.runUntil(20 * time.Second)
+		if h.detailCalls != 0 {
+			t.Fatalf("detailCalls while active = %d, want 0", h.detailCalls)
+		}
+
+		h.disconnect("A")
+		h.runUntil(time.Minute)
+		if h.detailCalls != 1 {
+			t.Fatalf("detailCalls after disconnect = %d, want 1", h.detailCalls)
+		}
+		if len(h.notifs) != 1 || h.notifs[0].Subtitle != "Done" || h.notifs[0].Body != "All green." {
+			t.Errorf("notif = %+v", h.notifs)
+		}
+	})
+
+	t.Run("retry reuses fetched detail without calling detail again", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.sendErr["A"] = errNetwork
+		h.detailFn = func(_ context.Context, ag protocol.Agent) PushDetail {
+			return PushDetail{ErrorMessage: "API Error: 529 — Overloaded"}
+		}
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
+		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonTurnFailed}})
+		h.runUntil(10 * time.Second)
+		if h.detailCalls != 1 {
+			t.Fatalf("detailCalls after first try = %d, want 1", h.detailCalls)
+		}
+
+		h.sendErr["A"] = nil
+		h.runUntil(time.Minute)
+		if h.detailCalls != 1 {
+			t.Fatalf("detailCalls after retry = %d, want 1", h.detailCalls)
+		}
+		if len(h.notifs) != 1 || h.notifs[0].Subtitle != "Turn failed" || h.notifs[0].Body != "API Error: 529 — Overloaded" {
+			t.Errorf("notif = %+v", h.notifs)
+		}
+	})
 }
 
 func TestHandleAutomationsPushes(t *testing.T) {
@@ -1392,7 +1641,7 @@ func TestHandleAutomationsPushes(t *testing.T) {
 	h.n.HandleAutomations([]protocol.AutomationRun{
 		{Automation: "a0", Run: "r0", Name: "Existing", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Old failure"},
 		{Automation: "a1", Run: "r1", Name: "Security scan", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found 2 CVEs"},
-		{Automation: "a2", Run: "r2", Name: "Nightly check", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow git push", Chat: &protocol.Agent{Agent: "chat-2"}},
+		{Automation: "a2", Run: "r2", Name: "Nightly check", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow git push", Chat: &protocol.Agent{Agent: "chat-2", Reason: protocol.ReasonApproval}},
 		{Automation: "a3", Run: "r3", Name: "Already seen", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 1 file", Seen: true},
 		{Automation: "a4", Run: "r4", Name: "Busy", Project: "rekku", Kind: protocol.AutomationWorking, Summary: "Working"},
 	})
@@ -1408,18 +1657,21 @@ func TestHandleAutomationsPushes(t *testing.T) {
 		switch n.CollapseID {
 		case "rekku-auto-r1":
 			foundFinding = true
-			if n.Title != "rekku · Security scan" || n.Body != "Found 2 CVEs" || n.Agent != "" || n.ThreadID != "rekku" || n.Passive {
+			if n.Title != "rekku · Security scan" || n.Subtitle != "Automation finding" || n.Body != "Found 2 CVEs" || n.Agent != "" || n.ThreadID != "rekku" || n.Passive {
 				t.Errorf("finding notif = %+v", n)
 			}
 		case "rekku-auto-r2":
 			foundAsks = true
-			if n.Title != "rekku · Nightly check" || n.Body != "Allow git push" || n.Agent != "chat-2" || n.ThreadID != "rekku" || n.Passive {
+			if n.Title != "rekku · Nightly check" || n.Subtitle != "Needs approval" || n.Body != "Allow git push" || n.Agent != "chat-2" || n.ThreadID != "rekku" || n.Passive {
 				t.Errorf("asks notif = %+v", n)
 			}
 		}
 	}
 	if !foundFinding || !foundAsks {
 		t.Fatalf("missing notifications: %+v", h.notifs)
+	}
+	if h.detailCalls != 0 {
+		t.Errorf("detailCalls for automations = %d, want 0", h.detailCalls)
 	}
 }
 
@@ -1648,10 +1900,10 @@ func TestHandleAutomationsFallbacksAndFinishedSummary(t *testing.T) {
 	for _, n := range h.notifs {
 		byCollapse[n.CollapseID] = n
 	}
-	if n := byCollapse["rekku-auto-a1"]; n.Body != "Needs your attention" || n.Passive {
+	if n := byCollapse["rekku-auto-a1"]; n.Subtitle != "Automation failed" || n.Body != "Needs your attention" || n.Passive {
 		t.Errorf("empty summary notif = %+v", n)
 	}
-	if n := byCollapse["rekku-auto-r2"]; n.Body != "Finished" || n.Passive || n.Agent != "chat-2" {
+	if n := byCollapse["rekku-auto-r2"]; n.Subtitle != "Automation finding" || n.Body != "Finished" || n.Passive || n.Agent != "chat-2" {
 		t.Errorf("finished automation notif = %+v", n)
 	}
 }

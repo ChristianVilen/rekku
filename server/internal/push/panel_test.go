@@ -1,6 +1,7 @@
 package push
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ func TestBuildPanelState(t *testing.T) {
 		name        string
 		agents      []protocol.Agent
 		automations []protocol.AutomationRun
+		awakeUntil  int64
 		want        protocol.PanelState
 	}{
 		{
@@ -79,14 +81,56 @@ func TestBuildPanelState(t *testing.T) {
 			},
 		},
 		{
-			name: "worktree when no branch, and no title",
+			name: "worktree when no branch, and no title or open request",
 			agents: []protocol.Agent{
-				{Agent: "a7", Project: "orchard", Worktree: "fix-export", Status: "waiting", Title: "Client secret plan", Since: &since},
+				{
+					Agent: "a7", Project: "orchard", Worktree: "fix-export",
+					Status: "waiting", Reason: protocol.ReasonApproval,
+					Title: "Client secret plan", OpenRequest: "Bash: cat ~/.ssh/id_rsa",
+					Added: 42, Deleted: 7,
+					Subagents: []protocol.Subagent{{Title: "helper"}},
+					Since:     &since,
+				},
 			},
 			want: protocol.PanelState{
 				Waiting: 1,
 				Rows: []protocol.PanelRow{
-					{Agent: "a7", Project: "orchard", Branch: "fix-export", Status: "waiting", Since: since},
+					{
+						Agent: "a7", Project: "orchard", Branch: "fix-export",
+						Status: "waiting", Reason: protocol.ReasonApproval, Since: since,
+					},
+				},
+			},
+		},
+		{
+			name: "working row carries diff counts and subagents, done row does not",
+			agents: []protocol.Agent{
+				{
+					Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking,
+					Reason: protocol.ReasonApproval, Added: 120, Deleted: 18,
+					Subagents: []protocol.Subagent{{Title: "s1"}, {Title: "s2"}},
+					Since:     &since,
+				},
+				{
+					Agent: "a2", Project: "rekku", Branch: "fix", Status: protocol.AgentDone,
+					Added: 50, Deleted: 10,
+					Subagents: []protocol.Subagent{{Title: "s3"}},
+					Since:     &since,
+				},
+			},
+			awakeUntil: base.Unix() + 3600,
+			want: protocol.PanelState{
+				Working: 1, Done: 1,
+				AwakeUntil: base.Unix() + 3600,
+				Rows: []protocol.PanelRow{
+					{
+						Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking,
+						Since: since, Added: 120, Deleted: 18, Subagents: 2,
+					},
+					{
+						Agent: "a2", Project: "rekku", Branch: "fix", Status: protocol.AgentDone,
+						Since: since,
+					},
 				},
 			},
 		},
@@ -112,7 +156,7 @@ func TestBuildPanelState(t *testing.T) {
 					Automation: "auto-1", Run: "run-1", Name: "Secret nightly check",
 					Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push",
 					At:   new(at(40)),
-					Chat: &protocol.Agent{Agent: "chat-1", Branch: "auto/nightly"},
+					Chat: &protocol.Agent{Agent: "chat-1", Branch: "auto/nightly", Reason: protocol.ReasonApproval, Title: "Private title"},
 				},
 				{
 					Automation: "auto-2", Run: "run-2", Name: "Private dep audit",
@@ -131,8 +175,16 @@ func TestBuildPanelState(t *testing.T) {
 			want: protocol.PanelState{
 				Waiting: 2, Working: 1,
 				Rows: []protocol.PanelRow{
-					{Agent: "chat-1", Project: "rekku", Branch: "auto/nightly", Status: protocol.AgentWaiting, Since: at(40)},
-					{Agent: "", Project: "orchard", Branch: "Automation", Status: protocol.AgentWaiting, Since: at(20)},
+					{
+						Agent: "chat-1", Project: "rekku", Branch: "auto/nightly",
+						Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+						Automation: true, Since: at(40),
+					},
+					{
+						Agent: "", Project: "orchard", Branch: "Automation",
+						Status: protocol.AgentWaiting, Reason: protocol.ReasonTurnFailed,
+						Automation: true, Since: at(20),
+					},
 					row("a1", "working", at(100)),
 				},
 			},
@@ -151,15 +203,101 @@ func TestBuildPanelState(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := BuildPanelState(tc.agents, tc.automations)
-			if got.Waiting != tc.want.Waiting || got.Working != tc.want.Working || got.Done != tc.want.Done || got.More != tc.want.More {
-				t.Errorf("counts = %d waiting, %d working, %d done, %d more; want %d, %d, %d, %d",
-					got.Waiting, got.Working, got.Done, got.More,
-					tc.want.Waiting, tc.want.Working, tc.want.Done, tc.want.More)
+			got := BuildPanelState(tc.agents, tc.automations, tc.awakeUntil)
+			if got.Waiting != tc.want.Waiting || got.Working != tc.want.Working || got.Done != tc.want.Done ||
+				got.More != tc.want.More || got.AwakeUntil != tc.want.AwakeUntil {
+				t.Errorf("state header = %d waiting, %d working, %d done, %d more, awakeUntil=%d; want %d, %d, %d, %d, awakeUntil=%d",
+					got.Waiting, got.Working, got.Done, got.More, got.AwakeUntil,
+					tc.want.Waiting, tc.want.Working, tc.want.Done, tc.want.More, tc.want.AwakeUntil)
 			}
 			if !slices.Equal(got.Rows, tc.want.Rows) {
 				t.Errorf("rows =\n%+v\nwant\n%+v", got.Rows, tc.want.Rows)
 			}
 		})
+	}
+}
+
+func TestPanelStartAlert(t *testing.T) {
+	tests := []struct {
+		name string
+		st   protocol.PanelState
+		want apnsAlert
+	}{
+		{
+			name: "single working agent",
+			st: protocol.PanelState{
+				Working: 1,
+				Rows:    []protocol.PanelRow{{Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}},
+			},
+			want: apnsAlert{Title: "rekku · feat", Body: "Working"},
+		},
+		{
+			name: "single done agent",
+			st: protocol.PanelState{
+				Done: 1,
+				Rows: []protocol.PanelRow{{Project: "rekku", Branch: "main", Status: protocol.AgentDone}},
+			},
+			want: apnsAlert{Title: "rekku · main", Body: "Done"},
+		},
+		{
+			name: "single waiting agent approval",
+			st: protocol.PanelState{
+				Waiting: 1,
+				Rows:    []protocol.PanelRow{{Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval}},
+			},
+			want: apnsAlert{Title: "rekku · feat", Body: "Needs your approval"},
+		},
+		{
+			name: "single waiting automation without reason",
+			st: protocol.PanelState{
+				Waiting: 1,
+				Rows:    []protocol.PanelRow{{Project: "rekku", Branch: "Automation", Status: protocol.AgentWaiting, Automation: true}},
+			},
+			want: apnsAlert{Title: "rekku · Automation", Body: "Automation needs you"},
+		},
+		{
+			name: "single waiting automation failed",
+			st: protocol.PanelState{
+				Waiting: 1,
+				Rows:    []protocol.PanelRow{{Project: "rekku", Branch: "Automation", Status: protocol.AgentWaiting, Reason: protocol.ReasonTurnFailed, Automation: true}},
+			},
+			want: apnsAlert{Title: "rekku · Automation", Body: "The last turn failed"},
+		},
+		{
+			name: "multiple agents falls back to summary",
+			st: protocol.PanelState{
+				Waiting: 1, Working: 2,
+				Rows: []protocol.PanelRow{
+					{Project: "rekku", Branch: "a", Status: protocol.AgentWaiting},
+					{Project: "rekku", Branch: "b", Status: protocol.AgentWorking},
+				},
+			},
+			want: apnsAlert{Title: "Rekku", Body: "1 needs you · 2 working"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := panelStartAlert(tc.st); got != tc.want {
+				t.Errorf("panelStartAlert = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAPNsAlertSubtitleJSON(t *testing.T) {
+	withSub, err := json.Marshal(apnsAlert{Title: "rekku · main", Subtitle: "Needs approval", Body: "Bash: go test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(withSub) != `{"title":"rekku · main","subtitle":"Needs approval","body":"Bash: go test"}` {
+		t.Errorf("with subtitle = %s", withSub)
+	}
+
+	noSub, err := json.Marshal(apnsAlert{Title: "rekku · main", Body: "Finished"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(noSub) != `{"title":"rekku · main","body":"Finished"}` {
+		t.Errorf("without subtitle = %s", noSub)
 	}
 }

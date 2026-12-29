@@ -1,16 +1,28 @@
 package push
 
 import (
+	"cmp"
+	"fmt"
 	"strings"
+	"time"
 
 	"rekku/internal/pair"
 	"rekku/internal/protocol"
 )
 
-func newNotification(kind pushKind, agent protocol.Agent) Notification {
+// PushDetail holds extra context fetched from Chasm right before a push is sent.
+type PushDetail struct {
+	RequestDetail string
+	ErrorMessage  string
+	ReplyPreview  string
+}
+
+func newNotification(kind pushKind, agent protocol.Agent, detail PushDetail, now time.Time) Notification {
+	subtitle, body := formatSubtitleAndBody(kind, agent, detail, now)
 	return Notification{
 		Title:      formatTitle(agent.Project, agent.Worktree, agent.Branch),
-		Body:       formatBody(kind, agent),
+		Subtitle:   subtitle,
+		Body:       body,
 		Agent:      agent.Agent,
 		CollapseID: "rekku-" + agent.Agent,
 		ThreadID:   formatThreadID(agent.Project),
@@ -96,36 +108,139 @@ func capRunes(s string, limit int) string {
 	return s
 }
 
-func formatBody(kind pushKind, a protocol.Agent) string {
-	if kind == pushWaiting {
-		if req := strings.TrimSpace(a.OpenRequest); req != "" {
-			return capRunes(req, maxTitleLength)
-		}
-	}
+func chatTitle(a protocol.Agent) string {
 	title := strings.TrimSpace(a.Title)
-	redundant := title == "" ||
+	if title == "" ||
 		strings.EqualFold(title, strings.TrimSpace(a.Project)) ||
 		strings.EqualFold(title, strings.TrimSpace(a.Worktree)) ||
-		strings.EqualFold(title, strings.TrimSpace(a.Branch))
-	title = capRunes(title, maxTitleLength)
+		strings.EqualFold(title, strings.TrimSpace(a.Branch)) {
+		return ""
+	}
+	return capRunes(title, maxTitleLength)
+}
 
-	if kind != pushWaiting {
-		if redundant {
-			return "Finished"
+func cleanOpenRequest(req string, reason protocol.AgentReason) string {
+	req = strings.TrimSpace(req)
+	if req == "" {
+		return ""
+	}
+	if reason == protocol.ReasonApproval {
+		if len(req) >= len("approve ") && strings.EqualFold(req[:len("approve ")], "approve ") {
+			req = strings.TrimSpace(req[len("approve "):])
 		}
-		return "Done: " + title
+		if strings.HasPrefix(req, "ExitPlanMode:") && strings.Contains(req, "{") {
+			return "Approve the plan"
+		}
 	}
-	text, ok := waitingBodies[a.Reason]
+	return capRunes(req, maxTitleLength)
+}
+
+func formatDiff(added, deleted int) string {
 	switch {
-	case !ok && redundant:
-		return "Waiting for your input"
-	case !ok:
-		return "Needs your input: " + title
-	case redundant:
-		return text
+	case added > 0 && deleted > 0:
+		return fmt.Sprintf("+%d -%d", added, deleted)
+	case added > 0:
+		return fmt.Sprintf("+%d", added)
+	case deleted > 0:
+		return fmt.Sprintf("-%d", deleted)
 	default:
-		return text + ": " + title
+		return ""
 	}
+}
+
+func formatRateLimitDetail(ul *protocol.UsageLimit, now time.Time) string {
+	if ul == nil || ul.ResetsAt == nil || *ul.ResetsAt <= 0 {
+		return ""
+	}
+	reset := time.Unix(*ul.ResetsAt, 0).Local()
+	nowLocal := now.Local()
+	t := reset.Format("Jan 2, 15:04")
+	if reset.Year() == nowLocal.Year() && reset.YearDay() == nowLocal.YearDay() {
+		t = reset.Format("15:04")
+	}
+	if ul.Continues {
+		return "Resets at " + t + ", then continues"
+	}
+	return "Resets at " + t
+}
+
+func waitingReasonLabel(reason protocol.AgentReason) string {
+	if label, ok := waitingLabels[reason]; ok {
+		return label
+	}
+	return "Needs input"
+}
+
+func waitingFallbackBody(reason protocol.AgentReason) string {
+	if text, ok := waitingBodies[reason]; ok {
+		return text
+	}
+	return "Waiting for your input"
+}
+
+func joinSubtitle(label, ct string) string {
+	if ct == "" {
+		return capRunes(label, maxTitleLength)
+	}
+	return capRunes(label+" · "+ct, maxTitleLength)
+}
+
+func formatSubtitleAndBody(kind pushKind, agent protocol.Agent, detail PushDetail, now time.Time) (subtitle, body string) {
+	ct := chatTitle(agent)
+	if kind == pushDone {
+		diff := formatDiff(agent.Added, agent.Deleted)
+		preview := capRunes(strings.TrimSpace(detail.ReplyPreview), maxTitleLength)
+		var bodyDetail string
+		switch {
+		case diff != "" && preview != "":
+			bodyDetail = capRunes(diff+" · "+preview, maxTitleLength)
+		case diff != "":
+			bodyDetail = diff
+		case preview != "":
+			bodyDetail = preview
+		}
+		if bodyDetail != "" {
+			return joinSubtitle("Done", ct), bodyDetail
+		}
+		if ct != "" {
+			return "Done", ct
+		}
+		return "", "Finished"
+	}
+
+	reasonLabel := waitingReasonLabel(agent.Reason)
+	var bodyDetail string
+	switch agent.Reason {
+	case protocol.ReasonApproval, protocol.ReasonQuestion:
+		bodyDetail = cmp.Or(strings.TrimSpace(detail.RequestDetail), cleanOpenRequest(agent.OpenRequest, agent.Reason))
+	case protocol.ReasonTurnFailed, protocol.ReasonSetupStopped:
+		bodyDetail = strings.TrimSpace(detail.ErrorMessage)
+	case protocol.ReasonRateLimited:
+		bodyDetail = formatRateLimitDetail(agent.UsageLimit, now)
+	case protocol.ReasonSignedOut:
+		bodyDetail = "Sign in again on the Mac"
+	case protocol.ReasonRunLost:
+	default:
+		bodyDetail = cmp.Or(strings.TrimSpace(detail.RequestDetail), cleanOpenRequest(agent.OpenRequest, agent.Reason))
+	}
+	bodyDetail = capRunes(bodyDetail, maxTitleLength)
+	if bodyDetail != "" {
+		return joinSubtitle(reasonLabel, ct), bodyDetail
+	}
+	if ct != "" {
+		return capRunes(reasonLabel, maxTitleLength), ct
+	}
+	return "", waitingFallbackBody(agent.Reason)
+}
+
+var waitingLabels = map[protocol.AgentReason]string{
+	protocol.ReasonApproval:     "Needs approval",
+	protocol.ReasonQuestion:     "Question",
+	protocol.ReasonTurnFailed:   "Turn failed",
+	protocol.ReasonRunLost:      "Stopped unexpectedly",
+	protocol.ReasonRateLimited:  "Rate limit reached",
+	protocol.ReasonSignedOut:    "Needs sign-in",
+	protocol.ReasonSetupStopped: "Setup stopped",
 }
 
 var waitingBodies = map[protocol.AgentReason]string{

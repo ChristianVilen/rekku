@@ -1003,8 +1003,10 @@ type HTTPError struct {
 
 // PanelState is the content of the Live Activity panel. It goes to APNs as
 // the content-state of an ActivityKit push, not through the WebSocket, so it
-// has no type field. The widget extension cannot decode a panel state that
-// lacks a field, so only Since of a row can be absent.
+// has no type field. Required fields are always present so ActivityKit's
+// default JSONDecoder can decode the payload; optional fields (AwakeUntil on
+// PanelState; Reason, Automation, Since, Added, Deleted, and Subagents on
+// PanelRow) are absent when zero or false.
 type PanelState struct {
 	Waiting int        `json:"waiting"`
 	Working int        `json:"working"`
@@ -1012,6 +1014,9 @@ type PanelState struct {
 	Rows    []PanelRow `json:"rows"`
 	// More is the number of agents that have no row.
 	More int `json:"more"`
+	// AwakeUntil is the Unix time in seconds when keep-awake ends, or 0 if
+	// not set.
+	AwakeUntil int64 `json:"awakeUntil,omitempty"`
 }
 
 // PanelRow is one agent in the panel. It has no agent title, because the
@@ -1021,11 +1026,16 @@ type PanelRow struct {
 	Project string `json:"project"`
 	// Branch is the git branch, or the worktree name if the agent has no
 	// branch.
-	Branch string      `json:"branch"`
-	Status AgentStatus `json:"status"`
+	Branch     string      `json:"branch"`
+	Status     AgentStatus `json:"status"`
+	Reason     AgentReason `json:"reason,omitempty"`
+	Automation bool        `json:"automation,omitempty"`
 	// Since is the Unix time in seconds when the agent got this status, or
 	// 0 if it is not known.
-	Since int64 `json:"since,omitempty"`
+	Since     int64 `json:"since,omitempty"`
+	Added     int   `json:"added,omitempty"`
+	Deleted   int   `json:"deleted,omitempty"`
+	Subagents int   `json:"subagents,omitempty"`
 }
 
 // A nil slice would encode as null, and the protocol never uses null.

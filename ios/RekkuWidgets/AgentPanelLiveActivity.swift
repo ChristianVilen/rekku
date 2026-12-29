@@ -19,10 +19,14 @@ struct AgentPanelLiveActivity: Widget {
         // of the last row. So the rows keep away from the sides, the text size stops at Large,
         // and "+N more" is left out: the counts in the header already show the other agents.
         DynamicIslandExpandedRegion(.center) {
-          PanelHeader(summary: context.state.summary, isStale: context.isStale)
-            .foregroundStyle(Theme.strong)
-            .panelStale(context.isStale)
-            .dynamicTypeSize(...DynamicTypeSize.large)
+          PanelHeader(
+            summary: context.state.summary,
+            awakeUntil: context.state.awakeUntilDate,
+            isStale: context.isStale
+          )
+          .foregroundStyle(Theme.strong)
+          .panelStale(context.isStale)
+          .dynamicTypeSize(...DynamicTypeSize.large)
         }
         DynamicIslandExpandedRegion(.bottom) {
           PanelRowList(rows: context.state.rows, more: 0)
@@ -32,16 +36,20 @@ struct AgentPanelLiveActivity: Widget {
             .dynamicTypeSize(...DynamicTypeSize.large)
         }
       } compactLeading: {
-        PanelCompactLeading(waiting: context.state.waiting)
-          .foregroundStyle(Theme.strong)
-          .panelStale(context.isStale)
+        PanelCompactLeading(
+          waiting: context.state.waiting, working: context.state.working, done: context.state.done
+        )
+        .foregroundStyle(Theme.strong)
+        .panelStale(context.isStale)
       } compactTrailing: {
-        PanelCompactTrailing(working: context.state.working)
-          .foregroundStyle(Theme.strong)
-          .panelStale(context.isStale)
+        PanelCompactTrailing(
+          waiting: context.state.waiting, working: context.state.working, done: context.state.done
+        )
+        .foregroundStyle(Theme.strong)
+        .panelStale(context.isStale)
       } minimal: {
         PanelMinimal(
-          waiting: context.state.waiting, working: context.state.working,
+          waiting: context.state.waiting, working: context.state.working, done: context.state.done,
           summary: context.state.summary
         )
         .foregroundStyle(Theme.strong)
@@ -58,12 +66,16 @@ struct AgentPanelLiveActivity: Widget {
       Int(Date.now.timeIntervalSince1970) - seconds
     }
 
+    private static func secondsFromNow(_ seconds: Int) -> Int {
+      Int(Date.now.timeIntervalSince1970) + seconds
+    }
+
     fileprivate static let oneWaiting = PanelState(
       waiting: 1, working: 0, done: 0,
       rows: [
         PanelRow(
           agent: AgentID(rawValue: "a1"), project: "weather-app", branch: "fix-login",
-          status: .waiting, since: secondsAgo(4 * 60))
+          status: .waiting, reason: .approval, since: secondsAgo(4 * 60))
       ],
       more: 0)
 
@@ -72,15 +84,45 @@ struct AgentPanelLiveActivity: Widget {
       rows: [
         PanelRow(
           agent: AgentID(rawValue: "a1"), project: "weather-app", branch: "fix-login",
-          status: .waiting, since: secondsAgo(4 * 60)),
+          status: .waiting, reason: .question, since: secondsAgo(4 * 60)),
         PanelRow(
           agent: AgentID(rawValue: "a2"), project: "weather-app", branch: "main",
-          status: .working, since: secondsAgo(12 * 60)),
+          status: .working, since: secondsAgo(12 * 60), added: 42, deleted: 7, subagents: 2),
         PanelRow(
           agent: AgentID(rawValue: "a3"), project: "notes-server", branch: "search-index",
-          status: .working),
+          status: .working, added: 18),
       ],
-      more: 2)
+      more: 2, awakeUntil: secondsFromNow(90 * 60))
+
+    fileprivate static let waitingReasons = PanelState(
+      waiting: 3, working: 0, done: 0,
+      rows: [
+        PanelRow(
+          agent: AgentID(rawValue: "a7"), project: "weather-app", branch: "release",
+          status: .waiting, reason: .turnFailed, since: secondsAgo(2 * 60)),
+        PanelRow(
+          agent: AgentID(rawValue: "a8"), project: "notes-server", branch: "migrate-db",
+          status: .waiting, reason: .setupStopped, since: secondsAgo(7 * 60)),
+        PanelRow(
+          agent: AgentID(rawValue: "a9"), project: "garden", branch: "main",
+          status: .waiting, reason: .signedOut, since: secondsAgo(15 * 60)),
+      ],
+      more: 0, awakeUntil: secondsFromNow(90 * 60))
+
+    fileprivate static let automationWaiting = PanelState(
+      waiting: 2, working: 1, done: 0,
+      rows: [
+        PanelRow(
+          agent: AgentID(rawValue: "a10"), project: "weather-app", branch: "nightly",
+          status: .waiting, reason: .turnFailed, automation: true, since: secondsAgo(5 * 60)),
+        PanelRow(
+          agent: AgentID(rawValue: "a11"), project: "notes-server", branch: "deps",
+          status: .waiting, reason: .approval, automation: true, since: secondsAgo(90)),
+        PanelRow(
+          agent: AgentID(rawValue: "a12"), project: "garden", branch: "refactor",
+          status: .working, since: secondsAgo(3 * 60), added: 120, deleted: 34, subagents: 3),
+      ],
+      more: 0)
 
     fileprivate static let longNames = PanelState(
       waiting: 2, working: 1, done: 0,
@@ -89,27 +131,39 @@ struct AgentPanelLiveActivity: Widget {
           agent: AgentID(rawValue: "a4"),
           project: "customer-portal-with-a-long-name",
           branch: "feature/very-long-branch-name-for-the-new-checkout-flow",
-          status: .waiting, since: secondsAgo(2 * 3600)),
+          status: .waiting, reason: .approval, since: secondsAgo(2 * 3600)),
         PanelRow(
           agent: AgentID(rawValue: "a5"), project: "garden",
           branch: "a-branch-name-that-is-much-too-long-for-one-line", status: .waiting,
-          since: secondsAgo(30)),
+          reason: .turnFailed, since: secondsAgo(30)),
         PanelRow(
           agent: AgentID(rawValue: "a6"),
           project: "a-project-name-that-is-much-too-long-for-one-line", branch: "main",
-          status: .working, since: secondsAgo(26 * 3600)),
+          status: .working, since: secondsAgo(26 * 3600), added: 1240, deleted: 88, subagents: 2),
       ],
-      more: 0)
+      more: 0, awakeUntil: secondsFromNow(90 * 60))
 
     fileprivate static let workingOnly = PanelState(
       waiting: 0, working: 2, done: 0,
       rows: [
         PanelRow(
           agent: AgentID(rawValue: "a2"), project: "weather-app", branch: "main",
-          status: .working, since: secondsAgo(12 * 60)),
+          status: .working, since: secondsAgo(12 * 60), added: 64, deleted: 12, subagents: 2),
         PanelRow(
           agent: AgentID(rawValue: "a3"), project: "notes-server", branch: "search-index",
-          status: .working, since: secondsAgo(3 * 60)),
+          status: .working, since: secondsAgo(3 * 60), added: 9),
+      ],
+      more: 0)
+
+    fileprivate static let doneOnly = PanelState(
+      waiting: 0, working: 0, done: 2,
+      rows: [
+        PanelRow(
+          agent: AgentID(rawValue: "a13"), project: "weather-app", branch: "fix-login",
+          status: .done, since: secondsAgo(45)),
+        PanelRow(
+          agent: AgentID(rawValue: "a14"), project: "notes-server", branch: "search-index",
+          status: .done, since: secondsAgo(2 * 60)),
       ],
       more: 0)
 
@@ -131,10 +185,28 @@ struct AgentPanelLiveActivity: Widget {
     PanelState.threeRows
   }
 
+  #Preview("Lock screen, waiting reasons", as: .content, using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.waitingReasons
+  }
+
+  #Preview("Lock screen, automation", as: .content, using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.automationWaiting
+  }
+
   #Preview("Lock screen, long names", as: .content, using: AgentPanelAttributes()) {
     AgentPanelLiveActivity()
   } contentStates: {
     PanelState.longNames
+  }
+
+  #Preview("Lock screen, done only", as: .content, using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.doneOnly
   }
 
   #Preview("Lock screen, no agents", as: .content, using: AgentPanelAttributes()) {
@@ -148,6 +220,7 @@ struct AgentPanelLiveActivity: Widget {
   } contentStates: {
     PanelState.threeRows
     PanelState.workingOnly
+    PanelState.doneOnly
   }
 
   #Preview("Island minimal", as: .dynamicIsland(.minimal), using: AgentPanelAttributes()) {
@@ -155,6 +228,7 @@ struct AgentPanelLiveActivity: Widget {
   } contentStates: {
     PanelState.threeRows
     PanelState.workingOnly
+    PanelState.doneOnly
     PanelState.noAgents
   }
 
@@ -162,6 +236,7 @@ struct AgentPanelLiveActivity: Widget {
     AgentPanelLiveActivity()
   } contentStates: {
     PanelState.threeRows
+    PanelState.waitingReasons
     PanelState.longNames
   }
 #endif

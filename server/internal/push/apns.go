@@ -22,6 +22,7 @@ const (
 // Notification is the alert sent to a paired device.
 type Notification struct {
 	Title      string
+	Subtitle   string
 	Body       string
 	Agent      string
 	CollapseID string
@@ -83,8 +84,9 @@ type apnsAPS struct {
 }
 
 type apnsAlert struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
+	Title    string `json:"title"`
+	Subtitle string `json:"subtitle,omitempty"`
+	Body     string `json:"body"`
 }
 
 type apnsErrorBody struct {
@@ -98,8 +100,9 @@ const maxCollapseIDBytes = 64
 func (c *Client) Send(ctx context.Context, deviceToken string, sandbox bool, n Notification) error {
 	aps := apnsAPS{
 		Alert: apnsAlert{
-			Title: n.Title,
-			Body:  n.Body,
+			Title:    n.Title,
+			Subtitle: n.Subtitle,
+			Body:     n.Body,
 		},
 		Sound:             "default",
 		ThreadID:          n.ThreadID,

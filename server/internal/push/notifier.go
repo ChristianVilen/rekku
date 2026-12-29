@@ -16,6 +16,7 @@ import (
 
 const (
 	awayCheckTimeout = 15 * time.Second
+	detailTimeout    = 2 * time.Second
 	sendTimeout      = 15 * time.Second
 	// A push that fails for a short time, for example because the Mac just
 	// woke up, goes out again after pushRetryDelay, for about 10 minutes.
@@ -61,7 +62,10 @@ type notifierDeps struct {
 	// showsPanel reports whether the device has a Live Activity panel. The
 	// notifier calls it without its lock.
 	showsPanel func(deviceID string) bool
-	send       func(context.Context, pair.Device, Notification) error
+	// detail fetches extra push context from Chasm right before sending. It is
+	// optional and called without the lock.
+	detail func(context.Context, protocol.Agent) PushDetail
+	send   func(context.Context, pair.Device, Notification) error
 }
 
 // Notifier watches agent and automation transitions and sends APNs pushes to
@@ -146,14 +150,17 @@ type pushKey struct {
 }
 
 type pushTarget struct {
-	id         string
-	isAuto     bool
-	title      string
-	body       string
-	agentID    string
-	collapseID string
-	threadID   string
-	agent      protocol.Agent
+	id            string
+	isAuto        bool
+	title         string
+	subtitle      string
+	body          string
+	agentID       string
+	collapseID    string
+	threadID      string
+	agent         protocol.Agent
+	detail        PushDetail
+	detailFetched bool
 }
 
 func isAutoKey(id string) bool {
@@ -184,8 +191,25 @@ func agentTarget(a protocol.Agent) pushTarget {
 
 func automationTarget(key string, run protocol.AutomationRun) pushTarget {
 	chatAgent := ""
+	var chatReason protocol.AgentReason
 	if run.Chat != nil {
 		chatAgent = run.Chat.Agent
+		chatReason = run.Chat.Reason
+	}
+	var subtitle string
+	switch run.Kind {
+	case protocol.AutomationAsks:
+		if chatReason != "" {
+			subtitle = waitingReasonLabel(chatReason)
+		} else {
+			subtitle = "Needs input"
+		}
+	case protocol.AutomationFailed:
+		subtitle = "Automation failed"
+	case protocol.AutomationChanges:
+		subtitle = "Left changes"
+	case protocol.AutomationFinding:
+		subtitle = "Automation finding"
 	}
 	body := capRunes(strings.TrimSpace(run.Summary), maxTitleLength)
 	if body == "" {
@@ -195,6 +219,7 @@ func automationTarget(key string, run protocol.AutomationRun) pushTarget {
 		id:         key,
 		isAuto:     true,
 		title:      formatTitle(run.Project, run.Name, ""),
+		subtitle:   subtitle,
 		body:       body,
 		agentID:    chatAgent,
 		collapseID: "rekku-auto-" + cmp.Or(run.Run, run.Automation),
@@ -202,17 +227,18 @@ func automationTarget(key string, run protocol.AutomationRun) pushTarget {
 	}
 }
 
-func (t pushTarget) notification(kind pushKind) Notification {
+func (t pushTarget) notification(kind pushKind, now time.Time) Notification {
 	if t.isAuto {
 		return Notification{
 			Title:      t.title,
+			Subtitle:   t.subtitle,
 			Body:       t.body,
 			Agent:      t.agentID,
 			CollapseID: t.collapseID,
 			ThreadID:   t.threadID,
 		}
 	}
-	return newNotification(kind, t.agent)
+	return newNotification(kind, t.agent, t.detail, now)
 }
 
 type pendingPush struct {
@@ -273,8 +299,9 @@ type delivery struct {
 }
 
 // NewNotifier returns a Notifier that sends pushes via client to devices in
-// store. showsPanel reports whether a device has a Live Activity panel.
-func NewNotifier(client *Client, store *pair.Store, showsPanel func(deviceID string) bool) *Notifier {
+// store. showsPanel reports whether a device has a Live Activity panel. detail
+// fetches extra context from Chasm right before a push is sent and may be nil.
+func NewNotifier(client *Client, store *pair.Store, showsPanel func(deviceID string) bool, detail func(context.Context, protocol.Agent) PushDetail) *Notifier {
 	return newNotifier(notifierDeps{
 		// The monotonic clock of macOS stops while the Mac sleeps, so a
 		// cooldown must count in wall time.
@@ -283,6 +310,7 @@ func NewNotifier(client *Client, store *pair.Store, showsPanel func(deviceID str
 		isAway:     func(ctx context.Context) bool { return IsAway(ctx, defaultAwayThreshold) },
 		devices:    store.Devices,
 		showsPanel: showsPanel,
+		detail:     detail,
 		send: func(ctx context.Context, d pair.Device, notif Notification) error {
 			err := client.Send(ctx, d.APNs.Token, d.APNs.Sandbox, notif)
 			if isInvalidToken(err) {
@@ -660,12 +688,20 @@ func (n *Notifier) fire(id string, seq uint64) {
 	}
 	kind := p.kind
 	wasActive := maps.Clone(n.active)
+	isAuto := p.target.isAuto
+	agent := p.target.agent
 	n.mu.Unlock()
 
 	devices := deduplicateDevices(n.devices())
 	var targets []pair.Device
 	if len(wasActive) == 0 {
 		targets = n.wantPush(devices, kind)
+	}
+	var detail PushDetail
+	detailFetched := false
+	if len(targets) > 0 && !isAuto {
+		detail = n.fetchDetail(agent)
+		detailFetched = true
 	}
 
 	n.mu.Lock()
@@ -687,6 +723,11 @@ func (n *Notifier) fire(id string, seq uint64) {
 		return
 	}
 	delete(n.pending, id)
+	sendTarget := p.target
+	if detailFetched {
+		sendTarget.detail = detail
+		sendTarget.detailFetched = true
+	}
 	// An appState can arrive while fire works without the lock. A device
 	// where Rekku became active gets a held push instead of this one. A
 	// device where Rekku left the screen gets nothing, because the app
@@ -699,7 +740,7 @@ func (n *Notifier) fire(id string, seq uint64) {
 			n.holdPushLocked(d.ID, heldPush{kind: kind, target: p.target})
 		case wasActive[d.ID]:
 		case len(n.active) == 0 && hasDevice(targets, d.ID):
-			push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, kind, p.target)
+			push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, kind, sendTarget)
 			deliveries = append(deliveries, n.startTryLocked(push, d, now))
 		case kind == pushWaiting:
 			n.missLocked(d.ID, p.target)
@@ -707,6 +748,15 @@ func (n *Notifier) fire(id string, seq uint64) {
 	}
 	n.mu.Unlock()
 	n.deliverAll(deliveries)
+}
+
+func (n *Notifier) fetchDetail(agent protocol.Agent) PushDetail {
+	if n.detail == nil {
+		return PushDetail{}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), detailTimeout)
+	defer cancel()
+	return n.detail(ctx, agent)
 }
 
 func (n *Notifier) deliverAll(deliveries []delivery) {
@@ -782,6 +832,29 @@ func (n *Notifier) checkMissed() {
 	devices := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return !missing[d.ID] })
 	targets := n.wantPush(devices, pushWaiting)
 
+	var fetched map[string]PushDetail
+	if n.detail != nil && len(targets) > 0 {
+		n.mu.Lock()
+		now = n.now()
+		var toFetch []protocol.Agent
+		for _, id := range slices.Sorted(maps.Keys(n.missed)) {
+			m := n.missed[id]
+			if m.target.isAuto || m.target.detailFetched || n.waitsForActiveLocked(m, now) {
+				continue
+			}
+			if slices.ContainsFunc(targets, func(d pair.Device) bool { return m.devices[d.ID] }) {
+				toFetch = append(toFetch, m.target.agent)
+			}
+		}
+		n.mu.Unlock()
+		if len(toFetch) > 0 {
+			fetched = make(map[string]PushDetail, len(toFetch))
+			for _, a := range toFetch {
+				fetched[a.Agent] = n.fetchDetail(a)
+			}
+		}
+	}
+
 	n.mu.Lock()
 	now = n.now()
 	var deliveries []delivery
@@ -794,6 +867,10 @@ func (n *Notifier) checkMissed() {
 		}
 		if n.waitsForActiveLocked(m, now) {
 			continue
+		}
+		if d, ok := fetched[id]; ok && !m.target.detailFetched {
+			m.target.detail = d
+			m.target.detailFetched = true
 		}
 		for _, d := range targets {
 			if m.devices[d.ID] {
@@ -884,10 +961,18 @@ func (n *Notifier) try(p *outgoingPush) {
 		return
 	}
 	p.timer = nil
+	agent := p.target.agent
+	needDetail := !p.target.isAuto && !p.target.detailFetched
 	n.mu.Unlock()
 
 	device := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return d.ID != p.key.device })
 	targets := n.wantPush(device, p.kind)
+	var detail PushDetail
+	detailFetched := false
+	if len(targets) > 0 && needDetail {
+		detail = n.fetchDetail(agent)
+		detailFetched = true
+	}
 
 	n.mu.Lock()
 	switch {
@@ -905,6 +990,10 @@ func (n *Notifier) try(p *outgoingPush) {
 		}
 		n.mu.Unlock()
 		return
+	}
+	if detailFetched {
+		p.target.detail = detail
+		p.target.detailFetched = true
 	}
 	d := n.startTryLocked(p, targets[0], n.now())
 	n.mu.Unlock()
@@ -952,7 +1041,7 @@ func (n *Notifier) startTryLocked(p *outgoingPush, d pair.Device, now time.Time)
 	p.tries++
 	p.cooldown.sending++
 	maps.DeleteFunc(n.lastAudible, func(_ string, last time.Time) bool { return timeLeft(last, now, soundCooldown) == 0 })
-	notif := p.target.notification(p.kind)
+	notif := p.target.notification(p.kind, now)
 	_, heard := n.lastAudible[d.APNs.Token]
 	notif.Silent = p.kind.silent() || heard
 	if !notif.Silent {

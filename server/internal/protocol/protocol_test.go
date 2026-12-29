@@ -405,6 +405,31 @@ func TestDecodeTypes(t *testing.T) {
 	if got := queued[len(queued)-1].Images; len(got) != 1 || got[0] != image {
 		t.Errorf("images of the queued prompt = %+v", got)
 	}
+
+	var panel PanelState
+	if err := json.Unmarshal(readFixture(t, "panel_state"), &panel); err != nil {
+		t.Fatal(err)
+	}
+	wantPanel := PanelState{
+		Waiting: 2, Working: 2, Done: 1, More: 2, AwakeUntil: 1796894000,
+		Rows: []PanelRow{
+			{
+				Agent: "agent-orchard-1", Project: "orchard", Branch: "main",
+				Status: AgentWaiting, Reason: ReasonApproval, Since: 1796886808,
+			},
+			{
+				Agent: "agent-orchard-2", Project: "orchard", Branch: "auto/nightly",
+				Status: AgentWaiting, Reason: ReasonTurnFailed, Automation: true, Since: 1796886750,
+			},
+			{
+				Agent: "agent-lighthouse-4", Project: "lighthouse", Branch: "feat/stairs",
+				Status: AgentWorking, Since: 1796886700, Added: 42, Deleted: 12, Subagents: 2,
+			},
+		},
+	}
+	if !reflect.DeepEqual(panel, wantPanel) {
+		t.Errorf("panel = %+v, want %+v", panel, wantPanel)
+	}
 }
 
 func TestDecodeSettings(t *testing.T) {

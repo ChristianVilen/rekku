@@ -89,6 +89,9 @@ func (h *Hub) SetPanel(p *push.PanelScheduler) {
 	h.mu.Lock()
 	h.panel = p
 	h.mu.Unlock()
+	if h.power != nil && p != nil {
+		p.HandleAwake(h.power.State())
+	}
 }
 
 func (h *Hub) liveActivityConfigChanged() {
@@ -313,18 +316,22 @@ func activeAgents(list []protocol.Agent) int {
 	return n
 }
 
-// SetAwake takes a new keep-awake state and sends it to each connection.
+// SetAwake takes a new keep-awake state and sends it to each connection and
+// the panel.
 func (h *Hub) SetAwake(st power.State) {
 	data := mustEncode(awakeMessage(st))
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if bytes.Equal(data, h.awake) {
+		h.mu.Unlock()
 		return
 	}
 	h.awake = data
+	panel := h.panel
 	for c := range h.conns {
 		c.queue.setAwake(data)
 	}
+	h.mu.Unlock()
+	panel.HandleAwake(st)
 }
 
 func awakeMessage(st power.State) protocol.Awake {

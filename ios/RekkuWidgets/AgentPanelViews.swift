@@ -9,7 +9,7 @@ struct AgentPanelLockScreenView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      PanelHeader(summary: state.summary, isStale: isStale)
+      PanelHeader(summary: state.summary, awakeUntil: state.awakeUntilDate, isStale: isStale)
       if !state.rows.isEmpty || state.more > 0 {
         PanelRowList(rows: state.rows, more: state.more)
       }
@@ -29,6 +29,7 @@ struct AgentPanelLockScreenView: View {
 /// The Rekku mark and the counts, or a warning when the server sent no update in time.
 struct PanelHeader: View {
   let summary: String
+  let awakeUntil: Date?
   let isStale: Bool
 
   var body: some View {
@@ -38,7 +39,40 @@ struct PanelHeader: View {
       Text(isStale ? "No contact with the Mac" : summary)
         .font(.subheadline.weight(.semibold))
         .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+      if !isStale, let awakeUntil, awakeUntil > Date.now {
+        PanelAwakeBadge(until: awakeUntil)
+      }
     }
+  }
+}
+
+/// Compact keep-awake indicator and live countdown for the panel header.
+struct PanelAwakeBadge: View {
+  let until: Date
+
+  /// Room for "1:59:59" in caption monospaced digits; live timer texts take all width offered.
+  @ScaledMetric(relativeTo: .caption) private var timerWidth = 48.0
+
+  var body: some View {
+    let now = Date.now
+    let end = max(now, until)
+    HStack(spacing: 2) {
+      Image(systemName: "cup.and.saucer.fill")
+        .imageScale(.small)
+        .accessibilityHidden(true)
+      Text(timerInterval: now...end, countsDown: true)
+        .monospacedDigit()
+        .minimumScaleFactor(0.85)
+        .multilineTextAlignment(.trailing)
+        .frame(width: timerWidth, alignment: .trailing)
+    }
+    .font(.caption.weight(.medium))
+    .foregroundStyle(Theme.accent)
+    .lineLimit(1)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(
+      Text("Keeping Mac awake for \(Text(timerInterval: now...end, countsDown: true))"))
   }
 }
 
@@ -62,8 +96,8 @@ struct PanelRowList: View {
   }
 }
 
-/// One agent: status, project, branch, and the time in this status. It shows no title, because
-/// anybody can read the lock screen.
+/// One agent: status, project, branch, compact status or progress hint, and the time in this
+/// status. It shows no title, because anybody can read the lock screen.
 struct PanelRowView: View {
   let row: PanelRow
 
@@ -74,10 +108,10 @@ struct PanelRowView: View {
 
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
-      Image(systemName: row.status.symbolName)
-        .foregroundStyle(row.status.color)
+      Image(systemName: row.panelSymbolName)
+        .foregroundStyle(row.panelColor)
         .frame(width: symbolWidth)
-        .accessibilityLabel(row.status.label)
+        .accessibilityLabel(row.panelAccessibilityLabel)
       Text(row.project)
         .fontWeight(row.status == .waiting ? .semibold : .regular)
         .foregroundStyle(Theme.strong)
@@ -85,6 +119,11 @@ struct PanelRowView: View {
       Text(row.branch)
         .foregroundStyle(Theme.muted)
         .layoutPriority(1)
+      if row.status == .waiting, let tag = row.panelTag {
+        PanelStatusTag(text: tag, color: row.panelColor)
+      } else if row.status == .working, row.hasProgress {
+        PanelProgressHint(added: row.added, deleted: row.deleted, subagents: row.subagents)
+      }
       if let since = row.since {
         // A live time text takes all the width that it gets, and it changes its width each
         // minute. So it gets a fixed minimum and the names get the rest.
@@ -94,7 +133,7 @@ struct PanelRowView: View {
         )
         .font(.footnote)
         .monospacedDigit()
-        .foregroundStyle(row.status == .waiting ? row.status.color : Theme.muted)
+        .foregroundStyle(row.status == .waiting ? row.panelColor : Theme.muted)
         .multilineTextAlignment(.trailing)
         .frame(minWidth: timeWidth, maxWidth: .infinity, alignment: .trailing)
       }
@@ -106,45 +145,114 @@ struct PanelRowView: View {
   }
 }
 
-/// Dynamic Island, compact leading: the mark and the waiting count.
+/// Short non-private waiting tag shown inline in a panel row.
+struct PanelStatusTag: View {
+  let text: LocalizedStringResource
+  let color: Color
+
+  var body: some View {
+    Text(text)
+      .font(.caption2.weight(.semibold))
+      .foregroundStyle(color)
+      .padding(.horizontal, 5)
+      .padding(.vertical, 1)
+      .background(color.opacity(0.18), in: Capsule())
+      .fixedSize()
+  }
+}
+
+/// Compact diff counts and active subagent count for a working panel row.
+struct PanelProgressHint: View {
+  let added: Int?
+  let deleted: Int?
+  let subagents: Int?
+
+  var body: some View {
+    HStack(spacing: 4) {
+      if let added, added > 0 {
+        Text(verbatim: "+\(added)")
+          .foregroundStyle(Theme.added)
+          .accessibilityLabel("\(added) lines added")
+      }
+      if let deleted, deleted > 0 {
+        Text(verbatim: "−\(deleted)")
+          .foregroundStyle(Theme.removed)
+          .accessibilityLabel("\(deleted) lines deleted")
+      }
+      if let subagents, subagents > 0 {
+        HStack(spacing: 2) {
+          Image(systemName: "square.stack.3d.up.fill")
+            .accessibilityHidden(true)
+          Text(subagents, format: .number)
+        }
+        .foregroundStyle(Theme.accent)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("^[\(subagents) subagent](inflect: true)")
+      }
+    }
+    .font(.caption2.monospacedDigit())
+    .fixedSize()
+  }
+}
+
+/// Dynamic Island, compact leading: the mark and the waiting count, or only the mark during
+/// post-finish cooldown.
 struct PanelCompactLeading: View {
   let waiting: Int
+  let working: Int
+  let done: Int
+
+  private var isDoneOnly: Bool {
+    waiting == 0 && working == 0 && done > 0
+  }
 
   var body: some View {
     HStack(spacing: 4) {
       RekkuMark(lineWidth: 1.5)
         .frame(width: 20, height: 20)
-      Text(waiting, format: .number)
-        .fontWeight(.semibold)
-        .monospacedDigit()
-        .foregroundStyle(waiting > 0 ? AgentStatus.waiting.color : Theme.muted)
+      if !isDoneOnly {
+        Text(waiting, format: .number)
+          .fontWeight(.semibold)
+          .monospacedDigit()
+          .foregroundStyle(waiting > 0 ? AgentStatus.waiting.color : Theme.muted)
+      }
     }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(PanelState.needYou(waiting))
+    .accessibilityLabel(isDoneOnly ? PanelState.doneLabel(done) : PanelState.needYou(waiting))
   }
 }
 
-/// Dynamic Island, compact trailing: the working count.
+/// Dynamic Island, compact trailing: the working count, or the done count during post-finish
+/// cooldown.
 struct PanelCompactTrailing: View {
+  let waiting: Int
   let working: Int
+  let done: Int
+
+  private var isDoneOnly: Bool {
+    waiting == 0 && working == 0 && done > 0
+  }
 
   var body: some View {
     HStack(spacing: 4) {
-      Image(systemName: AgentStatus.working.symbolName)
-        .foregroundStyle(AgentStatus.working.color)
-      Text(working, format: .number)
+      Image(systemName: isDoneOnly ? "checkmark.circle.fill" : AgentStatus.working.symbolName)
+        .foregroundStyle(isDoneOnly ? AgentStatus.done.color : AgentStatus.working.color)
+      Text(isDoneOnly ? done : working, format: .number)
         .fontWeight(.semibold)
         .monospacedDigit()
+        .foregroundStyle(isDoneOnly ? AgentStatus.done.color : Theme.strong)
     }
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel(PanelState.working(working))
+    .accessibilityLabel(isDoneOnly ? PanelState.doneLabel(done) : PanelState.working(working))
   }
 }
 
-/// Dynamic Island, minimal: the waiting count, else a working dot, else the mark.
+/// Dynamic Island, minimal: the waiting count, else a working dot, else a done checkmark, else the
+/// mark.
 struct PanelMinimal: View {
   let waiting: Int
   let working: Int
+  let done: Int
   let summary: String
 
   var body: some View {
@@ -158,6 +266,9 @@ struct PanelMinimal: View {
         Circle()
           .fill(AgentStatus.working.color)
           .frame(width: 8, height: 8)
+      } else if done > 0 {
+        Image(systemName: "checkmark.circle.fill")
+          .foregroundStyle(AgentStatus.done.color)
       } else {
         RekkuMark(lineWidth: 1.5)
           .frame(width: 20, height: 20)
@@ -182,7 +293,7 @@ extension PanelState {
     var parts: [String] = []
     if waiting > 0 { parts.append(Self.needYou(waiting)) }
     if working > 0 { parts.append(Self.working(working)) }
-    if done > 0 { parts.append("\(done) done") }
+    if done > 0 { parts.append(Self.doneLabel(done)) }
     return parts.isEmpty ? "No agents running" : parts.joined(separator: " · ")
   }
 
@@ -201,5 +312,9 @@ extension PanelState {
 
   static func working(_ count: Int) -> String {
     "\(count) working"
+  }
+
+  static func doneLabel(_ count: Int) -> String {
+    "\(count) done"
   }
 }

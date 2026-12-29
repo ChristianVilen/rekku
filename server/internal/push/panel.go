@@ -19,10 +19,14 @@ var panelStatusOrder = map[protocol.AgentStatus]int{
 }
 
 // BuildPanelState makes the content of the Live Activity panel from the agent
-// list and automation runs. The panel counts and shows agents that are waiting,
-// working, or done, plus asking and unseen failed automation runs (as waiting).
-func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationRun) protocol.PanelState {
+// list, automation runs, and keep-awake deadline. The panel counts and shows
+// agents that are waiting, working, or done, plus asking and unseen failed
+// automation runs (as waiting).
+func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationRun, awakeUntil int64) protocol.PanelState {
 	var st protocol.PanelState
+	if awakeUntil > 0 {
+		st.AwakeUntil = awakeUntil
+	}
 	shown := make([]protocol.PanelRow, 0, len(agents)+len(automations))
 	for _, a := range agents {
 		switch a.Status {
@@ -35,13 +39,22 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 		default:
 			continue
 		}
-		shown = append(shown, protocol.PanelRow{
+		row := protocol.PanelRow{
 			Agent:   a.Agent,
 			Project: a.Project,
 			Branch:  cmp.Or(a.Branch, a.Worktree),
 			Status:  a.Status,
 			Since:   optionalInt64(a.Since),
-		})
+		}
+		switch a.Status {
+		case protocol.AgentWaiting:
+			row.Reason = a.Reason
+		case protocol.AgentWorking:
+			row.Added = a.Added
+			row.Deleted = a.Deleted
+			row.Subagents = len(a.Subagents)
+		}
+		shown = append(shown, row)
 	}
 	for _, run := range automations {
 		if run.Kind != protocol.AutomationAsks && run.Kind != protocol.AutomationFailed {
@@ -52,16 +65,24 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 		}
 		st.Waiting++
 		agentID, branch := "", ""
+		var chatReason protocol.AgentReason
 		if run.Chat != nil {
 			agentID = run.Chat.Agent
 			branch = run.Chat.Branch
+			chatReason = run.Chat.Reason
+		}
+		reason := chatReason
+		if run.Kind == protocol.AutomationFailed {
+			reason = cmp.Or(chatReason, protocol.ReasonTurnFailed)
 		}
 		shown = append(shown, protocol.PanelRow{
-			Agent:   agentID,
-			Project: run.Project,
-			Branch:  cmp.Or(branch, "Automation"),
-			Status:  protocol.AgentWaiting,
-			Since:   optionalInt64(run.At),
+			Agent:      agentID,
+			Project:    run.Project,
+			Branch:     cmp.Or(branch, "Automation"),
+			Status:     protocol.AgentWaiting,
+			Reason:     reason,
+			Automation: true,
+			Since:      optionalInt64(run.At),
 		})
 	}
 	slices.SortStableFunc(shown, func(a, b protocol.PanelRow) int {
@@ -93,6 +114,31 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// panelStartAlert builds the APNs alert required by push-to-start.
+func panelStartAlert(st protocol.PanelState) apnsAlert {
+	if st.Waiting+st.Working+st.Done == 1 && len(st.Rows) == 1 {
+		row := st.Rows[0]
+		title := formatTitle(row.Project, "", row.Branch)
+		var body string
+		switch row.Status {
+		case protocol.AgentWorking:
+			body = "Working"
+		case protocol.AgentDone:
+			body = "Done"
+		case protocol.AgentWaiting:
+			if row.Automation && row.Reason == "" {
+				body = "Automation needs you"
+			} else {
+				body = waitingFallbackBody(row.Reason)
+			}
+		default:
+			body = panelSummary(st)
+		}
+		return apnsAlert{Title: title, Body: body}
+	}
+	return apnsAlert{Title: "Rekku", Body: panelSummary(st)}
 }
 
 // panelSummary is the alert text of a start push, for example

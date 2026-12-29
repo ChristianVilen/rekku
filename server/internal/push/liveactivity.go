@@ -93,6 +93,7 @@ type liveActivityAPS struct {
 // StartPanel starts the panel on one device with a push to its push-to-start
 // token. The panel then takes its updates from the broadcast channel.
 func (c *Client) StartPanel(ctx context.Context, token string, sandbox bool, channel string, state protocol.PanelState, now time.Time) error {
+	alert := panelStartAlert(state)
 	payload := liveActivityPayload{APS: liveActivityAPS{
 		Timestamp:        now.Unix(),
 		Event:            "start",
@@ -103,7 +104,7 @@ func (c *Client) StartPanel(ctx context.Context, token string, sandbox bool, cha
 		InputPushChannel: channel,
 		// APNs requires an alert in a start push. It has no sound, because
 		// the panel never makes a sound.
-		Alert: &apnsAlert{Title: "Rekku", Body: panelSummary(state)},
+		Alert: &alert,
 	}}
 	header := http.Header{}
 	header.Set("apns-topic", c.topic+".push-type.liveactivity")

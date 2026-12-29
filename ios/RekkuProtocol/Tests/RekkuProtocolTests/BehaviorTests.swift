@@ -388,5 +388,38 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
         automation: AutomationID(rawValue: "a"), name: "n", project: "p", kind: .working,
         summary: "s"
       ).atDate == nil)
+
+    let panel = PanelState(
+      waiting: 0, working: 0, done: 0, rows: [], more: 0, awakeUntil: 1_796_886_808)
+    #expect(panel.awakeUntilDate == date)
+    #expect(PanelState(waiting: 0, working: 0, done: 0, rows: [], more: 0).awakeUntilDate == nil)
+  }
+
+  @Test func `Panel state decodes payload without optional fields and omits absent ones`() throws {
+    let legacy = Data(
+      #"{"waiting":1,"working":0,"done":0,"rows":[{"agent":"a1","project":"p","branch":"b","status":"waiting"}],"more":0}"#
+        .utf8)
+    let state = try JSONDecoder().decode(PanelState.self, from: legacy)
+    #expect(
+      state
+        == PanelState(
+          waiting: 1, working: 0, done: 0,
+          rows: [
+            PanelRow(
+              agent: AgentID(rawValue: "a1"), project: "p", branch: "b", status: .waiting)
+          ],
+          more: 0))
+    #expect(state.awakeUntil == nil)
+    #expect(state.awakeUntilDate == nil)
+    let row = try #require(state.rows.first)
+    #expect(row.reason == nil)
+    #expect(!row.automation)
+    #expect(row.since == nil)
+    #expect(row.added == nil)
+    #expect(row.deleted == nil)
+    #expect(row.subagents == nil)
+
+    let reencoded = try JSONEncoder().encode(state)
+    #expect(try jsonValue(reencoded) == jsonValue(legacy))
   }
 }

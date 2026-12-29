@@ -16,6 +16,7 @@ import (
 	"rekku/internal/control"
 	"rekku/internal/pair"
 	"rekku/internal/power"
+	"rekku/internal/protocol"
 	"rekku/internal/push"
 )
 
@@ -103,7 +104,14 @@ func serve(args []string) (err error) {
 		panel = push.NewPanelScheduler(pushClient, store, dir)
 		defer panel.Close()
 		hub.SetPanel(panel)
-		notifier := push.NewNotifier(pushClient, store, panel.ShowsOn)
+		notifier := push.NewNotifier(pushClient, store, panel.ShowsOn, func(ctx context.Context, a protocol.Agent) push.PushDetail {
+			d := client.PushDetail(ctx, a)
+			return push.PushDetail{
+				RequestDetail: d.RequestDetail,
+				ErrorMessage:  d.ErrorMessage,
+				ReplyPreview:  d.ReplyPreview,
+			}
+		})
 		defer notifier.Close()
 		hub.SetNotifier(notifier)
 		slog.Info("APNs push notifications enabled")
