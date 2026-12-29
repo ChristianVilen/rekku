@@ -64,6 +64,7 @@
     let options: Options
     let images = DemoImages()
     var agents = DemoMac.makeAgents() + DemoMac.makeCaseAgents()
+    var automations = DemoMac.makeAutomations()
     var chats = DemoMac.makeChats()
     var projects = DemoMac.makeProjects()
     var setups = DemoMac.makeSetups()
@@ -101,6 +102,11 @@
       addProjectIDs()
       countLines()
       settings = makeSettings()
+      for run in automations {
+        if let chat = run.chat, settings[chat.agent] == nil {
+          settings[chat.agent] = Self.makeSettings(of: chat)
+        }
+      }
       for (agent, tasks) in Self.makeTasks() { chats[agent]?.state.tasks = tasks }
     }
 
@@ -113,6 +119,7 @@
       server.push(.chasm(chasm))
       server.push(.agents(AgentList(agents: agents)))
       server.push(.projects(ProjectList(projects: projects)))
+      server.push(.automations(AutomationList(automations: automations)))
       server.push(.setups(SetupList(setups: setups)))
       server.push(.usage(Self.makeUsage()))
       server.push(.awake(awake))
@@ -329,9 +336,22 @@
         throw Refusal(code: .outdated, message: "The agent has a newer turn.")
       }
       changeState(of: message.agent) { $0.unread = false }
-      if agents.first(where: { $0.agent == message.agent })?.status == .done {
+      if agents.first(where: { $0.agent == message.agent })?.status == .done
+        || automations.first(where: { $0.chat?.agent == message.agent })?.chat?.status == .done
+      {
         setStatus(.idle, of: message.agent)
       }
+    }
+
+    func markAutomationSeen(_ message: MarkAutomationSeen) throws(Refusal) {
+      guard let index = automations.firstIndex(where: { $0.run == message.run }) else {
+        throw Refusal(code: .outdated, message: "This automation run is gone.")
+      }
+      automations[index].seen = true
+      if automations[index].kind == .finding {
+        automations.remove(at: index)
+      }
+      sendAutomations()
     }
 
     func snooze(_ message: Snooze) throws(Refusal) {
@@ -424,6 +444,10 @@
       sendToAll(.agents(AgentList(agents: agents)))
     }
 
+    func sendAutomations() {
+      sendToAll(.automations(AutomationList(automations: automations)))
+    }
+
     func setAwake(seconds: Int) {
       manualAwakeUntil =
         seconds > 0 ? Date.now.addingTimeInterval(TimeInterval(seconds)) : nil
@@ -433,7 +457,7 @@
     private var awake: Awake {
       let activeAgents = agents.count { $0.status == .working || $0.status == .waiting }
       return Awake(
-        active: activeAgents > 0 || manualAwakeUntil != nil,
+        active: manualAwakeUntil != nil,
         activeAgents: activeAgents,
         manualUntil: manualAwakeUntil.map { Int($0.timeIntervalSince1970) })
     }
@@ -560,15 +584,30 @@
     func setStatus(
       _ status: AgentStatus, reason: AgentReason? = nil, of agent: AgentID
     ) {
-      guard let index = agents.firstIndex(where: { $0.agent == agent }) else { return }
-      guard agents[index].status != status || agents[index].reason != reason else { return }
-      agents[index].status = status
-      agents[index].reason = reason
-      agents[index].since = Int(Date.now.timeIntervalSince1970)
-      // An agent that needs the owner wakes.
-      if status == .waiting { endSnooze(at: index) }
-      sendAgents()
-      sendToAll(.awake(awake))
+      if let index = agents.firstIndex(where: { $0.agent == agent }) {
+        guard agents[index].status != status || agents[index].reason != reason else { return }
+        agents[index].status = status
+        agents[index].reason = reason
+        if status != .waiting { agents[index].openRequest = nil }
+        agents[index].since = Int(Date.now.timeIntervalSince1970)
+        // An agent that needs the owner wakes.
+        if status == .waiting { endSnooze(at: index) }
+        sendAgents()
+        sendToAll(.awake(awake))
+        return
+      }
+      if let index = automations.firstIndex(where: { $0.chat?.agent == agent }) {
+        automations[index].chat?.status = status
+        automations[index].chat?.reason = reason
+        if status != .waiting { automations[index].chat?.openRequest = nil }
+        automations[index].chat?.since = Int(Date.now.timeIntervalSince1970)
+        switch status {
+        case .waiting: automations[index].kind = .asks
+        case .working: automations[index].kind = .working
+        case .done, .idle, .unknown: automations[index].kind = .changes
+        }
+        sendAutomations()
+      }
     }
 
     @discardableResult

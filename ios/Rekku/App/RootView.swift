@@ -119,16 +119,7 @@ private struct ConnectedRootView: View {
         isConnected: connection.state == .connected,
         awake: connection.awake,
         push: push,
-        onSetAwake: { seconds in
-          let task = connection.setAwake(seconds: seconds)
-          Task {
-            do {
-              try await task.value
-            } catch {
-              logger.error("setAwake failed: \(error.localizedDescription, privacy: .public)")
-            }
-          }
-        },
+        onSetAwake: setAwake,
         onUnpair: onUnpair,
         tailnet: tailnet,
         onSignOutOfTailscale: tailnet != nil ? onSignOutOfTailscale : nil)
@@ -173,6 +164,17 @@ private struct ConnectedRootView: View {
         openChanges = nil
         showsNewAgent = false
       })
+  }
+
+  private func setAwake(_ seconds: Int) {
+    let task = connection.setAwake(seconds: seconds)
+    Task {
+      do {
+        try await task.value
+      } catch {
+        logger.error("setAwake failed: \(error.localizedDescription, privacy: .public)")
+      }
+    }
   }
 
   /// Opens **New agent** for `project` (unless a start is already sending), or reopens it with

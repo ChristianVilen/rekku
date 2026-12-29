@@ -225,7 +225,7 @@ func (e *example) agent(t *testing.T) protocol.Agent {
 	return e.client.agents[i]
 }
 
-// phone keeps a chat as PROTOCOL.md tells the app to.
+// phone tracks chat state as the iOS app does.
 type phone struct {
 	t        *testing.T
 	items    map[string]protocol.Item

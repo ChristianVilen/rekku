@@ -53,6 +53,11 @@ extension UsageWindow {
   fileprivate var level: UsageLevel { UsageLevel(used: used) }
 
   fileprivate var percent: String { (Double(used) / 100).formatted(.percent) }
+
+  fileprivate var spokenValue: String {
+    [span.name, String(localized: "\(percent) used"), level.warning]
+      .compactMap(\.self).joined(separator: ", ")
+  }
 }
 
 extension PlanUsage {
@@ -97,11 +102,7 @@ struct UsageSummary: View {
   }
 
   private var spokenValue: String {
-    plan.mainWindows.map { window in
-      [window.span.name, String(localized: "\(window.percent) used"), window.level.warning]
-        .compactMap(\.self).joined(separator: ", ")
-    }
-    .joined(separator: "; ")
+    plan.mainWindows.map(\.spokenValue).joined(separator: "; ")
   }
 }
 
@@ -125,9 +126,89 @@ private struct UsageFigure: View {
   }
 }
 
-/// The limits of the plan in the settings of an agent.
+extension AgentKind {
+  fileprivate var displayName: String {
+    switch self {
+    case .claude: "Claude Code"
+    case .agy: "Antigravity"
+    case .unknown(let value): value
+    }
+  }
+}
+
+/// The highest-used main window across all plans, sized for a navigation bar.
+struct PlanUsageToolbarButton: View {
+  let plans: [PlanUsage]
+  let onOpen: () -> Void
+
+  var body: some View {
+    if let window = highlightedWindow {
+      Button(action: onOpen) {
+        UsageFigure(window: window)
+          .font(.caption)
+          .monospacedDigit()
+          .lineLimit(1)
+          .fixedSize()
+      }
+      // A navigation bar does not grow with the text.
+      .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+      .accessibilityLabel("Plan usage")
+      .accessibilityValue(Text(verbatim: window.spokenValue))
+      .accessibilityHint("Opens plan usage details")
+    }
+  }
+
+  private var highlightedWindow: UsageWindow? {
+    plans.flatMap(\.mainWindows).max { $0.used < $1.used }
+  }
+}
+
+/// All active plan limits across the owner's agent kinds.
+struct PlanUsageSheet: View {
+  let plans: [PlanUsage]
+
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    NavigationStack {
+      Group {
+        if plans.isEmpty {
+          ContentUnavailableView(
+            "No plan usage",
+            systemImage: "chart.bar",
+            description: Text("Usage appears after an agent reports its limits.")
+          )
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(Theme.panel, ignoresSafeAreaEdges: .all)
+        } else {
+          List {
+            ForEach(plans, id: \.kind) { plan in
+              UsageSection(plan: plan, title: plan.kind.displayName)
+            }
+          }
+          .listStyle(.insetGrouped)
+          .themedForm()
+        }
+      }
+      .navigationTitle("Plan usage")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Close", systemImage: "xmark") { dismiss() }
+        }
+      }
+    }
+    .presentationDetents([.medium, .large])
+    .presentationDragIndicator(.visible)
+    .foregroundStyle(Theme.text, Theme.muted, Theme.faint)
+    .tint(Theme.accent)
+  }
+}
+
+/// The limits of the plan in the settings of an agent or the plan usage sheet.
 struct UsageSection: View {
   let plan: PlanUsage
+  var title: String? = nil
 
   var body: some View {
     Section {
@@ -136,7 +217,11 @@ struct UsageSection: View {
         UsageRow(window: window)
       }
     } header: {
-      Text("Plan usage")
+      if let title {
+        Text(verbatim: title)
+      } else {
+        Text("Plan usage")
+      }
     } footer: {
       let age = Text(.currentDate, format: ShortAge(start: plan.atDate))
       Text("Last report: \(age). The numbers change only while an agent works.")

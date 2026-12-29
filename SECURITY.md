@@ -20,5 +20,3 @@ One person maintains Rekku in their free time, so there is no promised response 
 - When you remove a device, the server closes its open connections.
 
 If you lose a paired phone, click the Rekku icon in the menu bar of the Mac, and remove the phone under **Paired Devices**. Then remove the phone's Rekku node in the Tailscale admin console.
-
-[The design document](docs/DESIGN.md#connection-and-trust) explains these rules.

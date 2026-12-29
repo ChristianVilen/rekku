@@ -42,11 +42,7 @@ struct AgentRow: View {
         .fontWeight(needsAttention ? .semibold : .regular)
         .foregroundStyle(titleColor)
         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-      if let reason = agent.reasonText {
-        Text(reason)
-          .font(.footnote)
-          .foregroundStyle(Theme.waiting)
-      }
+      AgentSubtitle(agent: agent, isSelected: isSelected)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -67,6 +63,38 @@ struct AgentRow: View {
     if needsAttention { return Theme.strong }
     if agent.status == .working { return Theme.text }
     return isSelected ? Theme.soft : Theme.muted
+  }
+}
+
+private struct AgentSubtitle: View {
+  let agent: Agent
+  let isSelected: Bool
+
+  var body: some View {
+    let now = Date.now
+    let dates = agent.status == .working ? [] : agent.usageLimitRefreshDates(now: now)
+    if !dates.isEmpty {
+      TimelineView(.explicit(dates)) { context in
+        subtitleText(now: context.date)
+      }
+    } else {
+      subtitleText(now: now)
+    }
+  }
+
+  @ViewBuilder
+  private func subtitleText(now: Date) -> some View {
+    if let reason = agent.reasonText(now: now) {
+      Text(reason)
+        .font(.footnote)
+        .foregroundStyle(Theme.waiting)
+        .lineLimit(2)
+    } else if let limitText = agent.usageLimitRowText(now: now) {
+      Text(limitText)
+        .font(.footnote)
+        .foregroundStyle(isSelected ? Theme.soft : Theme.muted)
+        .lineLimit(2)
+    }
   }
 }
 

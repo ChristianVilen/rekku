@@ -2,8 +2,11 @@ package chasm
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -77,12 +80,28 @@ type itemBody struct {
 	Notice variant `json:"notice"`
 }
 
+type toolImage struct {
+	Size *[2]int64 `json:"size"`
+}
+
+type toolImageRef struct {
+	Session string
+	Item    string
+	Index   int
+}
+
+func toolImageID(ref toolImageRef) string {
+	sum := sha256.Sum256([]byte("tool:" + ref.Session + "\x00" + ref.Item + "\x00" + strconv.Itoa(ref.Index)))
+	return hex.EncodeToString(sum[:])
+}
+
 type toolResult struct {
 	Outcome string `json:"outcome"`
 	Preview string `json:"preview"`
 	// Full is present when Preview is only the start of the output.
-	Full  json.RawMessage `json:"full"`
-	Patch []hunk          `json:"patch"`
+	Full   json.RawMessage `json:"full"`
+	Patch  []hunk          `json:"patch"`
+	Images []toolImage     `json:"images"`
 }
 
 // newRow decodes a timeline row. It reports false for one that it cannot
@@ -104,7 +123,7 @@ func newRow(data json.RawMessage, log *onceLog) (*row, bool) {
 
 // item returns what the phone shows for the row, and false for a row that it
 // does not show. title gives the title of an agent.
-func (r *row) item(log *onceLog, title func(agent string) string) (protocol.Item, bool) {
+func (r *row) item(agent string, log *onceLog, title func(agent string) string, registerToolImage func(string, toolImageRef)) (protocol.Item, bool) {
 	it := protocol.Item{
 		ID:    r.Item.ID,
 		Pos:   int64(r.Pos),
@@ -131,6 +150,9 @@ func (r *row) item(log *onceLog, title func(agent string) string) (protocol.Item
 		it.State = b.callState(it.State)
 		it.Text = newToolCall(b.Tool, b.Name, b.Input).summary(it.State)
 		it.Detail = true
+		if b.Result != nil && len(b.Result.Images) > 0 {
+			it.Images = toolImages(agent, r.Item.ID, b.Result.Images, registerToolImage)
+		}
 	case "Subagent":
 		it.Kind = protocol.ItemSubagent
 		it.State = b.callState(it.State)
@@ -222,6 +244,22 @@ func joinParagraphs(parts ...string) string {
 		}
 	}
 	return strings.Join(kept, "\n\n")
+}
+
+func toolImages(agent, itemID string, images []toolImage, register func(string, toolImageRef)) []protocol.Image {
+	var list []protocol.Image
+	for i, img := range images {
+		if img.Size == nil || img.Size[0] <= 0 || img.Size[1] <= 0 {
+			continue
+		}
+		ref := toolImageRef{Session: agent, Item: itemID, Index: i}
+		id := toolImageID(ref)
+		if register != nil {
+			register(id, ref)
+		}
+		list = append(list, protocol.Image{Image: id, Width: img.Size[0], Height: img.Size[1]})
+	}
+	return list
 }
 
 // promptContent returns the images of a prompt, and its text with a line for

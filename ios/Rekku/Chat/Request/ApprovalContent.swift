@@ -121,8 +121,7 @@ private struct ApprovalSections: View {
     return lineCount == 1 ? "Show all" : "Show all \(lineCount) lines"
   }
 
-  /// What the tool call sets besides the command or the change. The server gives it this title, see
-  /// `approval` in `protocol/PROTOCOL.md`.
+  /// What the tool call sets besides the command or the change. The server gives it this title.
   private var extraSection: DetailSection? {
     guard sections.count > 1, let last = sections.last, last.title == "Also set" else { return nil }
     return last

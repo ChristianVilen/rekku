@@ -202,14 +202,40 @@ type card struct {
 	agents  []session
 }
 
-// cards returns the worktrees with agents, in the order of Chasm's sidebar
-// (crates/chasm-app/src/sidebar/focus.rs in Chasm's source, sorted manually).
-// Two cases differ: Chasm puts the quiet worktrees of a project last, and it
-// sorts the projects that the owner did not list by when their work began, not
-// by name.
-//
-// The cards also have the sessions that the phone does not show, because
-// those decide where Chasm puts a worker.
+func (x *index) cardFor(s session, seats map[string]seat, former map[string]worktreeKey) card {
+	c := card{key: worktreeKey{s.Project, s.Cwd}}
+	if at, ok := seats[s.ID]; ok && x.projects[at.worktree.Project].ID != "" {
+		c.key = at.worktree
+	} else if s.Worktree != nil {
+		c.key = *s.Worktree
+	} else if key, ok := former[s.ID]; ok {
+		c.key = key
+	}
+	_, c.listed = x.worktrees[c.key]
+	if p, ok := x.projects[c.key.Project]; ok {
+		c.project, c.known, c.name = p.ID, true, p.displayName()
+	}
+	if c.name == "" {
+		c.name = baseName(s.Cwd)
+	}
+	if !c.known {
+		c.project = c.name
+	}
+	return c
+}
+
+// agentOf builds a protocol.Agent for any session (including automation run
+// chats that do not appear in ordinary cards()).
+func (x *index) agentOf(s session, seats map[string]seat, former map[string]worktreeKey) protocol.Agent {
+	c := x.cardFor(s, seats, former)
+	return x.agent(s, &c)
+}
+
+// cards returns the worktrees with ordinary agents, in the order of Chasm's
+// sidebar (crates/chasm-app/src/sidebar/focus.rs in Chasm's source, sorted
+// manually). Two cases differ: Chasm puts the quiet worktrees of a project
+// last, and it sorts the projects that the owner did not list by when their
+// work began, not by name.
 func (x *index) cards() []*card {
 	seats := x.workspace.seats()
 	former := x.formerWorktrees()
@@ -221,27 +247,15 @@ func (x *index) cards() []*card {
 	}
 	byKey := map[cardKey]*card{}
 	for _, s := range x.sessions {
-		if !s.ordinary() || s.Disposition.name == "Archived" {
+		// Keep unsupported-harness sessions here so withWorkers matches Chasm's
+		// sidebar; agents(), byActivity(), and listProjects() filter by shown().
+		if s.SideChatOf != nil || (s.Role.name != "" && s.Role.name != "Ordinary") || s.Disposition.name == "Archived" {
 			continue
 		}
-		c := card{key: worktreeKey{s.Project, s.Cwd}}
-		if at, ok := seats[s.ID]; ok && x.projects[at.worktree.Project].ID != "" {
-			c.key = at.worktree
-		} else if s.Worktree != nil {
-			c.key = *s.Worktree
-		} else if key, ok := former[s.ID]; ok {
-			c.key = key
-		}
-		_, c.listed = x.worktrees[c.key]
-		if p, ok := x.projects[c.key.Project]; ok {
-			c.project, c.known, c.name = p.ID, true, p.displayName()
-		}
-		if c.name == "" {
-			c.name = baseName(s.Cwd)
-		}
+		c := x.cardFor(s, seats, former)
 		key := cardKey{known: c.known, worktreeKey: c.key}
 		if !c.known {
-			c.project, key.name = c.name, c.name
+			key.name = c.name
 		}
 		if byKey[key] == nil {
 			byKey[key] = &c

@@ -16,6 +16,12 @@ public enum PanelLink: Hashable, Sendable {
   private static let agentsHost = "agents"
   private static let agentQueryName = "id"
 
+  /// Opens the agent's chat, or the agent list when `agent` is empty (as for a chat-less
+  /// automation row).
+  public init(agent: AgentID) {
+    self = agent.rawValue.isEmpty ? .agents : .agent(agent)
+  }
+
   public init?(url: URL) {
     guard
       let components = URLComponents(url: url, resolvingAgainstBaseURL: false),

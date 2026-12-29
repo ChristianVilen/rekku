@@ -31,6 +31,7 @@ struct AgentListScreen: View {
       onPairAgain: onPairAgain
     )
     .navigationTitle(connection.hostname ?? "Rekku")
+    .navigationBarTitleDisplayMode(.inline)
     .connectionToolbar(connection: connection, onOpenSettings: onOpenSettings)
   }
 }
@@ -68,6 +69,7 @@ struct AgentListContent: View {
         AgentTree(
           projects: projects,
           snoozed: connection.snoozedAgents,
+          automations: connection.automations,
           setups: connection.setupsWithoutAgent,
           startableProjects: connection.projects,
           outbox: actions,

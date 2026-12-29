@@ -118,6 +118,15 @@ func (j *jobs) previews(agent string, worktree worktreeKey) []protocol.AgentPrev
 	return list
 }
 
+func (x *index) previewsOf(agent string) []protocol.AgentPreview {
+	s, ok := x.sessions[agent]
+	if !ok || !s.shownForChat() {
+		return nil
+	}
+	c := x.cardFor(s, x.workspace.seats(), x.formerWorktrees())
+	return x.jobs.previews(s.ID, c.key)
+}
+
 // CheckPreview returns an *Error for the phone unless the agent has a web page
 // on the port.
 func (c *Client) CheckPreview(agent string, port int) error {
@@ -129,8 +138,7 @@ func (c *Client) CheckPreview(agent string, port int) error {
 	if !c.index.jobs.known {
 		return unavailable("Chasm has not listed its dev servers yet.")
 	}
-	i := slices.IndexFunc(c.agents, func(a protocol.Agent) bool { return a.Agent == agent })
-	if i < 0 || !slices.ContainsFunc(c.agents[i].Previews, func(p protocol.AgentPreview) bool { return p.Port == port }) {
+	if !slices.ContainsFunc(c.index.previewsOf(agent), func(p protocol.AgentPreview) bool { return p.Port == port }) {
 		return &Error{Code: protocol.ErrorUnknownPreview, Message: "This dev server does not run any more."}
 	}
 	return nil

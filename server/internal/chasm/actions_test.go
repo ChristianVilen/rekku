@@ -71,6 +71,7 @@ func TestActionPayloads(t *testing.T) {
 		{"auto mode", protocol.SetMode{Action: testAction, Agent: testAgent, Mode: "auto"}, `{"SetMode":{` + session + `,"mode":"Auto"}}`},
 		{"bypass", protocol.SetMode{Action: testAction, Agent: testAgent, Mode: "bypass"}, `{"SetMode":{` + session + `,"mode":"Bypass"}}`},
 		{"stop a task", protocol.StopTask{Action: testAction, Agent: testAgent, Task: "2:child:toolu_1"}, `{"StopTask":{` + session + `,"run":2,"task":"child:toolu_1"}}`},
+		{"mark automation seen", protocol.MarkAutomationSeen{Action: testAction, Run: testPrompt}, `{"MarkAutomationRunSeen":{"run":"` + testPrompt + `"}}`},
 		{"send now", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "sendNow"}, `{"SendQueuedNow":{` + session + `,"prompt":"` + testPrompt + `"}}`},
 		{"remove", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "remove"}, `{"RemoveQueued":{` + session + `,"prompt":"` + testPrompt + `"}}`},
 		{"resend", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "resend"}, `{"Resend":{` + session + `,"intent_id":"dispatch:x:2:` + testPrompt + `"}}`},
@@ -86,8 +87,11 @@ func TestActionPayloads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.agent != testAgent || p.id != testAction {
-				t.Errorf("agent %q, action %q", p.agent, p.id)
+			if p.on == onAgent && p.agent != testAgent {
+				t.Errorf("agent %q, want %q", p.agent, testAgent)
+			}
+			if p.id != testAction {
+				t.Errorf("action %q, want %q", p.id, testAction)
 			}
 			if p.fromLive != nil {
 				if p.payload, err = p.fromLive(state); err != nil {
@@ -147,6 +151,7 @@ func TestBadActions(t *testing.T) {
 		protocol.StopTask{Action: testAction, Agent: testAgent, Task: "b12000003"},
 		protocol.StopTask{Action: testAction, Agent: testAgent, Task: "1:"},
 		protocol.StopTask{Action: testAction, Agent: testAgent, Task: "x:b12000003"},
+		protocol.MarkAutomationSeen{Action: testAction, Run: "not-a-ulid"},
 		protocol.OpenChat{},
 	} {
 		_, err := newPending(msg)

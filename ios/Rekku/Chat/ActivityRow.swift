@@ -7,7 +7,9 @@ struct ActivityRow: View {
   let model: ChatItemModel
   let onToggle: () -> Void
   let onLoadDetail: () -> Void
+  let onOpenImage: (ChatImage) -> Void
 
+  @ScaledMetric(relativeTo: .subheadline) private var iconWidth = 24.0
   @State private var isOpen = false
 
   var body: some View {
@@ -31,6 +33,10 @@ struct ActivityRow: View {
         .accessibilityHint(isOpen ? "Hides the content" : "Shows the content")
       } else {
         ActivityLine(kind: item.kind, state: item.state, text: item.lineText)
+      }
+      if let images = item.images, !images.isEmpty {
+        PromptImages(images: images, onOpen: onOpenImage)
+          .padding(.leading, iconWidth + 8)
       }
       if isOpen, item.canOpen {
         if item.loadsDetail {
@@ -177,7 +183,8 @@ private struct ActivityDetail: View {
       .sheet(isPresented: $showsAll) {
         DetailScreen(
           title: model.item.kind == .reasoning ? String(localized: "Reasoning") : model.item.text,
-          detail: detail)
+          detail: detail,
+          images: model.item.images ?? [])
       }
     }
   }

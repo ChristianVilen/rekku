@@ -215,15 +215,16 @@ func TestHubFirstMessages(t *testing.T) {
 		h.SetAgents(nil)
 		h.SetProjects(nil)
 		h.SetSetups([]protocol.Setup{{Setup: "s", Agent: "a"}})
+		h.SetAutomations(nil)
 		h.SetUsage(nil)
-		want("the first data", early, "agents", "projects", "setups", "usage")
-		want("a later connection", connect(), "chasm", "agents", "projects", "setups", "usage", "awake")
+		want("the first data", early, "agents", "projects", "setups", "automations", "usage")
+		want("a later connection", connect(), "chasm", "agents", "projects", "setups", "automations", "usage", "awake")
 
 		h.SetChasm(protocol.Chasm{State: protocol.ChasmConnecting})
 		away := connect()
 		want("Chasm is away", away, "chasm", "awake")
 		h.SetChasm(protocol.Chasm{State: protocol.ChasmConnected})
-		want("Chasm is back", away, "chasm", "agents", "projects", "setups", "usage")
+		want("Chasm is back", away, "chasm", "agents", "projects", "setups", "automations", "usage")
 
 		if got := h.setupAgent("s"); got != "a" {
 			t.Errorf("agent of the setup = %q", got)

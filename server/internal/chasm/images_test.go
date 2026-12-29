@@ -2,6 +2,7 @@ package chasm
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -190,7 +191,7 @@ func TestStoreImageDoesNotFollowLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err := st.client.OpenImage(hashOf(data))
+	_, _, err := st.client.OpenImage(context.Background(), hashOf(data))
 	wantCode(t, err, protocol.ErrorUnknownImage)
 
 	if _, err := st.client.StoreImage(data, "image/png"); err != nil {
@@ -252,7 +253,7 @@ func TestOpenImage(t *testing.T) {
 	for want, data := range map[string][]byte{
 		"image/png": pngOf(t, 1, 1), "image/jpeg": jpegOf(t, 1, 1), "image/gif": gifOf(t), "image/webp": webp,
 	} {
-		f, mediaType, err := st.client.OpenImage(st.put(data))
+		f, mediaType, err := st.client.OpenImage(context.Background(), st.put(data))
 		if err != nil {
 			t.Errorf("%s: %v", want, err)
 			continue
@@ -279,13 +280,133 @@ func TestOpenImageRefusals(t *testing.T) {
 		"folder":      folder,
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := st.client.OpenImage(id)
+			_, _, err := st.client.OpenImage(context.Background(), id)
 			wantCode(t, err, protocol.ErrorUnknownImage)
 		})
 	}
 	id := st.put(pngOf(t, 1, 1))
 	for _, id := range []string{"", ".", "../attachments/" + id, id[:63], id + "\n", strings.ToUpper(id), strings.Repeat("/", 64)} {
-		_, _, err := st.client.OpenImage(id)
+		_, _, err := st.client.OpenImage(context.Background(), id)
 		wantCode(t, err, protocol.ErrorBadMessage)
 	}
+}
+
+func TestOpenToolImage(t *testing.T) {
+	base := t.TempDir()
+	sessionsDir := filepath.Join(base, "test-fake", "sessions", testAgent, "kept")
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ct := newClientTest(t, func(c *Client) {
+		c.cfg.DataDir = base
+	})
+	imgData := pngOf(t, 4, 3)
+	imgPath := filepath.Join(sessionsDir, "tool-shot.png")
+	if err := os.WriteFile(imgPath, imgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref := toolImageRef{Session: testAgent, Item: "i9", Index: 2}
+	id := toolImageID(ref)
+	ct.client.mu.Lock()
+	ct.client.index.toolImages.put(id, ref)
+	ct.client.mu.Unlock()
+
+	// Disconnected client before start returns ErrorChasmUnavailable.
+	_, _, err := ct.client.OpenImage(context.Background(), id)
+	wantCode(t, err, protocol.ErrorChasmUnavailable)
+
+	ct.write("fetch", `{"Ok":{"ToolImage":{"path":`+quote(imgPath)+`}}}`)
+	ct.start()
+	ct.connected()
+
+	f, mediaType, err := ct.client.OpenImage(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(f)
+	f.Close()
+	if err != nil || mediaType != "image/png" || !bytes.Equal(got, imgData) {
+		t.Errorf("tool image = %s (%d bytes), %v; want image/png (%d bytes)", mediaType, len(got), err, len(imgData))
+	}
+	wantCmd := `{"ToolImage":{"session":"` + testAgent + `","item":"i9","index":2}}`
+	if ct.count(wantCmd) != 1 {
+		t.Errorf("commands = %q, want %s", ct.lines("commands"), wantCmd)
+	}
+
+	outsidePath := filepath.Join(t.TempDir(), "outside.png")
+	if err := os.WriteFile(outsidePath, imgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	siblingDir := filepath.Join(base, "test-fake", "sessions-other")
+	if err := os.MkdirAll(siblingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	siblingPath := filepath.Join(siblingDir, "shot.png")
+	if err := os.WriteFile(siblingPath, imgData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkOutside := filepath.Join(sessionsDir, "link-out.png")
+	if err := os.Symlink(outsidePath, symlinkOutside); err != nil {
+		t.Fatal(err)
+	}
+	symlinkInside := filepath.Join(sessionsDir, "link-in.png")
+	if err := os.Symlink(imgPath, symlinkInside); err != nil {
+		t.Fatal(err)
+	}
+	symlinkDir := filepath.Join(base, "test-fake", "sessions", "evil-dir")
+	if err := os.Symlink(filepath.Dir(outsidePath), symlinkDir); err != nil {
+		t.Fatal(err)
+	}
+	txtPath := filepath.Join(sessionsDir, "note.txt")
+	if err := os.WriteFile(txtPath, []byte("plain text"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name  string
+		fetch string
+		want  protocol.ErrorCode
+	}{
+		{"outside sessions dir", `{"Ok":{"ToolImage":{"path":` + quote(outsidePath) + `}}}`, protocol.ErrorUnknownImage},
+		{"sibling prefix dir", `{"Ok":{"ToolImage":{"path":` + quote(siblingPath) + `}}}`, protocol.ErrorUnknownImage},
+		{"relative path", `{"Ok":{"ToolImage":{"path":"sessions/tool-shot.png"}}}`, protocol.ErrorUnknownImage},
+		{"parent traversal", `{"Ok":{"ToolImage":{"path":` + quote(filepath.Join(sessionsDir, "..", "..", "..", "sessions-other", "shot.png")) + `}}}`, protocol.ErrorUnknownImage},
+		{"symlink to outside", `{"Ok":{"ToolImage":{"path":` + quote(symlinkOutside) + `}}}`, protocol.ErrorUnknownImage},
+		{"symlink to inside", `{"Ok":{"ToolImage":{"path":` + quote(symlinkInside) + `}}}`, protocol.ErrorUnknownImage},
+		{"symlinked parent dir", `{"Ok":{"ToolImage":{"path":` + quote(filepath.Join(symlinkDir, "outside.png")) + `}}}`, protocol.ErrorUnknownImage},
+		{"non-image file", `{"Ok":{"ToolImage":{"path":` + quote(txtPath) + `}}}`, protocol.ErrorUnknownImage},
+		{"empty path", `{"Ok":{"ToolImage":{"path":""}}}`, protocol.ErrorUnknownImage},
+		{"wrong Ok variant", `{"Ok":{"ItemContent":{"text":"hi","offset":0,"total":2}}}`, protocol.ErrorUnknownImage},
+		{"NotFound", `{"Err":{"NotFound":{}}}`, protocol.ErrorUnknownImage},
+		{"Internal disconnected", `{"Err":{"Internal":{"message":"disconnected"}}}`, protocol.ErrorChasmUnavailable},
+		{"Internal other error", `{"Err":{"Internal":{"message":"disk error"}}}`, protocol.ErrorChasmUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ct.write("fetch", tt.fetch)
+			_, _, err := ct.client.OpenImage(context.Background(), id)
+			wantCode(t, err, tt.want)
+		})
+	}
+
+	t.Run("old bridge refuses ToolImage", func(t *testing.T) {
+		old := newClientTest(t, func(c *Client) {
+			c.cfg.DataDir = base
+		})
+		old.write("mode", "refuse ToolImage")
+		old.start()
+		old.connected()
+		old.client.mu.Lock()
+		old.client.index.toolImages.put(id, ref)
+		old.client.mu.Unlock()
+		_, _, err := old.client.OpenImage(context.Background(), id)
+		wantCode(t, err, protocol.ErrorChasmUnavailable)
+	})
+
+	t.Run("ctx cancellation", func(t *testing.T) {
+		ct.write("fetch", "silent")
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, _, err := ct.client.OpenImage(ctx, id)
+		wantCode(t, err, protocol.ErrorChasmUnavailable)
+	})
 }

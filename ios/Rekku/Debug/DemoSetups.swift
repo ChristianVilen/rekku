@@ -22,14 +22,24 @@
     /// Its setup stopped, and Chasm keeps its prompt.
     static let setupStoppedAgent = AgentID(rawValue: "a-harvest")
 
+    static let workProfile = Profile(label: "Work", color: "#8caaee")
+    static let personalProfile = Profile(label: "Personal", color: "#a6d189")
+
     static func makeProjects() -> [Project] {
-      func project(_ name: String, _ kind: AgentKind?, worktrees: Bool = true) -> Project {
+      func project(
+        _ name: String, _ kind: AgentKind?, profile: Profile? = nil, worktrees: Bool = true
+      ) -> Project {
         Project(
-          project: ProjectID(rawValue: "p-\(name)"), name: name, kind: kind, worktrees: worktrees)
+          project: ProjectID(rawValue: "p-\(name)"), name: name, profile: profile, kind: kind,
+          worktrees: worktrees)
       }
       return [
-        project("weather-app", .claude), project("notes-server", .agy), project("garden", .claude),
-        otherGarden, project("travel-blog", nil, worktrees: false), project("cookbook", .claude),
+        project("weather-app", .claude, profile: workProfile),
+        project("notes-server", .agy, profile: workProfile),
+        project("garden", .claude, profile: personalProfile),
+        otherGarden,
+        project("travel-blog", nil, profile: personalProfile, worktrees: false),
+        project("cookbook", .claude, profile: personalProfile),
         project("bird-watch", nil),
       ]
     }
@@ -252,10 +262,11 @@
       model: String? = nil, effort: String? = nil
     ) -> AgentID {
       let id = AgentID(rawValue: "a-new-\(makeNumber())")
+      let targetProject = projects.first { $0.project == project }
       var agent = Agent(
-        agent: id, project: projects.first { $0.project == project }?.name ?? "",
-        projectId: project, worktree: branch, branch: branch, status: .idle,
-        since: Int(Date.now.timeIntervalSince1970), kind: kind,
+        agent: id, project: targetProject?.name ?? "",
+        projectId: project, profile: targetProject?.profile, worktree: branch, branch: branch,
+        status: .idle, since: Int(Date.now.timeIntervalSince1970), kind: kind,
         model: kind == .agy ? "Gemini" : "Claude Opus", main: isMain, startedBy: startedBy)
       let settings = Self.makeSettings(of: agent, model: model, effort: effort)
       self.settings[id] = settings

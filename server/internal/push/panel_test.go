@@ -20,9 +20,10 @@ func TestBuildPanelState(t *testing.T) {
 	since := at(30)
 
 	tests := []struct {
-		name   string
-		agents []protocol.Agent
-		want   protocol.PanelState
+		name        string
+		agents      []protocol.Agent
+		automations []protocol.AutomationRun
+		want        protocol.PanelState
 	}{
 		{
 			name: "no agents",
@@ -101,10 +102,56 @@ func TestBuildPanelState(t *testing.T) {
 				Rows: []protocol.PanelRow{row("a3", "done", at(5))},
 			},
 		},
+		{
+			name: "asking and failed automations appear as waiting without leaking name",
+			agents: []protocol.Agent{
+				agent("a1", "working", at(100)),
+			},
+			automations: []protocol.AutomationRun{
+				{
+					Automation: "auto-1", Run: "run-1", Name: "Secret nightly check",
+					Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push",
+					At:   new(at(40)),
+					Chat: &protocol.Agent{Agent: "chat-1", Branch: "auto/nightly"},
+				},
+				{
+					Automation: "auto-2", Run: "run-2", Name: "Private dep audit",
+					Project: "orchard", Kind: protocol.AutomationFailed, Summary: "Failed",
+					At: new(at(20)),
+				},
+				{
+					Automation: "auto-6", Run: "run-6", Name: "Seen failure",
+					Project: "orchard", Kind: protocol.AutomationFailed, Summary: "Old failure",
+					At: new(at(60)), Seen: true,
+				},
+				{Automation: "auto-3", Run: "run-3", Name: "Changes", Project: "rekku", Kind: protocol.AutomationChanges, At: new(at(50))},
+				{Automation: "auto-4", Run: "run-4", Name: "Finding", Project: "rekku", Kind: protocol.AutomationFinding, At: new(at(50))},
+				{Automation: "auto-5", Run: "run-5", Name: "Working", Project: "rekku", Kind: protocol.AutomationWorking, At: new(at(50))},
+			},
+			want: protocol.PanelState{
+				Waiting: 2, Working: 1,
+				Rows: []protocol.PanelRow{
+					{Agent: "chat-1", Project: "rekku", Branch: "auto/nightly", Status: protocol.AgentWaiting, Since: at(40)},
+					{Agent: "", Project: "orchard", Branch: "Automation", Status: protocol.AgentWaiting, Since: at(20)},
+					row("a1", "working", at(100)),
+				},
+			},
+		},
+		{
+			name: "seen failed automation alone does not make panel active",
+			automations: []protocol.AutomationRun{
+				{
+					Automation: "auto-1", Run: "run-1", Name: "Dep audit",
+					Project: "orchard", Kind: protocol.AutomationFailed, Summary: "Failed",
+					At: new(at(20)), Seen: true,
+				},
+			},
+			want: protocol.PanelState{Rows: []protocol.PanelRow{}},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := BuildPanelState(tc.agents)
+			got := BuildPanelState(tc.agents, tc.automations)
 			if got.Waiting != tc.want.Waiting || got.Working != tc.want.Working || got.Done != tc.want.Done || got.More != tc.want.More {
 				t.Errorf("counts = %d waiting, %d working, %d done, %d more; want %d, %d, %d, %d",
 					got.Waiting, got.Working, got.Done, got.More,

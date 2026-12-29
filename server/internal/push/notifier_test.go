@@ -71,7 +71,7 @@ func newHarness(t *testing.T, devices ...pair.Device) *harness {
 		showsPanel: func(id string) bool { return h.panels[id] },
 		send: func(_ context.Context, d pair.Device, notif Notification) error {
 			kind := "waiting"
-			if notif.Body == "Finished" {
+			if strings.HasPrefix(notif.CollapseID, "rekku-") && !strings.HasPrefix(notif.CollapseID, "rekku-auto-") && notif.Body == "Finished" {
 				kind = "done"
 			}
 			if want := kind == "done"; notif.Passive != want {
@@ -1356,4 +1356,318 @@ func TestNoSendsAfterClose(t *testing.T) {
 		h.disconnect("A")
 		h.wantSent()
 	})
+}
+
+func TestFormatBodyOpenRequest(t *testing.T) {
+	a := protocol.Agent{
+		Project:     "rekku",
+		Title:       "Fix bug",
+		Reason:      protocol.ReasonApproval,
+		OpenRequest: "  Run go test ./...  ",
+	}
+	if got := formatBody(pushWaiting, a); got != "Run go test ./..." {
+		t.Errorf("formatBody(waiting) = %q, want %q", got, "Run go test ./...")
+	}
+	if got := formatBody(pushDone, a); got != "Done: Fix bug" {
+		t.Errorf("formatBody(done) = %q, want %q", got, "Done: Fix bug")
+	}
+	a.OpenRequest = strings.Repeat("å", maxTitleLength+10)
+	if got := formatBody(pushWaiting, a); got != strings.Repeat("å", maxTitleLength-1)+"…" {
+		t.Errorf("truncated openRequest = %q", got)
+	}
+}
+
+func TestHandleAutomationsPushes(t *testing.T) {
+	d := phone("A")
+	d.LiveActivityEnabled = true
+	h := newHarness(t, d)
+	h.panels["A"] = true
+
+	h.n.HandleAutomations([]protocol.AutomationRun{
+		{Automation: "a0", Run: "r0", Name: "Existing", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Old failure"},
+	})
+	h.runUntil(time.Minute)
+	h.wantSent()
+
+	h.n.HandleAutomations([]protocol.AutomationRun{
+		{Automation: "a0", Run: "r0", Name: "Existing", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Old failure"},
+		{Automation: "a1", Run: "r1", Name: "Security scan", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found 2 CVEs"},
+		{Automation: "a2", Run: "r2", Name: "Nightly check", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow git push", Chat: &protocol.Agent{Agent: "chat-2"}},
+		{Automation: "a3", Run: "r3", Name: "Already seen", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 1 file", Seen: true},
+		{Automation: "a4", Run: "r4", Name: "Busy", Project: "rekku", Kind: protocol.AutomationWorking, Summary: "Working"},
+	})
+	h.set("agent-1", "idle")
+	h.runUntil(2 * time.Minute)
+
+	h.wantSent(
+		sentPush{at: time.Minute + 5*time.Second, device: "A", agent: "", kind: "waiting"},
+		sentPush{at: time.Minute + 5*time.Second, device: "A", agent: "chat-2", kind: "waiting", silent: true},
+	)
+	var foundFinding, foundAsks bool
+	for _, n := range h.notifs {
+		switch n.CollapseID {
+		case "rekku-auto-r1":
+			foundFinding = true
+			if n.Title != "rekku · Security scan" || n.Body != "Found 2 CVEs" || n.Agent != "" || n.ThreadID != "rekku" || n.Passive {
+				t.Errorf("finding notif = %+v", n)
+			}
+		case "rekku-auto-r2":
+			foundAsks = true
+			if n.Title != "rekku · Nightly check" || n.Body != "Allow git push" || n.Agent != "chat-2" || n.ThreadID != "rekku" || n.Passive {
+				t.Errorf("asks notif = %+v", n)
+			}
+		}
+	}
+	if !foundFinding || !foundAsks {
+		t.Fatalf("missing notifications: %+v", h.notifs)
+	}
+}
+
+func TestHandleAutomationsCancelledWhenSeenDuringDwell(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.n.HandleAutomations(nil)
+	h.n.HandleAutomations([]protocol.AutomationRun{
+		{Automation: "a1", Run: "r1", Name: "Check", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 2 files"},
+	})
+	h.runUntil(2 * time.Second)
+	h.n.HandleAutomations([]protocol.AutomationRun{
+		{Automation: "a1", Run: "r1", Name: "Check", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 2 files", Seen: true},
+	})
+	h.runUntil(time.Minute)
+	h.wantSent()
+}
+
+func TestHandleAutomationsMissedWhileAtMac(t *testing.T) {
+	t.Run("sent by checkMissed when owner leaves", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
+		})
+		h.runUntil(20 * time.Second)
+		h.wantSent()
+
+		h.away = true
+		h.runUntil(time.Minute)
+		h.wantSent(sentPush{at: 35 * time.Second, device: "A", agent: "", kind: "waiting"})
+	})
+
+	t.Run("cancelled when seen before checkMissed", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
+		})
+		h.runUntil(20 * time.Second)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue", Seen: true},
+		})
+		h.away = true
+		h.runUntil(time.Minute)
+		h.wantSent()
+	})
+}
+
+func TestHandleAutomationsHeldWhileActive(t *testing.T) {
+	t.Run("sent on DeviceDisconnected", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.SetDeviceActive("A", true)
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Failed"},
+		})
+		h.runUntil(20 * time.Second)
+		h.wantSent()
+
+		h.disconnect("A")
+		h.runUntil(time.Minute)
+		h.wantSent(sentPush{at: 20 * time.Second, device: "A", agent: "", kind: "waiting"})
+	})
+
+	t.Run("cancelled when seen while active", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.SetDeviceActive("A", true)
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Failed"},
+		})
+		h.runUntil(20 * time.Second)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Failed", Seen: true},
+		})
+		h.disconnect("A")
+		h.runUntil(time.Minute)
+		h.wantSent()
+	})
+}
+
+func TestHandleAutomationsOutgoingRetryCancelledWhenSeen(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.sendErr["A"] = errors.New("network down")
+	h.n.HandleAutomations(nil)
+	h.n.HandleAutomations([]protocol.AutomationRun{
+		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 1 file"},
+	})
+	h.runUntil(10 * time.Second)
+	h.wantSent()
+
+	h.sendErr["A"] = nil
+	h.n.HandleAutomations([]protocol.AutomationRun{
+		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 1 file", Seen: true},
+	})
+	h.runUntil(2 * time.Minute)
+	h.wantSent()
+}
+
+func TestResetAgentCancelsAutomationChatPush(t *testing.T) {
+	t.Run("pending push", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
+		})
+		h.runUntil(2 * time.Second)
+		h.n.ResetAgent("chat-1")
+		h.runUntil(time.Minute)
+		h.wantSent()
+	})
+
+	t.Run("missed push", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
+		})
+		h.runUntil(10 * time.Second)
+		h.n.ResetAgent("chat-1")
+		h.away = true
+		h.runUntil(time.Minute)
+		h.wantSent()
+	})
+
+	t.Run("ends cooldown", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.HandleAutomations(nil)
+		asks := []protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
+		}
+		working := []protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationWorking, Summary: "Working", Chat: &protocol.Agent{Agent: "chat-1"}},
+		}
+		h.n.HandleAutomations(asks)
+		h.runUntil(10 * time.Second)
+		h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"})
+
+		h.n.ResetAgent("chat-1")
+		h.n.HandleAutomations(working)
+		h.runUntil(15 * time.Second)
+		h.n.HandleAutomations(asks)
+		h.runUntil(25 * time.Second)
+		h.wantSent(
+			sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"},
+			sentPush{at: 20 * time.Second, device: "A", agent: "chat-1", kind: "waiting", silent: true},
+		)
+	})
+}
+
+func TestResetAutomationRun(t *testing.T) {
+	t.Run("cancels pending push", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
+		})
+		h.runUntil(2 * time.Second)
+		h.n.ResetAutomationRun("r1")
+		h.runUntil(time.Minute)
+		h.wantSent()
+	})
+
+	t.Run("cancels missed and outgoing pushes", func(t *testing.T) {
+		a := phone("A")
+		a.NotifyAlways = false
+		h := newHarness(t, a)
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
+		})
+		h.runUntil(10 * time.Second)
+		h.n.ResetAutomationRun("r1")
+		h.away = true
+		h.runUntil(time.Minute)
+		h.wantSent()
+	})
+}
+
+func TestHandleAutomationsPreservesCooldownAcrossWorking(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.n.HandleAutomations(nil)
+	asks := []protocol.AutomationRun{
+		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
+	}
+	working := []protocol.AutomationRun{
+		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationWorking, Summary: "Working", Chat: &protocol.Agent{Agent: "chat-1"}},
+	}
+	h.n.HandleAutomations(asks)
+	h.runUntil(10 * time.Second)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"})
+
+	h.n.HandleAutomations(working)
+	h.runUntil(15 * time.Second)
+	h.n.HandleAutomations(asks)
+	h.runUntil(64 * time.Second)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"})
+
+	h.runUntil(70 * time.Second)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"},
+		sentPush{at: 65 * time.Second, device: "A", agent: "chat-1", kind: "waiting"},
+	)
+}
+
+func TestHandleAutomationsFallbacksAndFinishedSummary(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.n.HandleAutomations(nil)
+	h.n.HandleAutomations([]protocol.AutomationRun{
+		{Automation: "a1", Run: "", Name: "Empty summary", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "   "},
+		{Automation: "a2", Run: "r2", Name: "Done chat", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Finished", Chat: &protocol.Agent{Agent: "chat-2"}},
+	})
+	h.runUntil(time.Minute)
+
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", agent: "", kind: "waiting"},
+		sentPush{at: 5 * time.Second, device: "A", agent: "chat-2", kind: "waiting", silent: true},
+	)
+	byCollapse := map[string]Notification{}
+	for _, n := range h.notifs {
+		byCollapse[n.CollapseID] = n
+	}
+	if n := byCollapse["rekku-auto-a1"]; n.Body != "Needs your attention" || n.Passive {
+		t.Errorf("empty summary notif = %+v", n)
+	}
+	if n := byCollapse["rekku-auto-r2"]; n.Body != "Finished" || n.Passive || n.Agent != "chat-2" {
+		t.Errorf("finished automation notif = %+v", n)
+	}
+}
+
+func TestHandleAutomationsIsolatedFromAgents(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("agent-1", "working")
+	h.n.HandleAutomations(nil)
+
+	h.set("agent-1", "waiting")
+	h.n.HandleAutomations([]protocol.AutomationRun{
+		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Alert"},
+	})
+	h.runUntil(2 * time.Second)
+	// Clearing automations must not cancel the ordinary agent push.
+	h.n.HandleAutomations(nil)
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "agent-1", kind: "waiting"})
 }

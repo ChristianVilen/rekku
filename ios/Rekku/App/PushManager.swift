@@ -65,7 +65,7 @@ final class PushManager {
   }
 
   @ObservationIgnored var onConfigChanged: (() -> Void)?
-  @ObservationIgnored var onOpenAgent: ((AgentID) -> Void)?
+  @ObservationIgnored var onOpenLink: ((PanelLink) -> Void)?
   @ObservationIgnored var shouldSuppressForegroundBanner: ((AgentID?) -> Bool)?
 
   @ObservationIgnored private let backing: Backing
@@ -163,8 +163,8 @@ final class PushManager {
     onConfigChanged?()
   }
 
-  func didTapNotification(agent: AgentID) {
-    onOpenAgent?(agent)
+  func didTapNotification(_ link: PanelLink) {
+    onOpenLink?(link)
   }
 }
 
@@ -173,7 +173,7 @@ final class PushManager {
 final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
   private weak var push: PushManager?
   private var pendingTokenData: Data?
-  private var pendingAgent: AgentID?
+  private var pendingLink: PanelLink?
 
   func attach(_ push: PushManager) {
     guard self.push !== push else { return }
@@ -182,9 +182,9 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
       self.pendingTokenData = nil
       push.didRegisterDeviceToken(pendingTokenData)
     }
-    if let pendingAgent {
-      self.pendingAgent = nil
-      push.didTapNotification(agent: pendingAgent)
+    if let pendingLink {
+      self.pendingLink = nil
+      push.didTapNotification(pendingLink)
     }
   }
 
@@ -234,15 +234,16 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     didReceive response: UNNotificationResponse,
     withCompletionHandler completionHandler: @escaping @Sendable () -> Void
   ) {
-    let agent =
+    let link: PanelLink? =
       response.actionIdentifier == UNNotificationDefaultActionIdentifier
-      ? Self.agent(of: response.notification) : nil
+      ? Self.agent(of: response.notification).map(PanelLink.agent) ?? .agents
+      : nil
     runOnMainActor {
-      if let agent {
+      if let link {
         if let push = self.push {
-          push.didTapNotification(agent: agent)
+          push.didTapNotification(link)
         } else {
-          self.pendingAgent = agent
+          self.pendingLink = link
         }
       }
       completionHandler()

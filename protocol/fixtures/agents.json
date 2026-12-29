@@ -5,10 +5,15 @@
       "agent": "agent-orchard-1",
       "project": "orchard",
       "projectId": "project-orchard",
+      "profile": {
+        "label": "Work",
+        "color": "#4f8ef7"
+      },
       "worktree": "orchard",
       "branch": "main",
       "status": "waiting",
       "reason": "approval",
+      "openRequest": "Run npm test",
       "since": 1796886808,
       "title": "Add the harvest report",
       "kind": "claude",
@@ -83,7 +88,11 @@
       "worktree": "lamp",
       "status": "waiting",
       "reason": "rateLimited",
-      "kind": "claude"
+      "kind": "claude",
+      "usageLimit": {
+        "resetsAt": 1796904000,
+        "continues": true
+      }
     },
     {
       "agent": "agent-lighthouse-2",

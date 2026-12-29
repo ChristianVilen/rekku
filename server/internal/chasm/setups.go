@@ -12,7 +12,7 @@ import (
 	"rekku/internal/protocol"
 )
 
-// The limits of PROTOCOL.md for a setup.
+// Wire limits for a setup.
 const (
 	maxStep          = 200
 	maxSetupMessage  = 1000
@@ -214,6 +214,7 @@ func (x *index) listProjects() []protocol.Project {
 		list = append(list, protocol.Project{
 			Project:   p.ID,
 			Name:      p.displayName(),
+			Profile:   x.profileOf(p.Profile),
 			Kind:      harnessKinds[p.LastHarness],
 			Worktrees: p.isRepository(),
 		})

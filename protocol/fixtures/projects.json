@@ -4,6 +4,10 @@
     {
       "project": "project-orchard",
       "name": "orchard",
+      "profile": {
+        "label": "Work",
+        "color": "#4f8ef7"
+      },
       "kind": "claude",
       "worktrees": true
     },

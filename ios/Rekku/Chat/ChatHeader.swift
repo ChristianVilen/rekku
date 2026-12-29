@@ -23,7 +23,17 @@ struct ChatHeader: View {
         .lineLimit(1)
         HStack(spacing: 6) {
           if settings.isBypassing { BypassMark() }
-          HeaderDetails(agent: agent, model: modelText)
+          let now = Date.now
+          let dates =
+            agent.status == .waiting && agent.reason == .rateLimited
+            ? agent.usageLimitRefreshDates(now: now) : []
+          if !dates.isEmpty {
+            TimelineView(.explicit(dates)) { context in
+              HeaderDetails(agent: agent, model: modelText, now: context.date)
+            }
+          } else {
+            HeaderDetails(agent: agent, model: modelText, now: now)
+          }
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,19 +71,24 @@ private struct BypassMark: View {
 private struct HeaderDetails: View {
   let agent: Agent
   let model: String?
+  let now: Date
 
   var body: some View {
-    // On a narrow screen the project goes away first, then the branch, then the words of the
-    // status. The model and the mark of the status always stay.
+    // On a narrow screen the project goes away first, then the profile badge, then the branch,
+    // then the words of the status. The model and the mark of the status always stay.
     ViewThatFits(in: .horizontal) {
-      HeaderLine(agent: agent, model: model, place: fullPlace)
+      HeaderLine(agent: agent, model: model, now: now, place: fullPlace, profile: agent.profile)
         .fixedSize()
-      HeaderLine(agent: agent, model: model, place: agent.branchTitle)
+      HeaderLine(
+        agent: agent, model: model, now: now, place: agent.branchTitle, profile: agent.profile
+      )
+      .fixedSize()
+      HeaderLine(agent: agent, model: model, now: now, place: agent.branchTitle)
         .fixedSize()
-      HeaderLine(agent: agent, model: model, place: agent.branchTitle, cutsPlace: true)
-      HeaderLine(agent: agent, model: model)
+      HeaderLine(agent: agent, model: model, now: now, place: agent.branchTitle, cutsPlace: true)
+      HeaderLine(agent: agent, model: model, now: now)
         .fixedSize()
-      HeaderLine(agent: agent, model: model, hasStatusText: false)
+      HeaderLine(agent: agent, model: model, now: now, hasStatusText: false)
     }
     .font(.caption)
     .foregroundStyle(Theme.muted)
@@ -89,7 +104,9 @@ private struct HeaderDetails: View {
 private struct HeaderLine: View {
   let agent: Agent
   let model: String?
+  let now: Date
   var place: String? = nil
+  var profile: Profile? = nil
   /// `true` when the place takes only the space that is left.
   var cutsPlace = false
   var hasStatusText = true
@@ -122,10 +139,13 @@ private struct HeaderLine: View {
             idealWidth: cutsPlace ? cutPlaceWidth : nil, maxWidth: cutsPlace ? .infinity : nil,
             alignment: .leading)
       }
+      if let profile {
+        ProfileBadge(profile: profile)
+      }
     }
   }
 
   private var statusText: Text {
-    agent.reasonText.map { Text($0) } ?? agent.status.label
+    agent.reasonText(now: now).map { Text($0) } ?? agent.status.label
   }
 }

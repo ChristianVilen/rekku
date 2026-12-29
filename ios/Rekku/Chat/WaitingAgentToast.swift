@@ -22,7 +22,10 @@ struct WaitingAgentToast: View {
   }
 
   private var waitingAgents: [Agent]? {
-    connection.agentProjects?.agents.filter { $0.status == .waiting }
+    guard let projects = connection.agentProjects else { return nil }
+    var seen: Set<AgentID> = []
+    let all = projects.agents + connection.automations.compactMap(\.chat)
+    return all.filter { $0.status == .waiting && seen.insert($0.agent).inserted }
   }
 
   var body: some View {

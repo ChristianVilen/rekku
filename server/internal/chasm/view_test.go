@@ -315,7 +315,6 @@ func TestHiddenSessions(t *testing.T) {
 	}{
 		{`"harness":"Codex","status":{"Idle":{}}`, false},
 		{`"harness":"Claude","status":{"Idle":{}},"role":{"SideChat":{"of":"01REKKVTEST000000000000002"}}`, false},
-		{`"harness":"Claude","status":{"Idle":{}},"role":{"AutomationRun":{}}`, false},
 		{`"harness":"Claude","status":{"Idle":{}},"disposition":{"Archived":{"since_ms":1}}`, true},
 	} {
 		x := indexOf(t, sessionRow(tt.fields))
@@ -782,5 +781,257 @@ func TestItemDetailFetchesFullOutput(t *testing.T) {
 	total := len(sections[0].Text) + len(sections[1].Text)
 	if total != maxDetail || !strings.HasPrefix(full, sections[1].Text) {
 		t.Errorf("the detail has %d bytes, want the first %d", total, maxDetail)
+	}
+}
+
+func TestSessionRoles(t *testing.T) {
+	const (
+		ordinary = "01REKKVTEST000000000000011"
+		sideChat = "01REKKVTEST000000000000012"
+		autoRun  = "01REKKVTEST000000000000013"
+		archived = "01REKKVTEST000000000000014"
+		legacySC = "01REKKVTEST000000000000015"
+	)
+	x := indexOf(t,
+		`{"Project":{"id":"p","name":"proj","root":"/p","common_git_dir":"/p/.git"}}`,
+		`{"Worktree":{"project":"p","path":"/p","branch":"main","main":true}}`,
+		`{"Session":{"id":"`+ordinary+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"Ordinary":{}},"status":{"Idle":{}}}}`,
+		`{"Session":{"id":"`+sideChat+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"SideChat":{"of":"`+ordinary+`"}},"status":{"Idle":{}}}}`,
+		`{"Session":{"id":"`+autoRun+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"AutomationRun":{}},"run_of":{"automation":"a1","run":"r1"},"status":{"Idle":{}}}}`,
+		`{"Session":{"id":"`+archived+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"AutomationRun":{}},"disposition":{"Archived":{"since_ms":1}},"status":{"Idle":{}}}}`,
+		`{"Session":{"id":"`+legacySC+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"side_chat_of":"`+ordinary+`","status":{"Idle":{}}}}`,
+	)
+
+	agents := x.agents()
+	if len(agents) != 1 || agents[0].Agent != ordinary {
+		t.Fatalf("agents = %+v, want only %s", agents, ordinary)
+	}
+	if !x.has(ordinary) || !x.has(autoRun) {
+		t.Errorf("has(ordinary)=%v, has(autoRun)=%v, want true/true", x.has(ordinary), x.has(autoRun))
+	}
+	if x.has(sideChat) || x.has(archived) || x.has(legacySC) {
+		t.Errorf("has(sideChat)=%v, has(archived)=%v, has(legacySC)=%v, want all false", x.has(sideChat), x.has(archived), x.has(legacySC))
+	}
+	if !x.hasOrArchived(archived) || x.hasOrArchived(sideChat) || x.hasOrArchived(legacySC) {
+		t.Errorf("hasOrArchived(archived)=%v, sideChat=%v, legacySC=%v", x.hasOrArchived(archived), x.hasOrArchived(sideChat), x.hasOrArchived(legacySC))
+	}
+	if at, ok := x.repositoryOf(autoRun); !ok || at.Project != "p" || at.Path != "/p" {
+		t.Errorf("repositoryOf(autoRun) = %+v, %v", at, ok)
+	}
+
+	// An automation run alone must not put its project in the ordinary project list.
+	xOnlyAuto := indexOf(t,
+		`{"Project":{"id":"p","name":"proj","root":"/p","common_git_dir":"/p/.git"}}`,
+		`{"Worktree":{"project":"p","path":"/p","branch":"main","main":true}}`,
+		`{"Session":{"id":"`+autoRun+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"AutomationRun":{}},"status":{"Idle":{}}}}`,
+	)
+	if got := xOnlyAuto.listProjects(); len(got) != 0 {
+		t.Errorf("listProjects = %+v, want empty when only an automation run exists", got)
+	}
+}
+
+func TestProfiles(t *testing.T) {
+	daemonWith := func(profiles string) string {
+		return `{"Daemon":{"phase":{"Ready":{}},"profiles":[` + profiles + `]}}`
+	}
+	work := `{"id":"work","label":"Work","color":"#3b82f6","default":true}`
+	personal := `{"id":"personal","label":"Personal","color":"#10b981"}`
+	projWork := `{"Project":{"id":"p1","name":"alpha","profile":"work","common_git_dir":"/a/.git"}}`
+	projNone := `{"Project":{"id":"p2","name":"beta","common_git_dir":"/b/.git"}}`
+	sessOwn := `{"Session":{"id":"s1","harness":"Claude","cwd":"/a","project":"p1","profile":"personal","status":{"Idle":{}}}}`
+	sessFallback := `{"Session":{"id":"s2","harness":"Claude","cwd":"/a","project":"p1","status":{"Idle":{}}}}`
+	sessUnknown := `{"Session":{"id":"s3","harness":"Claude","cwd":"/b","project":"p2","profile":"ghost","status":{"Idle":{}}}}`
+
+	// With <= 1 profile, profile metadata is omitted.
+	for _, profiles := range []string{"", work} {
+		x := indexOf(t, daemonWith(profiles), projWork, sessOwn)
+		x.workspace.apply(parse(t, `{"Snapshot":{"body":{"Workspace":{"sidebar_projects":["p1"]}}}}`))
+		if got := x.listProjects()[0].Profile; got != nil {
+			t.Errorf("profiles=%q: project profile = %+v, want nil", profiles, got)
+		}
+		if got := x.agents()[0].Profile; got != nil {
+			t.Errorf("profiles=%q: agent profile = %+v, want nil", profiles, got)
+		}
+	}
+
+	// With 2+ profiles, project gets its profile and agent prefers session profile over project profile.
+	x := indexOf(t, daemonWith(work+","+personal), projWork, projNone, sessOwn, sessFallback, sessUnknown)
+	x.workspace.apply(parse(t, `{"Snapshot":{"body":{"Workspace":{"sidebar_projects":["p1","p2"]}}}}`))
+	projects := x.listProjects()
+	wantWork := &protocol.Profile{Label: "Work", Color: "#3b82f6"}
+	wantPersonal := &protocol.Profile{Label: "Personal", Color: "#10b981"}
+	if !reflect.DeepEqual(projects[0].Profile, wantWork) || projects[1].Profile != nil {
+		t.Errorf("projects = %+v", projects)
+	}
+	byID := map[string]protocol.Agent{}
+	for _, a := range x.agents() {
+		byID[a.Agent] = a
+	}
+	if !reflect.DeepEqual(byID["s1"].Profile, wantPersonal) {
+		t.Errorf("s1 profile = %+v, want %+v", byID["s1"].Profile, wantPersonal)
+	}
+	if !reflect.DeepEqual(byID["s2"].Profile, wantWork) {
+		t.Errorf("s2 profile = %+v, want %+v", byID["s2"].Profile, wantWork)
+	}
+	if byID["s3"].Profile != nil {
+		t.Errorf("s3 profile = %+v, want nil", byID["s3"].Profile)
+	}
+
+	// Daemon Delta reports changed only when profiles (or usage) actually change.
+	delta := func(profiles string) bool {
+		return x.apply(parse(t, `{"Delta":{"ops":[{"Upsert":{"Daemon":{"phase":{"Ready":{}},"profiles":[`+profiles+`]}}}]}}`))
+	}
+	if delta(work + "," + personal) {
+		t.Error("unchanged daemon profiles reported changed")
+	}
+	if !delta(work) {
+		t.Error("changed daemon profiles did not report changed")
+	}
+	if delta(work) {
+		t.Error("repeated single daemon profile reported changed")
+	}
+}
+
+func TestOpenRequestPreview(t *testing.T) {
+	longReq := strings.Repeat("å", 205)
+	tests := []struct {
+		name, fields, want string
+	}{
+		{
+			"approval",
+			`"harness":"Claude","status":{"Blocked":{}},"open_request":"  Run go test ./...\nsecond line","effective_attention":{"rank":"NeedsYou","reason":{"Approval":{"tool":"Bash"}},"cause_ms":5000}`,
+			"Run go test ./... …",
+		},
+		{
+			"question",
+			`"harness":"Claude","status":{"Blocked":{}},"open_request":"Which target?","effective_attention":{"rank":"NeedsYou","reason":{"Question":{}},"cause_ms":5000}`,
+			"Which target?",
+		},
+		{
+			"other request",
+			`"harness":"Claude","status":{"Blocked":{}},"open_request":"Enter passphrase","effective_attention":{"rank":"NeedsYou","reason":{"Secret":{}},"cause_ms":5000}`,
+			"Enter passphrase",
+		},
+		{
+			"capped at 200 runes",
+			`"harness":"Claude","status":{"Blocked":{}},"open_request":"` + longReq + `","effective_attention":{"rank":"NeedsYou","reason":{"Approval":{"tool":"Bash"}},"cause_ms":5000}`,
+			strings.Repeat("å", 200) + " …",
+		},
+		{
+			"non-request waiting reason ignores open_request",
+			`"harness":"Claude","status":{"Idle":{}},"open_request":"Stale","effective_attention":{"rank":"NeedsYou","reason":{"TurnFailed":{"message":"boom"}},"cause_ms":5000}`,
+			"",
+		},
+		{
+			"working ignores open_request",
+			`"harness":"Claude","status":{"Working":{}},"open_request":"Stale"`,
+			"",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := indexOf(t, sessionRow(tt.fields)).agents()[0]
+			if a.OpenRequest != tt.want {
+				t.Errorf("openRequest = %q, want %q", a.OpenRequest, tt.want)
+			}
+		})
+	}
+}
+
+func TestUsageLimit(t *testing.T) {
+	resetAt := int64(1800003600)
+	altResetAt := int64(1800007200)
+	tests := []struct {
+		name, fields string
+		status       protocol.AgentStatus
+		reason       protocol.AgentReason
+		want         *protocol.UsageLimit
+	}{
+		{
+			"rate limited attention with reset time",
+			`"harness":"Claude","status":{"Idle":{}},"effective_attention":{"rank":"NeedsYou","reason":{"RateLimited":{"resets_at_ms":1800003600000}},"cause_ms":5000}`,
+			protocol.AgentWaiting, protocol.ReasonRateLimited,
+			&protocol.UsageLimit{ResetsAt: &resetAt},
+		},
+		{
+			"rate limited attention without reset time",
+			`"harness":"Claude","status":{"Idle":{}},"effective_attention":{"rank":"NeedsYou","reason":{"RateLimited":{}},"cause_ms":5000}`,
+			protocol.AgentWaiting, protocol.ReasonRateLimited,
+			nil,
+		},
+		{
+			"rate limited attention ignores non-positive reset time",
+			`"harness":"Claude","status":{"Idle":{}},"effective_attention":{"rank":"NeedsYou","reason":{"RateLimited":{"resets_at_ms":-5000}},"cause_ms":5000}`,
+			protocol.AgentWaiting, protocol.ReasonRateLimited,
+			nil,
+		},
+		{
+			"rate limited attention falls back to usage_limit and preserves continues",
+			`"harness":"Claude","status":{"Idle":{}},"effective_attention":{"rank":"NeedsYou","reason":{"RateLimited":{}},"cause_ms":5000},"usage_limit":{"resets_at_ms":1800003600000,"continues":true}`,
+			protocol.AgentWaiting, protocol.ReasonRateLimited,
+			&protocol.UsageLimit{ResetsAt: &resetAt, Continues: true},
+		},
+		{
+			"rate limited attention keeps its reset time and preserves usage_limit continues",
+			`"harness":"Claude","status":{"Idle":{}},"effective_attention":{"rank":"NeedsYou","reason":{"RateLimited":{"resets_at_ms":1800007200000}},"cause_ms":5000},"usage_limit":{"resets_at_ms":1800003600000,"continues":true}`,
+			protocol.AgentWaiting, protocol.ReasonRateLimited,
+			&protocol.UsageLimit{ResetsAt: &altResetAt, Continues: true},
+		},
+		{
+			"waited usage limit on idle session",
+			`"harness":"Claude","status":{"Idle":{}},"usage_limit":{"resets_at_ms":1800003600000,"continues":true}`,
+			protocol.AgentIdle, "",
+			&protocol.UsageLimit{ResetsAt: &resetAt, Continues: true},
+		},
+		{
+			"waited usage limit ignores non-positive reset time",
+			`"harness":"Claude","status":{"Idle":{}},"usage_limit":{"resets_at_ms":0,"continues":true}`,
+			protocol.AgentIdle, "",
+			nil,
+		},
+		{
+			"waited usage limit suppressed when snoozed",
+			`"harness":"Claude","status":{"Idle":{}},"disposition":{"Snoozed":{"since_ms":1}},"usage_limit":{"resets_at_ms":1800003600000,"continues":true}`,
+			protocol.AgentIdle, "",
+			nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := indexOf(t, sessionRow(tt.fields)).agents()[0]
+			if a.Status != tt.status || a.Reason != tt.reason || !reflect.DeepEqual(a.UsageLimit, tt.want) {
+				t.Errorf("agent = %s/%s usageLimit=%+v, want %s/%s %+v", a.Status, a.Reason, a.UsageLimit, tt.status, tt.reason, tt.want)
+			}
+		})
+	}
+}
+
+func TestToolImagesInChat(t *testing.T) {
+	x := indexOf(t)
+	body := `{"ToolCall":{"tool":"Mcp","name":"mcp__browser__screenshot","input":{},"result":{"outcome":"Success","preview":"ok","images":[` +
+		`{"from":{"Kept":{}},"size":[800,600]},` +
+		`{"from":{"File":{"path":"/tmp/no-size.png"}}},` +
+		`{"from":{"Kept":{}},"size":[0,100]},` +
+		`{"from":{"Kept":{}},"size":[320,240],"of":{"session":"orig-sess","item":"orig-item"}}` +
+		`]}}}`
+	v := newViewTestWith(t, x, timelineRow(1, "Complete", body))
+	it := v.phone.items["i1"]
+	if len(it.Images) != 2 {
+		t.Fatalf("images = %+v, want 2", it.Images)
+	}
+	want0 := toolImageID(toolImageRef{Session: testAgent, Item: "i1", Index: 0})
+	want1 := toolImageID(toolImageRef{Session: testAgent, Item: "i1", Index: 3})
+	want := []protocol.Image{
+		{Image: want0, Width: 800, Height: 600},
+		{Image: want1, Width: 320, Height: 240},
+	}
+	if !reflect.DeepEqual(it.Images, want) {
+		t.Errorf("images = %+v, want %+v", it.Images, want)
+	}
+	if ref, ok := x.toolImages.get(want0); !ok || ref != (toolImageRef{Session: testAgent, Item: "i1", Index: 0}) {
+		t.Errorf("cached ref 0 = %+v, %v", ref, ok)
+	}
+	if ref, ok := x.toolImages.get(want1); !ok || ref != (toolImageRef{Session: testAgent, Item: "i1", Index: 3}) {
+		t.Errorf("cached ref 1 = %+v, %v", ref, ok)
 	}
 }

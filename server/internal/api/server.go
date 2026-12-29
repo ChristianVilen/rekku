@@ -1,5 +1,5 @@
 // Package api is the HTTPS side of the rekku server. It joins the tailnet
-// with tsnet and serves the routes that protocol/PROTOCOL.md describes.
+// with tsnet and serves the Rekku HTTP and WebSocket API.
 package api
 
 import (

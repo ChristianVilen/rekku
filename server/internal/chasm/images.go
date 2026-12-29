@@ -2,8 +2,10 @@ package chasm
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -16,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -119,17 +122,96 @@ func (c *Client) StoreImage(data []byte, mediaType string) (protocol.Image, erro
 	}, nil
 }
 
-// OpenImage opens an image of the store and returns its media type. The
-// caller must close the file. An error for the phone is an *Error.
-func (c *Client) OpenImage(id string) (*os.File, string, error) {
+// OpenImage opens an image of the store or a tool call image and returns its
+// media type. The caller must close the file. An error for the phone is an
+// *Error.
+func (c *Client) OpenImage(ctx context.Context, id string) (*os.File, string, error) {
 	if !imageID.MatchString(id) {
 		return nil, "", badMessage("The image ID is not valid.")
+	}
+	c.mu.Lock()
+	ref, isTool := c.index.toolImages.get(id)
+	c.mu.Unlock()
+	if isTool {
+		return c.openToolImage(ctx, ref)
 	}
 	dir, err := c.dataDir()
 	if err != nil {
 		return nil, "", err
 	}
-	f, _, err := openRegular(filepath.Join(storeDir(dir), id), os.O_RDONLY)
+	return openImageFile(filepath.Join(storeDir(dir), id))
+}
+
+var toolImageTexts = fetchTexts{
+	refused:     "The bridge to Chasm cannot read this image. Run `just chasm-bridge` on the Mac.",
+	failedErr:   errUnknownImage,
+	goneErr:     errUnknownImage,
+	internalErr: unavailable("Chasm could not read this image."),
+}
+
+func (c *Client) openToolImage(ctx context.Context, ref toolImageRef) (*os.File, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.answerTimeout)
+	defer cancel()
+	result, err := c.fetch(ctx, func(id uint32) (json.RawMessage, error) {
+		if err := c.connectedLocked(); err != nil {
+			return nil, err
+		}
+		return FetchToolImage(id, ref.Session, ref.Item, ref.Index), nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	data, err := fetchedBody(result, "ToolImage", toolImageTexts, c.log)
+	if err != nil {
+		return nil, "", err
+	}
+	var img struct {
+		Path string `json:"path"`
+	}
+	if decode(data, &img) != nil || img.Path == "" {
+		c.log.skip("fetch", "ToolImage")
+		return nil, "", errUnknownImage
+	}
+	dir, err := c.dataDir()
+	if err != nil {
+		return nil, "", err
+	}
+	safePath, ok := inSessionsDir(dir, img.Path)
+	if !ok {
+		return nil, "", errUnknownImage
+	}
+	return openImageFile(safePath)
+}
+
+// inSessionsDir verifies path is absolute and its parent directory stays inside
+// <dataDir>/sessions after symlink resolution (handles macOS /var -> /private/var).
+// The final path component is left unresolved so openRegular's O_NOFOLLOW rejects symlinks.
+func inSessionsDir(dataDir, path string) (string, bool) {
+	if !filepath.IsAbs(path) {
+		return "", false
+	}
+	sessionsRoot, err := filepath.EvalSymlinks(filepath.Join(dataDir, "sessions"))
+	if err != nil {
+		return "", false
+	}
+	clean := filepath.Clean(path)
+	dir, base := filepath.Dir(clean), filepath.Base(clean)
+	if base == "." || base == ".." || base == string(filepath.Separator) {
+		return "", false
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(sessionsRoot, resolvedDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.Join(resolvedDir, base), true
+}
+
+func openImageFile(path string) (*os.File, string, error) {
+	f, _, err := openRegular(path, os.O_RDONLY)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNotRegular) {
 		return nil, "", errUnknownImage
 	}
@@ -141,7 +223,7 @@ func (c *Client) OpenImage(id string) (*os.File, string, error) {
 		f.Close()
 		return nil, "", err
 	}
-	// Chasm keeps pasted text in the same store.
+	// Chasm keeps pasted text in the same store, and a tool path may not be an image.
 	if !slices.Contains(imageTypes, mediaType) {
 		f.Close()
 		return nil, "", errUnknownImage

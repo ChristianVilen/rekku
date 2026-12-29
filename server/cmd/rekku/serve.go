@@ -80,13 +80,14 @@ func serve(args []string) (err error) {
 	defer powerMgr.Close()
 	hub := api.NewHub(powerMgr)
 	client := chasm.New(chasm.Config{
-		Bridge:     *bridge,
-		Channel:    *channel,
-		OnState:    hub.SetChasm,
-		OnAgents:   hub.SetAgents,
-		OnProjects: hub.SetProjects,
-		OnSetups:   hub.SetSetups,
-		OnUsage:    hub.SetUsage,
+		Bridge:        *bridge,
+		Channel:       *channel,
+		OnState:       hub.SetChasm,
+		OnAgents:      hub.SetAgents,
+		OnProjects:    hub.SetProjects,
+		OnSetups:      hub.SetSetups,
+		OnAutomations: hub.SetAutomations,
+		OnUsage:       hub.SetUsage,
 	})
 	hub.SetClient(client)
 	powerMgr.OnChange(hub.SetAwake)

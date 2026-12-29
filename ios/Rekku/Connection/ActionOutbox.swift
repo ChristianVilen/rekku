@@ -144,6 +144,17 @@ final class ActionOutbox {
     send(content, to: agent)
   }
 
+  /// Marks an automation run as seen. Returns the in-flight delivery task when the same action is
+  /// already on its way, or starts a new one. The task value is `false` when the action fails.
+  @discardableResult
+  func markAutomationSeen(_ run: AutomationRunID) -> Task<Bool, Never>? {
+    let action = OutgoingAction.markAutomationSeen(run: run)
+    if let existing = entries.first(where: { $0.problem == nil && $0.action == action }) {
+      return tasks[existing.id]
+    }
+    return send(action).task
+  }
+
   /// Changes a setup. Does nothing while another change of it is on its way.
   func change(_ setup: Setup, _ operation: SetupOperation) {
     guard !isChanging(setup.setup) else { return }
@@ -332,6 +343,10 @@ final class ActionOutbox {
     guard !Task.isCancelled else { return }
     logger.error("An action failed: \(problem.message, privacy: .public)")
     if case .agent(_, .markSeen) = entry.action {
+      remove(entry.id)
+      return
+    }
+    if case .markAutomationSeen = entry.action {
       remove(entry.id)
       return
     }

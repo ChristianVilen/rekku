@@ -41,7 +41,7 @@ func (s *Server) handleUploadImage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
-	f, mediaType, err := s.hub.chasm.OpenImage(r.PathValue("image"))
+	f, mediaType, err := s.hub.chasm.OpenImage(r.Context(), r.PathValue("image"))
 	if err != nil {
 		writeImageError(w, err)
 		return
@@ -50,7 +50,7 @@ func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Content-Type", mediaType)
 	h.Set("X-Content-Type-Options", "nosniff")
-	// The ID is the hash of the content.
+	// Prompt attachments are content-addressed and Chasm's tool image copies are write-once.
 	h.Set("Cache-Control", "private, max-age=31536000, immutable")
 	http.ServeContent(w, r, "", time.Time{}, f)
 }
@@ -68,6 +68,8 @@ func writeImageError(w http.ResponseWriter, err error) {
 			status = http.StatusBadRequest
 		case failure.Code == protocol.ErrorUnknownImage:
 			status = http.StatusNotFound
+		case failure.Code == protocol.ErrorChasmUnavailable:
+			status = http.StatusServiceUnavailable
 		}
 	}
 	if status == http.StatusInternalServerError {

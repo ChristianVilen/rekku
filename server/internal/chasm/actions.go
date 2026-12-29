@@ -71,6 +71,7 @@ const (
 	onAgent actionTarget = iota
 	onProject
 	onSetup
+	onAutomation
 )
 
 var errUnknownProject = &Error{Code: protocol.ErrorUnknownProject, Message: "This project does not exist any more."}
@@ -136,6 +137,13 @@ func newPending(msg protocol.ClientMessage) (*pending, error) {
 		p, err = pendingTurn("Interrupt", m.Action, m.Agent, m.Turn)
 	case protocol.MarkSeen:
 		p, err = pendingTurn("MarkSeen", m.Action, m.Agent, m.Turn)
+	case protocol.MarkAutomationSeen:
+		if !ulid.MatchString(m.Run) {
+			return nil, badMessage("The automation run ID is not valid.")
+		}
+		p = &pending{id: m.Action, on: onAutomation, payload: action("MarkAutomationRunSeen", struct {
+			Run string `json:"run"`
+		}{m.Run})}
 	case protocol.Snooze:
 		p, err = pendingSnooze(m)
 	case protocol.Wake:

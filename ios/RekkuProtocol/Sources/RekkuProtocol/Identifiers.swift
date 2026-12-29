@@ -77,6 +77,18 @@ public struct ChangesTurnID: StringValue {
   public init(rawValue: String) { self.rawValue = rawValue }
 }
 
+/// The ID of an automation.
+public struct AutomationID: StringValue {
+  public let rawValue: String
+  public init(rawValue: String) { self.rawValue = rawValue }
+}
+
+/// The ID of one run of an automation.
+public struct AutomationRunID: StringValue {
+  public let rawValue: String
+  public init(rawValue: String) { self.rawValue = rawValue }
+}
+
 /// The ULID that the phone makes at the time of a tap. Chasm runs each action one time. A queued
 /// prompt is known by the action that sent it.
 public struct ActionID: StringValue {

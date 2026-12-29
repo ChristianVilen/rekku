@@ -103,10 +103,10 @@ type panelTry struct {
 }
 
 // PanelScheduler starts, updates, and ends the Live Activity panel from the
-// agent snapshots, and keeps the record of the panel and its channels. Only
-// one goroutine at a time sends a push, and it evaluates the state again
-// after each push, so a push never overtakes an older one. It is safe for
-// concurrent use.
+// agent and automation snapshots, and keeps the record of the panel and its
+// channels. Only one goroutine at a time sends a push, and it evaluates the
+// state again after each push, so a push never overtakes an older one. It is
+// safe for concurrent use.
 type PanelScheduler struct {
 	panelDeps
 
@@ -116,10 +116,13 @@ type PanelScheduler struct {
 	timer   stopper
 	timerAt time.Time // when run must evaluate next
 
-	seeded  bool // the first agent snapshot came
-	current protocol.PanelState
-	// active is true while an agent is working or waiting. idleSince is when
-	// the last such agent stopped, or zero while active.
+	seeded      bool // the first agent snapshot came
+	agents      []protocol.Agent
+	automations []protocol.AutomationRun
+	current     protocol.PanelState
+	// active is true while an agent is working or waiting, or an automation
+	// needs attention. idleSince is when the last one stopped, or zero while
+	// active.
 	active    bool
 	idleSince time.Time
 
@@ -177,14 +180,35 @@ func (s *PanelScheduler) HandleAgents(list []protocol.Agent) {
 	if s == nil {
 		return
 	}
-	state := BuildPanelState(list)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return
 	}
-	now := s.now()
+	s.agents = list
 	s.seeded = true
+	s.rebuildLocked(s.now())
+}
+
+// HandleAutomations takes the latest automation snapshot. It does not wait for
+// a push.
+func (s *PanelScheduler) HandleAutomations(list []protocol.AutomationRun) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.automations = list
+	if s.seeded {
+		s.rebuildLocked(s.now())
+	}
+}
+
+func (s *PanelScheduler) rebuildLocked(now time.Time) {
+	state := BuildPanelState(s.agents, s.automations)
 	s.current = state
 	s.active = state.Waiting > 0 || state.Working > 0
 	switch {

@@ -61,6 +61,15 @@ func FetchItem(id uint32, agent, item string, offset, limit int) json.RawMessage
 	}{target{agent}, item, offset, limit}})
 }
 
+// FetchToolImage asks for the file path of image index from a tool call.
+func FetchToolImage(id uint32, session, item string, index int) json.RawMessage {
+	return fetchCommand(id, map[string]any{"ToolImage": struct {
+		target
+		Item  string `json:"item"`
+		Index int    `json:"index"`
+	}{target{session}, item, index}})
+}
+
 // Comparison says which changes of a worktree to fetch.
 type Comparison struct {
 	// Project and Dir are the worktree.

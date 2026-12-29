@@ -84,7 +84,7 @@ final class AppModel {
     self.makeImageTransport = makeImageTransport
     push.onConfigChanged = { [weak self] in self?.sendPushConfig() }
     liveActivity.onConfigChanged = { [weak self] in self?.sendLiveActivityConfig() }
-    push.onOpenAgent = { [weak self] agent in self?.pendingLink = .agent(agent) }
+    push.onOpenLink = { [weak self] link in self?.pendingLink = link }
     push.shouldSuppressForegroundBanner = { [weak self] agent in
       guard let self else { return false }
       if self.connection?.state == .connected {

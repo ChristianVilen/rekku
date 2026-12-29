@@ -203,6 +203,19 @@ public struct MarkSeen: Codable, Equatable, Sendable {
   }
 }
 
+/// Tell Chasm that the owner has read an automation run.
+public struct MarkAutomationSeen: Codable, Equatable, Sendable {
+  public var id: Int
+  public var action: ActionID
+  public var run: AutomationRunID
+
+  public init(id: Int, action: ActionID, run: AutomationRunID) {
+    self.id = id
+    self.action = action
+    self.run = run
+  }
+}
+
 /// Set an agent aside for a time.
 public struct Snooze: Codable, Equatable, Sendable {
   public var id: Int
@@ -543,6 +556,7 @@ public enum ClientMessage: Equatable, Sendable {
   case answer(Answer)
   case interrupt(Interrupt)
   case markSeen(MarkSeen)
+  case markAutomationSeen(MarkAutomationSeen)
   case snooze(Snooze)
   case wake(Wake)
   case archive(Archive)
@@ -585,6 +599,7 @@ extension ClientMessage: Codable {
     case "answer": self = .answer(try Answer(from: decoder))
     case "interrupt": self = .interrupt(try Interrupt(from: decoder))
     case "markSeen": self = .markSeen(try MarkSeen(from: decoder))
+    case "markAutomationSeen": self = .markAutomationSeen(try MarkAutomationSeen(from: decoder))
     case "snooze": self = .snooze(try Snooze(from: decoder))
     case "wake": self = .wake(try Wake(from: decoder))
     case "archive": self = .archive(try Archive(from: decoder))
@@ -648,6 +663,9 @@ extension ClientMessage: Codable {
       try m.encode(to: encoder)
     case .markSeen(let m):
       try container.encode("markSeen", forKey: .type)
+      try m.encode(to: encoder)
+    case .markAutomationSeen(let m):
+      try container.encode("markAutomationSeen", forKey: .type)
       try m.encode(to: encoder)
     case .snooze(let m):
       try container.encode("snooze", forKey: .type)

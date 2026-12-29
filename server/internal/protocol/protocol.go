@@ -1,5 +1,5 @@
 // Package protocol holds the types and the encoding of the Rekku protocol,
-// version 2. protocol/PROTOCOL.md is the source of truth.
+// version 2.
 package protocol
 
 import (
@@ -185,6 +185,17 @@ const (
 	SetupStopped  SetupState = "stopped"
 )
 
+// AutomationState is the state of an automation run.
+type AutomationState string
+
+const (
+	AutomationAsks    AutomationState = "asks"
+	AutomationFailed  AutomationState = "failed"
+	AutomationChanges AutomationState = "changes"
+	AutomationFinding AutomationState = "finding"
+	AutomationWorking AutomationState = "working"
+)
+
 // QueuedState is the state of a prompt that the agent has not taken yet.
 type QueuedState string
 
@@ -308,15 +319,16 @@ type Prompt struct {
 	Images []Image    `json:"images,omitempty"`
 }
 
-// Image describes an image that the Mac has. Image is its ID: the SHA-256 of
-// the file in lowercase hexadecimal.
+// Image describes an image that the Mac has. Image is its 64-char lowercase
+// hex ID: the SHA-256 of the file for prompt attachments, or the SHA-256 of
+// (session, item, index) for tool call images.
 type Image struct {
 	Image string `json:"image"`
 	// Type is the media type, for example image/jpeg.
-	Type   string `json:"type"`
+	Type   string `json:"type,omitempty"`
 	Width  int64  `json:"width"`
 	Height int64  `json:"height"`
-	Bytes  int64  `json:"bytes"`
+	Bytes  int64  `json:"bytes,omitempty"`
 }
 
 // QueuedChange changes a prompt that the agent has not taken yet. The
@@ -377,6 +389,13 @@ type MarkSeen struct {
 	Action string `json:"action"`
 	Agent  string `json:"agent"`
 	Turn   string `json:"turn"`
+}
+
+// MarkAutomationSeen tells Chasm that the owner has read an automation run.
+type MarkAutomationSeen struct {
+	ID     int64  `json:"id"`
+	Action string `json:"action"`
+	Run    string `json:"run"`
 }
 
 // Snooze sets an agent aside for a time.
@@ -554,17 +573,32 @@ type Chasm struct {
 	Message string     `json:"message,omitempty"`
 }
 
+// Profile is a label and hex color that group projects and agents.
+type Profile struct {
+	Label string `json:"label"`
+	Color string `json:"color"`
+}
+
+// UsageLimit describes when a rate-limited agent resets and whether it
+// continues on its own.
+type UsageLimit struct {
+	ResetsAt  *int64 `json:"resetsAt,omitempty"`
+	Continues bool   `json:"continues,omitempty"`
+}
+
 // Agent is one agent of Chasm. Optional fields that are empty are absent in
 // JSON.
 type Agent struct {
 	Agent   string `json:"agent"`
 	Project string `json:"project"`
 	// ProjectID is empty when Chasm has no project for the agent.
-	ProjectID string      `json:"projectId,omitempty"`
-	Worktree  string      `json:"worktree"`
-	Branch    string      `json:"branch,omitempty"`
-	Status    AgentStatus `json:"status"`
-	Reason    AgentReason `json:"reason,omitempty"`
+	ProjectID   string      `json:"projectId,omitempty"`
+	Profile     *Profile    `json:"profile,omitempty"`
+	Worktree    string      `json:"worktree"`
+	Branch      string      `json:"branch,omitempty"`
+	Status      AgentStatus `json:"status"`
+	Reason      AgentReason `json:"reason,omitempty"`
+	OpenRequest string      `json:"openRequest,omitempty"`
 	// Since is the Unix time in seconds when the agent got this status, or of
 	// the last activity of an idle agent.
 	Since       *int64    `json:"since,omitempty"`
@@ -592,7 +626,8 @@ type Agent struct {
 	// Previews are the dev servers that show a web page, sorted by port.
 	Previews []AgentPreview `json:"previews,omitempty"`
 	// StartedBy is the action of the NewAgent message that started the agent.
-	StartedBy string `json:"startedBy,omitempty"`
+	StartedBy  string      `json:"startedBy,omitempty"`
+	UsageLimit *UsageLimit `json:"usageLimit,omitempty"`
 }
 
 // AgentPreview is a dev server of an agent, or of its worktree.
@@ -622,13 +657,35 @@ type Projects struct {
 
 // Project is one project of Chasm.
 type Project struct {
-	Project string `json:"project"`
-	Name    string `json:"name"`
+	Project string   `json:"project"`
+	Name    string   `json:"name"`
+	Profile *Profile `json:"profile,omitempty"`
 	// Kind is the kind of the last agent that the owner started in the
 	// project, or empty.
 	Kind AgentKind `json:"kind,omitempty"`
 	// Worktrees means that the project is a git repository.
 	Worktrees bool `json:"worktrees,omitempty"`
+}
+
+// AutomationRun is one automation run of Chasm.
+type AutomationRun struct {
+	Automation string          `json:"automation"`
+	Run        string          `json:"run,omitempty"`
+	Name       string          `json:"name"`
+	Project    string          `json:"project"`
+	ProjectID  string          `json:"projectId,omitempty"`
+	Profile    *Profile        `json:"profile,omitempty"`
+	Kind       AutomationState `json:"kind"`
+	Summary    string          `json:"summary"`
+	Detail     string          `json:"detail,omitempty"`
+	At         *int64          `json:"at,omitempty"`
+	Seen       bool            `json:"seen,omitempty"`
+	Chat       *Agent          `json:"chat,omitempty"`
+}
+
+// Automations is the full list of automation runs.
+type Automations struct {
+	Automations []AutomationRun `json:"automations"`
 }
 
 // Setups is the setups of new worktrees that run or stopped.
@@ -690,7 +747,7 @@ type Item struct {
 	Cut    bool   `json:"cut,omitempty"`
 	Detail bool   `json:"detail,omitempty"`
 	From   string `json:"from,omitempty"`
-	// Images are the images of a prompt. Text does not name them.
+	// Images are the images of a prompt or tool call result. Text does not name them.
 	Images []Image `json:"images,omitempty"`
 }
 
@@ -992,6 +1049,12 @@ func (p Projects) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(p))
 }
 
+func (a Automations) MarshalJSON() ([]byte, error) {
+	type plain Automations
+	a.Automations = orEmpty(a.Automations)
+	return json.Marshal(plain(a))
+}
+
 func (s Setups) MarshalJSON() ([]byte, error) {
 	type plain Setups
 	s.Setups = orEmpty(s.Setups)
@@ -1102,6 +1165,7 @@ func (Deny) messageType() string               { return "deny" }
 func (Answer) messageType() string             { return "answer" }
 func (Interrupt) messageType() string          { return "interrupt" }
 func (MarkSeen) messageType() string           { return "markSeen" }
+func (MarkAutomationSeen) messageType() string { return "markAutomationSeen" }
 func (Snooze) messageType() string             { return "snooze" }
 func (Wake) messageType() string               { return "wake" }
 func (Archive) messageType() string            { return "archive" }
@@ -1129,6 +1193,7 @@ func (Welcome) messageType() string            { return "welcome" }
 func (Chasm) messageType() string              { return "chasm" }
 func (Agents) messageType() string             { return "agents" }
 func (Projects) messageType() string           { return "projects" }
+func (Automations) messageType() string        { return "automations" }
 func (Setups) messageType() string             { return "setups" }
 func (Usage) messageType() string              { return "usage" }
 func (Chat) messageType() string               { return "chat" }
@@ -1155,6 +1220,7 @@ func (Deny) clientMessage()               {}
 func (Answer) clientMessage()             {}
 func (Interrupt) clientMessage()          {}
 func (MarkSeen) clientMessage()           {}
+func (MarkAutomationSeen) clientMessage() {}
 func (Snooze) clientMessage()             {}
 func (Wake) clientMessage()               {}
 func (Archive) clientMessage()            {}
@@ -1175,27 +1241,28 @@ func (PushConfig) clientMessage()         {}
 func (AppState) clientMessage()           {}
 func (LiveActivityConfig) clientMessage() {}
 
-func (Welcome) serverMessage()    {}
-func (Chasm) serverMessage()      {}
-func (Agents) serverMessage()     {}
-func (Projects) serverMessage()   {}
-func (Setups) serverMessage()     {}
-func (Usage) serverMessage()      {}
-func (Chat) serverMessage()       {}
-func (ChatOlder) serverMessage()  {}
-func (ChatUpdate) serverMessage() {}
-func (ChatText) serverMessage()   {}
-func (ItemDetail) serverMessage() {}
-func (ChatState) serverMessage()  {}
-func (Commands) serverMessage()   {}
-func (Preview) serverMessage()    {}
-func (Changes) serverMessage()    {}
-func (Diff) serverMessage()       {}
-func (Settings) serverMessage()   {}
-func (Models) serverMessage()     {}
-func (Awake) serverMessage()      {}
-func (OK) serverMessage()         {}
-func (Error) serverMessage()      {}
+func (Welcome) serverMessage()     {}
+func (Chasm) serverMessage()       {}
+func (Agents) serverMessage()      {}
+func (Projects) serverMessage()    {}
+func (Automations) serverMessage() {}
+func (Setups) serverMessage()      {}
+func (Usage) serverMessage()       {}
+func (Chat) serverMessage()        {}
+func (ChatOlder) serverMessage()   {}
+func (ChatUpdate) serverMessage()  {}
+func (ChatText) serverMessage()    {}
+func (ItemDetail) serverMessage()  {}
+func (ChatState) serverMessage()   {}
+func (Commands) serverMessage()    {}
+func (Preview) serverMessage()     {}
+func (Changes) serverMessage()     {}
+func (Diff) serverMessage()        {}
+func (Settings) serverMessage()    {}
+func (Models) serverMessage()      {}
+func (Awake) serverMessage()       {}
+func (OK) serverMessage()          {}
+func (Error) serverMessage()       {}
 
 // Encode returns the JSON of msg with its type field.
 func Encode(msg Message) ([]byte, error) {
@@ -1270,6 +1337,8 @@ func DecodeClient(data []byte) (ClientMessage, error) {
 		return decodeInto[Interrupt](data)
 	case "markSeen":
 		return decodeInto[MarkSeen](data)
+	case "markAutomationSeen":
+		return decodeInto[MarkAutomationSeen](data)
 	case "snooze":
 		return decodeInto[Snooze](data)
 	case "wake":
@@ -1329,6 +1398,8 @@ func DecodeServer(data []byte) (ServerMessage, error) {
 		return decodeInto[Agents](data)
 	case "projects":
 		return decodeInto[Projects](data)
+	case "automations":
+		return decodeInto[Automations](data)
 	case "setups":
 		return decodeInto[Setups](data)
 	case "usage":

@@ -19,11 +19,11 @@ var panelStatusOrder = map[protocol.AgentStatus]int{
 }
 
 // BuildPanelState makes the content of the Live Activity panel from the agent
-// list. The panel counts and shows only agents that are waiting, working, or
-// done.
-func BuildPanelState(agents []protocol.Agent) protocol.PanelState {
+// list and automation runs. The panel counts and shows agents that are waiting,
+// working, or done, plus asking and unseen failed automation runs (as waiting).
+func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationRun) protocol.PanelState {
 	var st protocol.PanelState
-	shown := make([]protocol.Agent, 0, len(agents))
+	shown := make([]protocol.PanelRow, 0, len(agents)+len(automations))
 	for _, a := range agents {
 		switch a.Status {
 		case protocol.AgentWaiting:
@@ -35,41 +35,57 @@ func BuildPanelState(agents []protocol.Agent) protocol.PanelState {
 		default:
 			continue
 		}
-		shown = append(shown, a)
-	}
-	slices.SortStableFunc(shown, func(a, b protocol.Agent) int {
-		if c := cmp.Compare(panelStatusOrder[a.Status], panelStatusOrder[b.Status]); c != 0 {
-			return c
-		}
-		// An agent with an unknown time goes after the agents with a known
-		// time.
-		aSince, bSince := sinceOf(a), sinceOf(b)
-		if c := cmp.Compare(boolInt(aSince == 0), boolInt(bSince == 0)); c != 0 {
-			return c
-		}
-		return cmp.Compare(aSince, bSince)
-	})
-	n := min(len(shown), maxPanelRows)
-	st.Rows = make([]protocol.PanelRow, 0, n)
-	for _, a := range shown[:n] {
-		st.Rows = append(st.Rows, protocol.PanelRow{
+		shown = append(shown, protocol.PanelRow{
 			Agent:   a.Agent,
 			Project: a.Project,
 			Branch:  cmp.Or(a.Branch, a.Worktree),
 			Status:  a.Status,
-			Since:   sinceOf(a),
+			Since:   optionalInt64(a.Since),
 		})
 	}
+	for _, run := range automations {
+		if run.Kind != protocol.AutomationAsks && run.Kind != protocol.AutomationFailed {
+			continue
+		}
+		if run.Kind == protocol.AutomationFailed && run.Seen {
+			continue
+		}
+		st.Waiting++
+		agentID, branch := "", ""
+		if run.Chat != nil {
+			agentID = run.Chat.Agent
+			branch = run.Chat.Branch
+		}
+		shown = append(shown, protocol.PanelRow{
+			Agent:   agentID,
+			Project: run.Project,
+			Branch:  cmp.Or(branch, "Automation"),
+			Status:  protocol.AgentWaiting,
+			Since:   optionalInt64(run.At),
+		})
+	}
+	slices.SortStableFunc(shown, func(a, b protocol.PanelRow) int {
+		if c := cmp.Compare(panelStatusOrder[a.Status], panelStatusOrder[b.Status]); c != 0 {
+			return c
+		}
+		// An entry with an unknown time goes after entries with a known time.
+		if c := cmp.Compare(boolInt(a.Since == 0), boolInt(b.Since == 0)); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Since, b.Since)
+	})
+	n := min(len(shown), maxPanelRows)
+	st.Rows = make([]protocol.PanelRow, n)
+	copy(st.Rows, shown[:n])
 	st.More = len(shown) - n
 	return st
 }
 
-// sinceOf returns a.Since, or 0 if it is not known.
-func sinceOf(a protocol.Agent) int64 {
-	if a.Since == nil {
+func optionalInt64(p *int64) int64 {
+	if p == nil {
 		return 0
 	}
-	return *a.Since
+	return *p
 }
 
 func boolInt(b bool) int {

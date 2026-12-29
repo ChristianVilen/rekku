@@ -311,7 +311,7 @@ func (v *chatView) nextUpdate() protocol.ServerMessage {
 		}
 		id := r.Item.ID
 		delete(v.growing, id)
-		it, ok := r.item(v.log, v.index.title)
+		it, ok := r.item(v.agent, v.log, v.index.title, v.index.toolImages.put)
 		if !ok {
 			v.hide(id, &msg)
 			continue
@@ -354,7 +354,7 @@ func (v *chatView) nextText(now time.Time) (protocol.ServerMessage, time.Duratio
 			}
 		}
 		delete(v.growing, id)
-		it, ok := v.rows[id].item(v.log, v.index.title)
+		it, ok := v.rows[id].item(v.agent, v.log, v.index.title, v.index.toolImages.put)
 		had, known := v.phone[id]
 		if !ok || (known && reflect.DeepEqual(had, it)) {
 			continue
@@ -382,7 +382,7 @@ func (v *chatView) sorted(rows map[string]*row) []*row {
 func (v *chatView) show(rows []*row) []protocol.Item {
 	items := []protocol.Item{}
 	for _, r := range rows {
-		if it, ok := r.item(v.log, v.index.title); ok {
+		if it, ok := r.item(v.agent, v.log, v.index.title, v.index.toolImages.put); ok {
 			v.phone[it.ID] = it
 			items = append(items, it)
 		}

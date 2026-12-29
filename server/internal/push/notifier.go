@@ -1,6 +1,7 @@
 package push
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"maps"
@@ -63,32 +64,34 @@ type notifierDeps struct {
 	send       func(context.Context, pair.Device, Notification) error
 }
 
-// Notifier watches agent status transitions and sends APNs pushes to paired
-// devices. It is safe for concurrent use.
+// Notifier watches agent and automation transitions and sends APNs pushes to
+// paired devices. It is safe for concurrent use.
 type Notifier struct {
 	notifierDeps
 
-	mu          sync.Mutex
-	closed      bool
-	seeded      bool
-	prevStatus  map[string]protocol.AgentStatus
-	pending     map[string]*pendingPush
-	nextSeq     uint64
-	outgoing    map[outgoingKey]*outgoingPush
-	cooldowns   map[pushKey]*cooldown
-	lastAudible map[string]time.Time // APNs token -> last push with sound
+	mu                sync.Mutex
+	closed            bool
+	seeded            bool
+	prevStatus        map[string]protocol.AgentStatus
+	seededAutomations bool
+	prevAutomations   map[string]bool
+	pending           map[string]*pendingPush
+	nextSeq           uint64
+	outgoing          map[outgoingKey]*outgoingPush
+	cooldowns         map[pushKey]*cooldown
+	lastAudible       map[string]time.Time // APNs token -> last push with sound
 	// active holds the IDs of the devices where Rekku is active on the
 	// screen, from their last appState.
 	active map[string]bool
 	// lastActivation is the last time when Rekku became active on a device.
 	lastActivation time.Time
-	// held maps device ID -> agent ID -> the push that the device did not get
-	// because Rekku was active on its screen. Only an active device has held
-	// pushes.
+	// held maps device ID -> target ID (agent ID or automation key) -> the push
+	// that the device did not get because Rekku was active on its screen. Only
+	// an active device has held pushes.
 	held map[string]map[string]heldPush
-	// missed maps agent ID -> the waiting push that some devices did not get
-	// because the owner used the Mac, or because Rekku was active on another
-	// device. An active device has no missed pushes.
+	// missed maps target ID (agent ID or automation key) -> the waiting push
+	// that some devices did not get because the owner used the Mac, or because
+	// Rekku was active on another device. An active device has no missed pushes.
 	missed map[string]*missedPush
 	// missedTimer starts the next check of missed, or is nil.
 	missedTimer stopper
@@ -142,23 +145,93 @@ type pushKey struct {
 	kind  pushKind
 }
 
+type pushTarget struct {
+	id         string
+	isAuto     bool
+	title      string
+	body       string
+	agentID    string
+	collapseID string
+	threadID   string
+	agent      protocol.Agent
+}
+
+func isAutoKey(id string) bool {
+	return strings.HasPrefix(id, "auto:")
+}
+
+func autoRunKey(id string) string {
+	rest, ok := strings.CutPrefix(id, "auto:")
+	if !ok {
+		return ""
+	}
+	if i := strings.LastIndexByte(rest, ':'); i >= 0 {
+		return rest[:i]
+	}
+	return ""
+}
+
+func isPushableAutomation(k protocol.AutomationState) bool {
+	return k == protocol.AutomationAsks ||
+		k == protocol.AutomationFailed ||
+		k == protocol.AutomationChanges ||
+		k == protocol.AutomationFinding
+}
+
+func agentTarget(a protocol.Agent) pushTarget {
+	return pushTarget{id: a.Agent, agent: a}
+}
+
+func automationTarget(key string, run protocol.AutomationRun) pushTarget {
+	chatAgent := ""
+	if run.Chat != nil {
+		chatAgent = run.Chat.Agent
+	}
+	body := capRunes(strings.TrimSpace(run.Summary), maxTitleLength)
+	if body == "" {
+		body = "Needs your attention"
+	}
+	return pushTarget{
+		id:         key,
+		isAuto:     true,
+		title:      formatTitle(run.Project, run.Name, ""),
+		body:       body,
+		agentID:    chatAgent,
+		collapseID: "rekku-auto-" + cmp.Or(run.Run, run.Automation),
+		threadID:   formatThreadID(run.Project),
+	}
+}
+
+func (t pushTarget) notification(kind pushKind) Notification {
+	if t.isAuto {
+		return Notification{
+			Title:      t.title,
+			Body:       t.body,
+			Agent:      t.agentID,
+			CollapseID: t.collapseID,
+			ThreadID:   t.threadID,
+		}
+	}
+	return newNotification(kind, t.agent)
+}
+
 type pendingPush struct {
-	seq   uint64
-	kind  pushKind
-	agent protocol.Agent
-	timer stopper
+	seq    uint64
+	kind   pushKind
+	target pushTarget
+	timer  stopper
 	// worked is true if the agent was working before this push and the
 	// pushes that it replaced. Only then can it change into a done push.
 	worked bool
 }
 
 type heldPush struct {
-	kind  pushKind
-	agent protocol.Agent
+	kind   pushKind
+	target pushTarget
 }
 
 type missedPush struct {
-	agent   protocol.Agent
+	target  pushTarget
 	devices map[string]bool // the IDs of the devices that did not get it
 	since   time.Time       // when the first of the devices missed it
 }
@@ -174,7 +247,7 @@ type outgoingKey struct {
 type outgoingPush struct {
 	key      outgoingKey
 	kind     pushKind
-	agent    protocol.Agent
+	target   pushTarget
 	cooldown *cooldown
 	tries    int
 	// timer starts the next try. It is nil while a try runs.
@@ -188,6 +261,7 @@ type outgoingPush struct {
 type cooldown struct {
 	sending int       // how many tries run now
 	last    time.Time // when APNs last accepted a push, or zero
+	agentID string    // chat agent ID for automation pushes
 }
 
 // delivery is one try of a push.
@@ -222,15 +296,16 @@ func NewNotifier(client *Client, store *pair.Store, showsPanel func(deviceID str
 
 func newNotifier(deps notifierDeps) *Notifier {
 	return &Notifier{
-		notifierDeps: deps,
-		prevStatus:   map[string]protocol.AgentStatus{},
-		pending:      map[string]*pendingPush{},
-		outgoing:     map[outgoingKey]*outgoingPush{},
-		cooldowns:    map[pushKey]*cooldown{},
-		lastAudible:  map[string]time.Time{},
-		active:       map[string]bool{},
-		held:         map[string]map[string]heldPush{},
-		missed:       map[string]*missedPush{},
+		notifierDeps:    deps,
+		prevStatus:      map[string]protocol.AgentStatus{},
+		prevAutomations: map[string]bool{},
+		pending:         map[string]*pendingPush{},
+		outgoing:        map[outgoingKey]*outgoingPush{},
+		cooldowns:       map[pushKey]*cooldown{},
+		lastAudible:     map[string]time.Time{},
+		active:          map[string]bool{},
+		held:            map[string]map[string]heldPush{},
+		missed:          map[string]*missedPush{},
 	}
 }
 
@@ -260,7 +335,7 @@ func (n *Notifier) SetDeviceActive(deviceID string, active bool) {
 		for _, m := range n.missed {
 			if m.devices[deviceID] {
 				n.forgetMissedLocked(m, deviceID)
-				n.holdPushLocked(deviceID, heldPush{kind: pushWaiting, agent: m.agent})
+				n.holdPushLocked(deviceID, heldPush{kind: pushWaiting, target: m.target})
 			}
 		}
 		return
@@ -291,27 +366,52 @@ func (n *Notifier) Close() {
 	}
 }
 
-// ResetAgent cancels the pushes of the agent that are not out yet and ends its
-// cooldowns. Call it when the owner acts on the agent from Rekku, so that its
-// next push does not wait.
+// ResetAgent cancels the pushes of the agent (and any automation chat pushes
+// targeting it) that are not out yet and ends its cooldowns. Call it when the
+// owner acts on the agent from Rekku, so that its next push does not wait.
 func (n *Notifier) ResetAgent(agentID string) {
 	if n == nil || agentID == "" {
 		return
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if p, ok := n.pending[agentID]; ok {
-		p.timer.Stop()
-		delete(n.pending, agentID)
+	for id, p := range n.pending {
+		if id == agentID || (p.target.isAuto && p.target.agentID == agentID) {
+			p.timer.Stop()
+			delete(n.pending, id)
+		}
 	}
 	for _, p := range n.outgoing {
-		if p.key.agent == agentID {
+		if p.key.agent == agentID || (p.target.isAuto && p.target.agentID == agentID) {
 			n.dropLocked(p)
 		}
 	}
-	delete(n.missed, agentID)
-	delete(n.cooldowns, pushKey{agent: agentID, kind: pushWaiting})
-	delete(n.cooldowns, pushKey{agent: agentID, kind: pushDone})
+	for id, m := range n.missed {
+		if id == agentID || (m.target.isAuto && m.target.agentID == agentID) {
+			delete(n.missed, id)
+		}
+	}
+	for k, c := range n.cooldowns {
+		if k.agent == agentID || c.agentID == agentID {
+			delete(n.cooldowns, k)
+		}
+	}
+}
+
+// ResetAutomationRun cancels pending, outgoing, missed, held, and cooldown
+// state for the given automation run ID after the owner marks it seen.
+func (n *Notifier) ResetAutomationRun(runID string) {
+	if n == nil || runID == "" {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	prefix := "auto:" + runID + ":"
+	n.pruneLocked(
+		func(id string) bool { return strings.HasPrefix(id, prefix) },
+		func(string, pushKind) bool { return false },
+		func(string) bool { return false },
+	)
 }
 
 // DeviceDisconnected tells the notifier that the last connection of the
@@ -334,7 +434,7 @@ func (n *Notifier) DeviceDisconnected(deviceID string) {
 		return
 	}
 	for id, h := range held {
-		p := n.addOutgoingLocked(outgoingKey{agent: id, device: deviceID}, h.kind, h.agent)
+		p := n.addOutgoingLocked(outgoingKey{agent: id, device: deviceID}, h.kind, h.target)
 		n.tryLaterLocked(p, 0)
 	}
 }
@@ -369,19 +469,20 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 		next[a.Agent] = a.Status
 		prev, known := n.prevStatus[a.Agent]
 		kind, pushes := pushKindOf(a.Status)
+		target := agentTarget(a)
 
 		if m, ok := n.missed[a.Agent]; ok {
-			m.agent = a
+			m.target = target
 		}
 		if p, ok := n.pending[a.Agent]; ok {
 			switch {
 			case kind == p.kind:
-				p.agent = a
+				p.target = target
 			case pushes:
 				p.timer.Stop()
 				delete(n.pending, a.Agent)
 				if kind == pushWaiting || p.worked {
-					n.scheduleLocked(kind, a, p.worked, now)
+					n.scheduleLocked(kind, target, p.worked, now)
 				}
 			default:
 				p.timer.Stop()
@@ -393,34 +494,101 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 		worked := prev == protocol.AgentWorking
 		needsOwner := kind == pushWaiting && known && prev != protocol.AgentWaiting
 		if needsOwner || (kind == pushDone && worked) {
-			n.scheduleLocked(kind, a, worked, now)
+			n.scheduleLocked(kind, target, worked, now)
 		}
 	}
 
+	n.pruneLocked(
+		func(id string) bool { return !isAutoKey(id) },
+		func(id string, kind pushKind) bool { return next[id] == kind.status() },
+		func(id string) bool { _, alive := next[id]; return alive },
+	)
+	n.prevStatus = next
+}
+
+// HandleAutomations inspects the latest automation runs and schedules pushes
+// when a run newly enters asks, failed, changes, or finding while unseen. The
+// first call only seeds the initial snapshot so server startup never blasts
+// pushes.
+func (n *Notifier) HandleAutomations(list []protocol.AutomationRun) {
+	if n == nil {
+		return
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return
+	}
+	now := n.now()
+	next := make(map[string]protocol.AutomationRun, len(list))
+	nextKeys := make(map[string]bool, len(list))
+	liveRuns := make(map[string]bool, len(list))
+	for _, run := range list {
+		runKey := cmp.Or(run.Run, run.Automation)
+		liveRuns[runKey] = true
+		if !isPushableAutomation(run.Kind) || run.Seen {
+			continue
+		}
+		key := "auto:" + runKey + ":" + string(run.Kind)
+		next[key] = run
+		nextKeys[key] = true
+	}
+
+	if !n.seededAutomations {
+		n.prevAutomations = nextKeys
+		n.seededAutomations = true
+		return
+	}
+
+	for _, key := range slices.Sorted(maps.Keys(next)) {
+		run := next[key]
+		target := automationTarget(key, run)
+		if m, ok := n.missed[key]; ok {
+			m.target = target
+		}
+		if p, ok := n.pending[key]; ok {
+			p.target = target
+			continue
+		}
+		if !n.prevAutomations[key] {
+			n.scheduleLocked(pushWaiting, target, false, now)
+		}
+	}
+
+	n.pruneLocked(
+		isAutoKey,
+		func(id string, _ pushKind) bool { return nextKeys[id] },
+		func(id string) bool { return liveRuns[autoRunKey(id)] },
+	)
+	n.prevAutomations = nextKeys
+}
+
+func (n *Notifier) pruneLocked(match func(id string) bool, keepStatus func(id string, kind pushKind) bool, keepCooldown func(id string) bool) {
 	for id, p := range n.pending {
-		if _, alive := next[id]; !alive {
+		if match(id) && !keepStatus(id, p.kind) {
 			p.timer.Stop()
 			delete(n.pending, id)
 		}
 	}
 	for _, p := range n.outgoing {
-		if next[p.key.agent] != p.kind.status() {
+		if match(p.key.agent) && !keepStatus(p.key.agent, p.kind) {
 			n.dropLocked(p)
 		}
 	}
 	for id := range n.missed {
-		if next[id] != protocol.AgentWaiting {
+		if match(id) && !keepStatus(id, pushWaiting) {
 			delete(n.missed, id)
 		}
 	}
 	for k := range n.cooldowns {
-		if _, alive := next[k.agent]; !alive {
+		if match(k.agent) && !keepCooldown(k.agent) {
 			delete(n.cooldowns, k)
 		}
 	}
 	for deviceID, held := range n.held {
 		for id, h := range held {
-			if next[id] != h.kind.status() {
+			if match(id) && !keepStatus(id, h.kind) {
 				delete(held, id)
 			}
 		}
@@ -428,19 +596,25 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 			delete(n.held, deviceID)
 		}
 	}
-	n.prevStatus = next
 }
 
-func (n *Notifier) scheduleLocked(kind pushKind, a protocol.Agent, worked bool, now time.Time) {
-	delay := max(kind.dwell(), n.cooldownLeftLocked(pushKey{agent: a.Agent, kind: kind}, now))
+func (n *Notifier) stillMatchesLocked(id string, kind pushKind) bool {
+	if isAutoKey(id) {
+		return n.prevAutomations[id]
+	}
+	return n.prevStatus[id] == kind.status()
+}
+
+func (n *Notifier) scheduleLocked(kind pushKind, target pushTarget, worked bool, now time.Time) {
+	id := target.id
+	delay := max(kind.dwell(), n.cooldownLeftLocked(pushKey{agent: id, kind: kind}, now))
 
 	n.nextSeq++
 	seq := n.nextSeq
-	id := a.Agent
 	n.pending[id] = &pendingPush{
 		seq:    seq,
 		kind:   kind,
-		agent:  a,
+		target: target,
 		worked: worked,
 		timer: n.afterFunc(delay, func() {
 			n.fire(id, seq)
@@ -499,7 +673,7 @@ func (n *Notifier) fire(id string, seq uint64) {
 		n.mu.Unlock()
 		return
 	}
-	if n.prevStatus[id] != kind.status() {
+	if !n.stillMatchesLocked(id, kind) {
 		delete(n.pending, id)
 		n.mu.Unlock()
 		return
@@ -522,13 +696,13 @@ func (n *Notifier) fire(id string, seq uint64) {
 	for _, d := range devices {
 		switch {
 		case n.active[d.ID]:
-			n.holdPushLocked(d.ID, heldPush{kind: kind, agent: p.agent})
+			n.holdPushLocked(d.ID, heldPush{kind: kind, target: p.target})
 		case wasActive[d.ID]:
 		case len(n.active) == 0 && hasDevice(targets, d.ID):
-			push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, kind, p.agent)
+			push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, kind, p.target)
 			deliveries = append(deliveries, n.startTryLocked(push, d, now))
 		case kind == pushWaiting:
-			n.missLocked(d.ID, p.agent)
+			n.missLocked(d.ID, p.target)
 		}
 	}
 	n.mu.Unlock()
@@ -547,13 +721,13 @@ func hasDevice(devices []pair.Device, id string) bool {
 	return slices.ContainsFunc(devices, func(d pair.Device) bool { return d.ID == id })
 }
 
-// missLocked notes that the device did not get the waiting push of the agent,
+// missLocked notes that the device did not get the waiting push of the target,
 // because the owner uses the Mac, or because Rekku is active on another device.
-func (n *Notifier) missLocked(deviceID string, agent protocol.Agent) {
-	m := n.missed[agent.Agent]
+func (n *Notifier) missLocked(deviceID string, target pushTarget) {
+	m := n.missed[target.id]
 	if m == nil {
-		m = &missedPush{agent: agent, devices: map[string]bool{}, since: n.now()}
-		n.missed[agent.Agent] = m
+		m = &missedPush{target: target, devices: map[string]bool{}, since: n.now()}
+		n.missed[target.id] = m
 	}
 	m.devices[deviceID] = true
 	n.checkMissedLaterLocked()
@@ -562,7 +736,7 @@ func (n *Notifier) missLocked(deviceID string, agent protocol.Agent) {
 func (n *Notifier) forgetMissedLocked(m *missedPush, deviceID string) {
 	delete(m.devices, deviceID)
 	if len(m.devices) == 0 {
-		delete(n.missed, m.agent.Agent)
+		delete(n.missed, m.target.id)
 	}
 }
 
@@ -624,7 +798,7 @@ func (n *Notifier) checkMissed() {
 		for _, d := range targets {
 			if m.devices[d.ID] {
 				n.forgetMissedLocked(m, d.ID)
-				push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, pushWaiting, m.agent)
+				push := n.addOutgoingLocked(outgoingKey{agent: id, device: d.ID}, pushWaiting, m.target)
 				deliveries = append(deliveries, n.startTryLocked(push, d, now))
 			}
 		}
@@ -665,14 +839,14 @@ func (n *Notifier) holdPushLocked(deviceID string, h heldPush) {
 	if n.held[deviceID] == nil {
 		n.held[deviceID] = map[string]heldPush{}
 	}
-	n.held[deviceID][h.agent.Agent] = h
+	n.held[deviceID][h.target.id] = h
 }
 
 // holdLocked holds back an outgoing push, because Rekku is active on the
 // screen of its device.
 func (n *Notifier) holdLocked(p *outgoingPush) {
 	n.dropLocked(p)
-	n.holdPushLocked(p.key.device, heldPush{kind: p.kind, agent: p.agent})
+	n.holdPushLocked(p.key.device, heldPush{kind: p.kind, target: p.target})
 }
 
 func (n *Notifier) dropLocked(p *outgoingPush) {
@@ -682,12 +856,17 @@ func (n *Notifier) dropLocked(p *outgoingPush) {
 	delete(n.outgoing, p.key)
 }
 
-func (n *Notifier) addOutgoingLocked(key outgoingKey, kind pushKind, agent protocol.Agent) *outgoingPush {
+func (n *Notifier) addOutgoingLocked(key outgoingKey, kind pushKind, target pushTarget) *outgoingPush {
 	k := pushKey{agent: key.agent, kind: kind}
-	if n.cooldowns[k] == nil {
-		n.cooldowns[k] = &cooldown{}
+	c := n.cooldowns[k]
+	if c == nil {
+		c = &cooldown{}
+		n.cooldowns[k] = c
 	}
-	p := &outgoingPush{key: key, kind: kind, agent: agent, cooldown: n.cooldowns[k]}
+	if target.isAuto && target.agentID != "" {
+		c.agentID = target.agentID
+	}
+	p := &outgoingPush{key: key, kind: kind, target: target, cooldown: c}
 	n.outgoing[key] = p
 	return p
 }
@@ -722,7 +901,7 @@ func (n *Notifier) try(p *outgoingPush) {
 	case len(targets) == 0:
 		n.dropLocked(p)
 		if len(device) > 0 && p.kind == pushWaiting {
-			n.missLocked(p.key.device, p.agent)
+			n.missLocked(p.key.device, p.target)
 		}
 		n.mu.Unlock()
 		return
@@ -773,7 +952,7 @@ func (n *Notifier) startTryLocked(p *outgoingPush, d pair.Device, now time.Time)
 	p.tries++
 	p.cooldown.sending++
 	maps.DeleteFunc(n.lastAudible, func(_ string, last time.Time) bool { return timeLeft(last, now, soundCooldown) == 0 })
-	notif := newNotification(p.kind, p.agent)
+	notif := p.target.notification(p.kind)
 	_, heard := n.lastAudible[d.APNs.Token]
 	notif.Silent = p.kind.silent() || heard
 	if !notif.Silent {
@@ -781,125 +960,4 @@ func (n *Notifier) startTryLocked(p *outgoingPush, d pair.Device, now time.Time)
 		n.lastAudible[d.APNs.Token] = now
 	}
 	return delivery{push: p, device: d, notif: notif, at: now}
-}
-
-func newNotification(kind pushKind, agent protocol.Agent) Notification {
-	return Notification{
-		Title:      formatTitle(agent.Project, agent.Worktree, agent.Branch),
-		Body:       formatBody(kind, agent),
-		Agent:      agent.Agent,
-		CollapseID: "rekku-" + agent.Agent,
-		ThreadID:   formatThreadID(agent.Project),
-		Passive:    kind == pushDone,
-	}
-}
-
-type tokenKey struct {
-	token   string
-	sandbox bool
-}
-
-// deduplicateDevices returns devices with non-empty APNs tokens, keeping only
-// the most recently active record when multiple paired entries share the same
-// APNs token and environment.
-func deduplicateDevices(devices []pair.Device) []pair.Device {
-	byToken := make(map[tokenKey]int, len(devices))
-	out := make([]pair.Device, 0, len(devices))
-	for _, d := range devices {
-		if d.APNs.Token == "" {
-			continue
-		}
-		k := tokenKey{token: d.APNs.Token, sandbox: d.APNs.Sandbox}
-		if idx, exists := byToken[k]; exists {
-			if newerDevice(d, out[idx]) {
-				out[idx] = d
-			}
-			continue
-		}
-		byToken[k] = len(out)
-		out = append(out, d)
-	}
-	return out
-}
-
-func newerDevice(a, b pair.Device) bool {
-	if !a.LastSeen.Equal(b.LastSeen) {
-		return a.LastSeen.After(b.LastSeen)
-	}
-	if !a.PairedAt.Equal(b.PairedAt) {
-		return a.PairedAt.After(b.PairedAt)
-	}
-	return true
-}
-
-func formatThreadID(project string) string {
-	project = strings.TrimSpace(project)
-	if project != "" {
-		return project
-	}
-	return "rekku"
-}
-
-func formatTitle(project, worktree, branch string) string {
-	project = strings.TrimSpace(project)
-	worktree = strings.TrimSpace(worktree)
-	branch = strings.TrimSpace(branch)
-
-	secondary := ""
-	switch {
-	case worktree != "" && !strings.EqualFold(worktree, project):
-		secondary = worktree
-	case branch != "" && !strings.EqualFold(branch, project):
-		secondary = branch
-	}
-
-	switch {
-	case project != "" && secondary != "":
-		return project + " · " + secondary
-	case project != "":
-		return project
-	case secondary != "":
-		return secondary
-	default:
-		return "Rekku"
-	}
-}
-
-func formatBody(kind pushKind, a protocol.Agent) string {
-	title := strings.TrimSpace(a.Title)
-	redundant := title == "" ||
-		strings.EqualFold(title, strings.TrimSpace(a.Project)) ||
-		strings.EqualFold(title, strings.TrimSpace(a.Worktree)) ||
-		strings.EqualFold(title, strings.TrimSpace(a.Branch))
-	if r := []rune(title); len(r) > maxTitleLength {
-		title = string(r[:maxTitleLength-1]) + "…"
-	}
-
-	if kind != pushWaiting {
-		if redundant {
-			return "Finished"
-		}
-		return "Done: " + title
-	}
-	text, ok := waitingBodies[a.Reason]
-	switch {
-	case !ok && redundant:
-		return "Waiting for your input"
-	case !ok:
-		return "Needs your input: " + title
-	case redundant:
-		return text
-	default:
-		return text + ": " + title
-	}
-}
-
-var waitingBodies = map[protocol.AgentReason]string{
-	protocol.ReasonApproval:     "Needs your approval",
-	protocol.ReasonQuestion:     "Has a question",
-	protocol.ReasonTurnFailed:   "The last turn failed",
-	protocol.ReasonRunLost:      "Stopped unexpectedly",
-	protocol.ReasonRateLimited:  "Rate limit reached",
-	protocol.ReasonSignedOut:    "Needs a new sign-in",
-	protocol.ReasonSetupStopped: "The setup stopped",
 }

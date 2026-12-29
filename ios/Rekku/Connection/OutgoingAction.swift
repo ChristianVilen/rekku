@@ -7,12 +7,13 @@ enum OutgoingAction: Equatable, Sendable {
   case agent(AgentID, ActionContent)
   case newAgent(NewAgentRequest)
   case setup(SetupAction)
+  case markAutomationSeen(run: AutomationRunID)
 
   /// The agent in whose chat the action belongs.
   var agent: AgentID? {
     switch self {
     case .agent(let agent, _): agent
-    case .newAgent: nil
+    case .newAgent, .markAutomationSeen: nil
     case .setup(let action): action.agent
     }
   }
@@ -27,7 +28,7 @@ enum OutgoingAction: Equatable, Sendable {
   var isListAction: Bool {
     switch self {
     case .agent(_, let content): content.isListAction
-    case .newAgent: false
+    case .newAgent, .markAutomationSeen: false
     case .setup(let action): action.agent == nil
     }
   }
@@ -42,6 +43,7 @@ enum OutgoingAction: Equatable, Sendable {
     case .agent(_, let content): content.agentTitle
     case .newAgent(let request): request.projectName
     case .setup(let action): action.title
+    case .markAutomationSeen: nil
     }
   }
 
@@ -52,6 +54,8 @@ enum OutgoingAction: Equatable, Sendable {
       agent == otherAgent && content.replacesFailure(of: otherContent)
     case (.setup(let action), .setup(let otherAction)):
       action.setup == otherAction.setup
+    case (.markAutomationSeen(let run), .markAutomationSeen(let otherRun)):
+      run == otherRun
     default: false
     }
   }
@@ -61,7 +65,7 @@ enum OutgoingAction: Equatable, Sendable {
     switch self {
     case .agent(_, let content): content.ownContent
     case .newAgent(let request): request.prompt
-    case .setup: nil
+    case .setup, .markAutomationSeen: nil
     }
   }
 
@@ -70,7 +74,7 @@ enum OutgoingAction: Equatable, Sendable {
     switch self {
     case .agent(_, let content): content.canTryAgain
     // The card of the setup has the button, and it knows the attempt that runs now.
-    case .newAgent, .setup: false
+    case .newAgent, .setup, .markAutomationSeen: false
     }
   }
 
@@ -80,6 +84,7 @@ enum OutgoingAction: Equatable, Sendable {
     case .agent(_, let content): content.summary
     case .newAgent: String(localized: "New agent")
     case .setup(let action): action.summary
+    case .markAutomationSeen: String(localized: "Mark as read")
     }
   }
 
@@ -92,6 +97,8 @@ enum OutgoingAction: Equatable, Sendable {
         SetupChange(
           id: id, action: action, setup: change.setup, attempt: change.attempt,
           operation: change.operation))
+    case .markAutomationSeen(let run):
+      .markAutomationSeen(MarkAutomationSeen(id: id, action: action, run: run))
     }
   }
 }

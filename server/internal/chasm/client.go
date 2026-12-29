@@ -49,11 +49,12 @@ type Config struct {
 	// empty, the client uses the one of Chasm.
 	DataDir string
 	// These get each change, one at a time and in order.
-	OnState    func(protocol.Chasm)
-	OnAgents   func([]protocol.Agent)
-	OnProjects func([]protocol.Project)
-	OnSetups   func([]protocol.Setup)
-	OnUsage    func([]protocol.UsagePlan)
+	OnState       func(protocol.Chasm)
+	OnAgents      func([]protocol.Agent)
+	OnProjects    func([]protocol.Project)
+	OnSetups      func([]protocol.Setup)
+	OnAutomations func([]protocol.AutomationRun)
+	OnUsage       func([]protocol.UsagePlan)
 }
 
 // Client is the connection to Chasm. It runs one bridge process, and starts
@@ -74,14 +75,15 @@ type Client struct {
 	mu    sync.Mutex
 	state protocol.Chasm
 	index *index
-	// agents, projects, setups, and usage are what the callbacks got last.
-	// listed is true after the first time.
-	agents   []protocol.Agent
-	projects []protocol.Project
-	setups   []protocol.Setup
-	usage    []protocol.UsagePlan
-	listed   bool
-	proc     *process // nil while no bridge runs
+	// agents, projects, setups, automations, and usage are what the callbacks
+	// got last. listed is true after the first time.
+	agents      []protocol.Agent
+	projects    []protocol.Project
+	setups      []protocol.Setup
+	automations []protocol.AutomationRun
+	usage       []protocol.UsagePlan
+	listed      bool
+	proc        *process // nil while no bridge runs
 	// lastID is the last ID of a subscription or a fetch. The next process
 	// goes on from it, so that no ID is used two times.
 	lastID   uint32
@@ -362,6 +364,9 @@ func (c *Client) updateLocked() []func() {
 	first := !c.listed
 	c.listed = true
 	var calls []func()
+	// Publish automations before agents so PanelScheduler has both snapshots
+	// when HandleAgents seeds the initial Live Activity state.
+	calls = appendNew(calls, first, &c.automations, c.index.automationsList(), c.cfg.OnAutomations)
 	calls = appendNew(calls, first, &c.agents, c.index.agents(), c.cfg.OnAgents)
 	calls = appendNew(calls, first, &c.projects, c.index.listProjects(), c.cfg.OnProjects)
 	calls = appendNew(calls, first, &c.setups, c.index.setups(), c.cfg.OnSetups)
@@ -492,7 +497,7 @@ func (c *Client) readyLocked(agent string) error {
 // actionReadyLocked is readyLocked for the target of an action.
 func (c *Client) actionReadyLocked(p *pending) error {
 	switch {
-	case p.on == onSetup:
+	case p.on == onSetup, p.on == onAutomation:
 		return c.connectedLocked()
 	case p.on == onProject:
 		if err := c.connectedLocked(); err != nil {
@@ -549,8 +554,8 @@ func (c *Client) unsubscribeLocked(id uint32) {
 	c.proc.send(Unsubscribe(id))
 }
 
-// Act runs an action of the phone and waits for its result. msg is one of the
-// messages under "Actions" in PROTOCOL.md. An error for the phone is an *Error.
+// Act runs an action of the phone and waits for its result. An error for the
+// phone is an *Error.
 func (c *Client) Act(ctx context.Context, msg protocol.ClientMessage) error {
 	ctx, cancel := context.WithTimeout(ctx, c.answerTimeout)
 	defer cancel()

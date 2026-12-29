@@ -89,6 +89,9 @@ struct ChatControls: View {
             isDictating: dictator.isActive, onSend: sendWithImages)
         }
         ComposeGestureHUD(feedback: gestureFeedback)
+        if let agent, chat.turn == nil, request == nil {
+          UsageLimitBanner(agent: agent)
+        }
         if let agent, allowsQuickPrompts {
           QuickPromptsOverlay(
             agent: agent, isEnabled: canPrompt, showsQuickPrompts: $showsQuickPrompts,
@@ -162,6 +165,54 @@ struct ChatControls: View {
 enum ChatLayout {
   /// Wider lines are hard to read on iPad.
   static let maxWidth: CGFloat = 760
+}
+
+private struct UsageLimitBanner: View {
+  let agent: Agent
+
+  private var showsBanner: Bool {
+    agent.usageLimit != nil || (agent.status == .waiting && agent.reason == .rateLimited)
+  }
+
+  var body: some View {
+    if showsBanner {
+      let now = Date.now
+      let dates = agent.usageLimitRefreshDates(now: now)
+      if !dates.isEmpty {
+        TimelineView(.explicit(dates)) { context in
+          banner(now: context.date)
+        }
+      } else {
+        banner(now: now)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func banner(now: Date) -> some View {
+    if let text = agent.usageLimitBannerText(now: now) {
+      let isWaiting = agent.status == .waiting
+      HStack(spacing: 8) {
+        Image(systemName: "clock")
+          .foregroundStyle(isWaiting ? Theme.waiting : Theme.muted)
+          .accessibilityHidden(true)
+        Text(text)
+          .foregroundStyle(isWaiting ? Theme.waiting : Theme.muted)
+          .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .font(.footnote)
+      .padding(.horizontal, 12)
+      .padding(.vertical, 9)
+      .background(Theme.panel, in: .rect(cornerRadius: 12))
+      .overlay {
+        RoundedRectangle(cornerRadius: 12)
+          .strokeBorder(isWaiting ? Theme.waiting.opacity(0.45) : Theme.border, lineWidth: 1)
+          .allowsHitTesting(false)
+      }
+      .padding(.bottom, 8)
+      .accessibilityElement(children: .combine)
+    }
+  }
 }
 
 /// The failed actions and the queued prompts. Many of them scroll, so that the chat and the

@@ -210,3 +210,17 @@ func TestImagesNeedAToken(t *testing.T) {
 		t.Errorf("download = %d", res.StatusCode)
 	}
 }
+
+func TestImageErrorChasmUnavailableReturns503(t *testing.T) {
+	rec := httptest.NewRecorder()
+	writeImageError(rec, &chasm.Error{Code: protocol.ErrorChasmUnavailable, Message: "The connection to Chasm was lost."})
+	res := rec.Result()
+	defer res.Body.Close()
+	var got protocol.HTTPError
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if res.StatusCode != http.StatusServiceUnavailable || got.Code != protocol.ErrorChasmUnavailable || got.Message == "" {
+		t.Errorf("answer = %d %+v, want 503 %s", res.StatusCode, got, protocol.ErrorChasmUnavailable)
+	}
+}

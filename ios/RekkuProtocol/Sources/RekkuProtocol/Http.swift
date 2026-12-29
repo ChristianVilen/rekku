@@ -38,21 +38,24 @@ public struct PairError: Codable, Equatable, Sendable {
 public typealias ImageError = PairError
 
 /// One image that the Mac has. It is the `200` answer of `POST /v1/images`, and it is in the
-/// `images` of a prompt.
+/// `images` of a prompt or tool item.
 public struct ChatImage: Codable, Hashable, Identifiable, Sendable {
-  /// The SHA-256 of the file, so the content of an ID never changes.
+  /// The SHA-256 of the uploaded file for prompt images, or a deterministic hash of the tool image
+  /// reference for tool items.
   public var image: ImageID
-  public var type: ImageType
+  public var type: ImageType?
   /// In pixels.
   public var width: Int
   /// In pixels.
   public var height: Int
   /// The size of the file.
-  public var bytes: Int
+  public var bytes: Int?
 
   public var id: ImageID { image }
 
-  public init(image: ImageID, type: ImageType, width: Int, height: Int, bytes: Int) {
+  public init(
+    image: ImageID, type: ImageType? = nil, width: Int, height: Int, bytes: Int? = nil
+  ) {
     self.image = image
     self.type = type
     self.width = width

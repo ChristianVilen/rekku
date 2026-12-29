@@ -19,21 +19,23 @@
     static let unknownReasonAgent = AgentID(rawValue: "a-valve")
     /// The only agent of its project.
     static let onlyAgent = AgentID(rawValue: "a-blog")
+    static let automationAsksAgent = AgentID(rawValue: "a-auto-deps")
 
     static func makeAgents() -> [Agent] {
       let now = Int(Date.now.timeIntervalSince1970)
       func agent(
         _ id: AgentID, _ project: String, _ branch: String, _ status: AgentStatus,
-        _ reason: AgentReason? = nil, minutes: Int, title: String?,
+        _ reason: AgentReason? = nil, openRequest: String? = nil, minutes: Int, title: String?,
         kind: AgentKind = .claude, uncommitted: Bool = false, commits: Int? = nil,
-        added: Int? = nil, deleted: Int? = nil, subagents: [Subagent]? = nil
+        added: Int? = nil, deleted: Int? = nil, subagents: [Subagent]? = nil,
+        usageLimit: UsageLimit? = nil
       ) -> Agent {
         Agent(
           agent: id, project: project, worktree: branch, branch: branch, status: status,
-          reason: reason, since: now - minutes * 60, title: title, kind: kind,
-          model: kind == .agy ? "Gemini" : "Claude Opus", uncommitted: uncommitted,
+          reason: reason, openRequest: openRequest, since: now - minutes * 60, title: title,
+          kind: kind, model: kind == .agy ? "Gemini" : "Claude Opus", uncommitted: uncommitted,
           commits: commits, main: branch == "main", added: added, deleted: deleted,
-          subagents: subagents, previews: previews[id])
+          subagents: subagents, previews: previews[id], usageLimit: usageLimit)
       }
       return [
         agent(
@@ -45,9 +47,11 @@
           ]),
         agent(
           longChatAgent, "weather-app", "main", .idle, minutes: 190,
-          title: "Questions about the code", uncommitted: true, added: 114, deleted: 31),
+          title: "Questions about the code", uncommitted: true, added: 114, deleted: 31,
+          usageLimit: UsageLimit(resetsAt: now + 90 * 60, continues: true)),
         agent(
-          approvalAgent, "weather-app", "fix-login", .waiting, .approval, minutes: 2,
+          approvalAgent, "weather-app", "fix-login", .waiting, .approval,
+          openRequest: "Run swift test --filter Login?", minutes: 2,
           title: "Fix the login that fails after a restart of the phone or an update of the app",
           uncommitted: true, commits: 3, added: 42, deleted: 8),
         agent(
@@ -76,7 +80,8 @@
           title: "Write a nightly backup"),
         agent(
           limitedAgent, "garden", "soil-sensor", .waiting, .rateLimited, minutes: 80,
-          title: nil, kind: .agy),
+          title: nil, kind: .agy,
+          usageLimit: UsageLimit(resetsAt: now + 90 * 60, continues: false)),
         agent(
           signedOutAgent, "garden", "water-timer", .waiting, .signedOut, minutes: 100,
           title: "Set the water timer"),
@@ -87,6 +92,53 @@
           setupStoppedAgent, "garden", "harvest", .waiting, .setupStopped, minutes: 3, title: nil),
         agent(
           onlyAgent, "travel-blog", "main", .idle, minutes: 4000, title: "Sort the photos by day"),
+      ]
+    }
+
+    static func makeAutomations() -> [AutomationRun] {
+      let now = Int(Date.now.timeIntervalSince1970)
+      let asksChat = Agent(
+        agent: automationAsksAgent, project: "weather-app",
+        projectId: ProjectID(rawValue: "p-weather-app"), profile: workProfile,
+        worktree: "auto-deps", branch: "chore/dependency-audit", status: .waiting,
+        reason: .approval, openRequest: "Run swift package update?", since: now - 5 * 60,
+        title: "Dependency audit", kind: .claude, model: "Claude Opus")
+      return [
+        AutomationRun(
+          automation: AutomationID(rawValue: "auto-deps"),
+          run: AutomationRunID(rawValue: "run-deps-1"),
+          name: "Dependency audit", project: "weather-app",
+          projectId: ProjectID(rawValue: "p-weather-app"), profile: workProfile,
+          kind: .asks, summary: "Run swift package update?", at: now - 5 * 60, seen: false,
+          chat: asksChat),
+        AutomationRun(
+          automation: AutomationID(rawValue: "auto-nightly"),
+          run: AutomationRunID(rawValue: "run-nightly-1"),
+          name: "Nightly build", project: "notes-server",
+          projectId: ProjectID(rawValue: "p-notes-server"), profile: workProfile,
+          kind: .failed, summary: "Exit code 1 during integration tests",
+          detail: """
+            $ go test -race ./internal/sync/...
+            --- FAIL: TestOfflineConflictMerge (1.42s)
+                merge_test.go:88: expected revision 4, got 3
+                merge_test.go:91: missing tombstone for note "n-104"
+            FAIL
+            FAIL    notes-server/internal/sync    2.184s
+            """,
+          at: now - 42 * 60, seen: false),
+        AutomationRun(
+          automation: AutomationID(rawValue: "auto-links"),
+          run: AutomationRunID(rawValue: "run-links-1"),
+          name: "Broken link check", project: "travel-blog",
+          projectId: ProjectID(rawValue: "p-travel-blog"), profile: personalProfile,
+          kind: .finding, summary: "2 dead external links in posts/2026-04-oulu.md",
+          detail: """
+            Checked 48 external links across 12 posts.
+
+            - posts/2026-04-oulu.md:19 — https://ferry.example.org/timetable (404 Not Found)
+            - posts/2026-04-oulu.md:64 — https://museum.example.org/hours (503 Service Unavailable)
+            """,
+          at: now - 2 * 3600, seen: false),
       ]
     }
 
@@ -146,22 +198,47 @@
     // MARK: - Chats
 
     static func makeChats() -> [AgentID: Conversation] {
-      let chats = [
-        chat(
-          approvalAgent,
-          [
-            (.prompt, "The login fails after I restart the app. Please fix it."),
-            (.reasoning, "Looking for the place that stores the session"),
-            (.tool, "Read SessionStore.swift"),
-            (.reply, "The session is saved, but never read at the start. I want to run the tests."),
+      var approvalChat = chat(
+        approvalAgent,
+        [
+          (.prompt, "The login fails after I restart the app. Please fix it."),
+          (.reasoning, "Looking for the place that stores the session"),
+          (.tool, "Read SessionStore.swift"),
+          (.tool, "Captured screenshot of LoginScreen"),
+          (.reply, "The session is saved, but never read at the start. I want to run the tests."),
+        ],
+        request: OpenRequest(
+          request: RequestID(rawValue: "r-tests"), kind: .approval, title: "Run a command",
+          sections: [
+            DetailSection(title: "Command", format: .code, text: "swift test --filter Login"),
+            DetailSection(format: .markdown, text: "Runs the tests of the **login**."),
           ],
-          request: OpenRequest(
-            request: RequestID(rawValue: "r-tests"), kind: .approval, title: "Run a command",
-            sections: [
-              DetailSection(title: "Command", format: .code, text: "swift test --filter Login"),
-              DetailSection(format: .markdown, text: "Runs the tests of the **login**."),
-            ],
-            always: "swift test", takesReason: true)),
+          always: "swift test", takesReason: true))
+      approvalChat.items[3].images = [DemoImages.toolPreview]
+
+      let automationAsksChat = chat(
+        automationAsksAgent,
+        [
+          (.prompt, "Audit Swift package dependencies for security advisories."),
+          (.tool, "Read Package.resolved"),
+          (
+            .reply,
+            "Found one minor security update in `swift-nio` (2.78.0 → 2.78.2). I can update "
+              + "`Package.resolved` and run the test suite."
+          ),
+        ],
+        request: OpenRequest(
+          request: RequestID(rawValue: "r-auto-deps"), kind: .approval, title: "Run a command",
+          sections: [
+            DetailSection(title: "Command", format: .code, text: "swift package update"),
+            DetailSection(
+              format: .markdown, text: "Updates `Package.resolved` to the patched versions."),
+          ],
+          always: "swift package update", takesReason: true))
+
+      let chats = [
+        approvalChat,
+        automationAsksChat,
         chat(
           questionAgent,
           [

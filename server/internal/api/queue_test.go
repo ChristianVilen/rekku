@@ -34,6 +34,8 @@ func TestWriteQueuePriorityAndOrder(t *testing.T) {
 	q.setAwake([]byte("awake-new"))
 	q.setUsage([]byte("usage-old"))
 	q.setUsage([]byte("usage-new"))
+	q.setAutomations([]byte("automations-old"))
+	q.setAutomations([]byte("automations-new"))
 	q.setAgents([]byte("agents-old"))
 	q.setSetups([]byte("setups-old"))
 	q.setSetups([]byte("setups-new"))
@@ -48,8 +50,8 @@ func TestWriteQueuePriorityAndOrder(t *testing.T) {
 		}
 	}
 
-	got := dequeueAll(t, q, 11)
-	want := []string{"ok-1", "error-1", "chasm-new", "agents-new", "projects-new", "setups-new", "usage-new", "awake-new", "chat-1", "chat-2", "chat-3"}
+	got := dequeueAll(t, q, 12)
+	want := []string{"ok-1", "error-1", "chasm-new", "agents-new", "projects-new", "setups-new", "automations-new", "usage-new", "awake-new", "chat-1", "chat-2", "chat-3"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("dequeue order = %v, want %v", got, want)
 	}

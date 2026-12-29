@@ -16,17 +16,69 @@ extension Agent {
 
   /// Why a waiting agent needs the owner. `nil` when the agent does not wait.
   var reasonText: String? {
+    reasonText(now: .now)
+  }
+
+  func reasonText(now: Date, calendar: Calendar = .current) -> String? {
     guard status == .waiting else { return nil }
+    if let open = openRequest?.trimmingCharacters(in: .whitespacesAndNewlines), !open.isEmpty {
+      return open
+    }
     return switch reason {
     case .approval: "Wants approval"
     case .question: "Asked a question"
     case .turnFailed: "The last turn failed"
     case .runLost: "The agent stopped"
-    case .rateLimited: "Rate limit reached"
+    case .rateLimited: usageLimitRowText(now: now, calendar: calendar) ?? "Usage limit"
     case .signedOut: "Sign in again on the Mac"
     case .setupStopped: "Setup stopped"
     case .other, .unknown, nil: "Needs you on the Mac"
     }
+  }
+
+  func usageLimitRowText(now: Date, calendar: Calendar = .current) -> String? {
+    let isRateLimitedWaiting = status == .waiting && reason == .rateLimited
+    let hasIdleLimit = status != .waiting && status != .working && usageLimit != nil
+    guard isRateLimitedWaiting || hasIdleLimit else { return nil }
+    guard let resetsAt = usageLimit?.resetsAtDate else { return "Usage limit" }
+    if resetsAt > now {
+      return
+        "Usage limit · resets \(Self.usageLimitTimeText(resetsAt, now: now, calendar: calendar))"
+    }
+    if isRateLimitedWaiting {
+      return "Usage limit reset · send a message to continue"
+    }
+    return usageLimit?.continues == true ? "Usage limit reset · continuing" : "Usage limit reset"
+  }
+
+  /// The schedule for `TimelineView(.explicit(_:))`: `now` for the initial render, midnight of
+  /// `resetsAt`'s day (when `resetsAt` is on a later day), and `resetsAt` itself. Empty once
+  /// `resetsAt` has passed.
+  func usageLimitRefreshDates(now: Date, calendar: Calendar = .current) -> [Date] {
+    guard let resetsAt = usageLimit?.resetsAtDate, resetsAt > now else { return [] }
+    let resetDayStart = calendar.startOfDay(for: resetsAt)
+    var dates = [now]
+    if !calendar.isDate(resetsAt, inSameDayAs: now), resetDayStart > now, resetDayStart < resetsAt {
+      dates.append(resetDayStart)
+    }
+    dates.append(resetsAt)
+    return dates
+  }
+
+  func usageLimitBannerText(now: Date, calendar: Calendar = .current) -> String? {
+    guard let text = usageLimitRowText(now: now, calendar: calendar) else { return nil }
+    if let limit = usageLimit, limit.continues, let resetsAt = limit.resetsAtDate, resetsAt > now {
+      return "\(text), then continues by itself"
+    }
+    return text
+  }
+
+  static func usageLimitTimeText(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+    let time = Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone).hour().minute()
+    if calendar.isDate(date, inSameDayAs: now) {
+      return date.formatted(time)
+    }
+    return date.formatted(time.month(.abbreviated).day())
   }
 
   /// Why the owner cannot archive the agent now, as in Chasm. The server can still refuse it for

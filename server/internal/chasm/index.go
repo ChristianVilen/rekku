@@ -4,16 +4,21 @@ import (
 	"cmp"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"rekku/internal/protocol"
 )
 
+const keptToolImages = 1024
+
 // index holds the rows of Chasm's Index topic that make the agent list.
 type index struct {
-	log       *onceLog
-	sessions  map[string]session
-	projects  map[string]project
-	worktrees map[worktreeKey]worktree
+	log         *onceLog
+	sessions    map[string]session
+	projects    map[string]project
+	worktrees   map[worktreeKey]worktree
+	profiles    map[string]profileRow
+	automations map[string]automationRow
 	// phase says whether chasmd takes actions. The Welcome of a connection
 	// gives the first value, and the Daemon row each change.
 	phase variant
@@ -34,6 +39,23 @@ type index struct {
 	// such an agent, so both stay when the rows go.
 	phoneActions *recent[struct{}]
 	startedBy    *recent[string]
+	toolImages   *recent[toolImageRef]
+}
+
+type profileRow struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Color string `json:"color"`
+}
+
+type automationRunRef struct {
+	Automation string `json:"automation"`
+	Run        string `json:"run"`
+}
+
+type chasmUsageLimit struct {
+	ResetsAtMs int64 `json:"resets_at_ms"`
+	Continues  bool  `json:"continues"`
 }
 
 type session struct {
@@ -41,14 +63,19 @@ type session struct {
 	ID  string `json:"id"`
 	Cwd string `json:"cwd"`
 	// Parent is the ID of the agent that started this one.
-	Parent    string       `json:"parent"`
-	Role      variant      `json:"role"`
-	Project   string       `json:"project"`
-	Worktree  *worktreeKey `json:"worktree"`
-	Title     string       `json:"title"`
-	Status    variant      `json:"status"`
-	Clock     variant      `json:"clock"`
-	Attention *attention   `json:"effective_attention"`
+	Parent      string            `json:"parent"`
+	SideChatOf  *string           `json:"side_chat_of"`
+	Role        variant           `json:"role"`
+	RunOf       *automationRunRef `json:"run_of"`
+	Project     string            `json:"project"`
+	Profile     string            `json:"profile"`
+	Worktree    *worktreeKey      `json:"worktree"`
+	Title       string            `json:"title"`
+	Status      variant           `json:"status"`
+	Clock       variant           `json:"clock"`
+	Attention   *attention        `json:"effective_attention"`
+	OpenRequest string            `json:"open_request"`
+	UsageLimit  *chasmUsageLimit  `json:"usage_limit"`
 	// Unseen means that the last turn has something that the owner has not
 	// read.
 	Unseen bool `json:"unseen"`
@@ -75,6 +102,7 @@ type project struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Renamed string `json:"renamed"`
+	Profile string `json:"profile"`
 	// Root is the main checkout, or the folder of a project without git.
 	Root         string `json:"root"`
 	CommonGitDir string `json:"common_git_dir"`
@@ -113,6 +141,7 @@ func newIndex(log *onceLog) *index {
 	x := &index{
 		log: log, workspace: newWorkspace(log), jobs: newJobs(log),
 		phoneActions: newRecent[struct{}](keptActions), startedBy: newRecent[string](keptActions),
+		toolImages: newRecent[toolImageRef](keptToolImages),
 	}
 	x.clear()
 	return x
@@ -122,6 +151,8 @@ func (x *index) clear() {
 	x.sessions = map[string]session{}
 	x.projects = map[string]project{}
 	x.worktrees = map[worktreeKey]worktree{}
+	x.profiles = map[string]profileRow{}
+	x.automations = map[string]automationRow{}
 	x.ops = map[string]worktreeOp{}
 	x.usage = []protocol.UsagePlan{}
 }
@@ -202,8 +233,9 @@ func (x *index) upsert(row variant) bool {
 		x.worktrees[w.worktreeKey] = w
 	case "Daemon":
 		var d struct {
-			Phase variant        `json:"phase"`
-			Usage []harnessUsage `json:"usage"`
+			Phase    variant        `json:"phase"`
+			Usage    []harnessUsage `json:"usage"`
+			Profiles []profileRow   `json:"profiles"`
 		}
 		if decode(row.body, &d) != nil || d.Phase.name == "" {
 			x.log.skip("index row", row.name)
@@ -211,9 +243,23 @@ func (x *index) upsert(row variant) bool {
 		}
 		x.phase = d.Phase // It is not a part of the lists.
 		usage := usagePlans(d.Usage, x.log)
-		changed := !reflect.DeepEqual(x.usage, usage)
+		profiles := make(map[string]profileRow, len(d.Profiles))
+		for _, p := range d.Profiles {
+			if p.ID != "" {
+				profiles[p.ID] = p
+			}
+		}
+		changed := !reflect.DeepEqual(x.usage, usage) || !reflect.DeepEqual(x.profiles, profiles)
 		x.usage = usage
+		x.profiles = profiles
 		return changed
+	case "Automation":
+		var a automationRow
+		if decode(row.body, &a) != nil || a.ID == "" {
+			x.log.skip("index row", row.name)
+			return false
+		}
+		x.automations[a.ID] = a
 	case "WorktreeOp":
 		var o worktreeOp
 		if decode(row.body, &o) != nil || o.ID == "" {
@@ -251,6 +297,8 @@ func (x *index) remove(key variant) bool {
 		delete(x.projects, id.ID)
 	case "Worktree":
 		delete(x.worktrees, id.worktreeKey)
+	case "Automation":
+		delete(x.automations, id.ID)
 	case "WorktreeOp":
 		delete(x.ops, id.ID)
 	default:
@@ -264,22 +312,35 @@ var harnessKinds = map[string]protocol.AgentKind{
 	agyHarness:    protocol.KindAgy,
 }
 
-// ordinary reports whether s is a regular chat, not a side chat or an
-// automation run. Chasm leaves out role when it is Ordinary.
-func (s session) ordinary() bool {
-	return s.Role.name == "" || s.Role.name == "Ordinary"
-}
-
-// forPhone reports whether s is an agent that the phone can show, archived or
-// not.
-func (s session) forPhone() bool {
+func (s session) isOrdinary() bool {
 	_, known := harnessKinds[s.Harness]
-	return known && s.ordinary()
+	return known && s.SideChatOf == nil && (s.Role.name == "" || s.Role.name == "Ordinary")
 }
 
-// shown reports whether s belongs in the agent list.
+// forChat includes automation run chats in addition to ordinary sessions,
+// excluding side chats.
+func (s session) forChat() bool {
+	_, known := harnessKinds[s.Harness]
+	return known && s.SideChatOf == nil && s.Role.name != "SideChat"
+}
+
 func (s session) shown() bool {
-	return s.forPhone() && s.Disposition.name != "Archived"
+	return s.isOrdinary() && s.Disposition.name != "Archived"
+}
+
+func (s session) shownForChat() bool {
+	return s.forChat() && s.Disposition.name != "Archived"
+}
+
+func (x *index) profileOf(id string) *protocol.Profile {
+	if len(x.profiles) <= 1 || id == "" {
+		return nil
+	}
+	p, ok := x.profiles[id]
+	if !ok {
+		return nil
+	}
+	return &protocol.Profile{Label: p.Label, Color: p.Color}
 }
 
 // snooze reports whether the owner snoozed s, and until when. The time is nil
@@ -308,12 +369,12 @@ func (s session) snooze() (snoozed bool, until *int64, untilWoken bool) {
 
 // hasOrArchived is has, but also for an archived agent.
 func (x *index) hasOrArchived(agent string) bool {
-	return x.sessions[agent].forPhone()
+	return x.sessions[agent].forChat()
 }
 
 func (x *index) has(agent string) bool {
 	s, ok := x.sessions[agent]
-	return ok && s.shown()
+	return ok && s.shownForChat()
 }
 
 // agents returns the agent list. byActivity orders the projects, and in each
@@ -335,6 +396,7 @@ func (x *index) agent(s session, c *card) protocol.Agent {
 	a := protocol.Agent{
 		Agent:       s.ID,
 		Project:     c.name,
+		Profile:     x.profileOf(cmp.Or(s.Profile, x.projects[c.key.Project].Profile)),
 		Worktree:    baseName(c.key.Path),
 		Branch:      w.Branch,
 		Title:       s.Title,
@@ -358,9 +420,44 @@ func (x *index) agent(s session, c *card) protocol.Agent {
 	a.Status, a.Reason, sinceMs = s.status()
 	a.Since = optionalSeconds(sinceMs)
 	a.Snoozed, a.SnoozedUntil, a.SnoozedUntilWoken = s.snooze()
+	if a.Status == protocol.AgentWaiting && isRequestReason(a.Reason) && strings.TrimSpace(s.OpenRequest) != "" {
+		a.OpenRequest = oneLine(s.OpenRequest)
+	}
+	if a.Status == protocol.AgentWaiting && a.Reason == protocol.ReasonRateLimited && s.Attention != nil {
+		var rl struct {
+			ResetsAtMs *int64 `json:"resets_at_ms"`
+		}
+		_ = decode(s.Attention.Reason.body, &rl)
+		var resetsAtMs int64
+		if rl.ResetsAtMs != nil && *rl.ResetsAtMs > 0 {
+			resetsAtMs = *rl.ResetsAtMs
+		}
+		var continues bool
+		if s.UsageLimit != nil && !a.Snoozed {
+			if resetsAtMs <= 0 && s.UsageLimit.ResetsAtMs > 0 {
+				resetsAtMs = s.UsageLimit.ResetsAtMs
+			}
+			continues = s.UsageLimit.Continues
+		}
+		if resetsAtMs > 0 {
+			a.UsageLimit = &protocol.UsageLimit{
+				ResetsAt:  optionalSeconds(resetsAtMs),
+				Continues: continues,
+			}
+		}
+	} else if s.UsageLimit != nil && s.UsageLimit.ResetsAtMs > 0 && !a.Snoozed {
+		a.UsageLimit = &protocol.UsageLimit{
+			ResetsAt:  optionalSeconds(s.UsageLimit.ResetsAtMs),
+			Continues: s.UsageLimit.Continues,
+		}
+	}
 	a.Previews = x.jobs.previews(s.ID, c.key)
 	a.StartedBy, _ = x.startedBy.get(s.ID)
 	return a
+}
+
+func isRequestReason(r protocol.AgentReason) bool {
+	return r == protocol.ReasonApproval || r == protocol.ReasonQuestion || r == protocol.ReasonOther
 }
 
 // optionalSeconds converts Chasm's milliseconds, and returns nil for 0.
@@ -379,8 +476,8 @@ func baseName(path string) string {
 	return filepath.Base(path)
 }
 
-// status returns the first status of the table in PROTOCOL.md that fits, and
-// its time in milliseconds, or 0.
+// status returns the highest-priority status that fits s, and its time in
+// milliseconds, or 0.
 func (s session) status() (protocol.AgentStatus, protocol.AgentReason, int64) {
 	var clock struct {
 		SinceMs int64 `json:"since_ms"`

@@ -15,6 +15,13 @@ import Testing
     #expect(PanelLink(url: PanelLink.agents.url) == .agents)
   }
 
+  @Test func `Agent initializer maps empty IDs to the agents list`() {
+    let agent = AgentID(rawValue: "a1")
+
+    #expect(PanelLink(agent: agent) == .agent(agent))
+    #expect(PanelLink(agent: AgentID(rawValue: "")) == .agents)
+  }
+
   @Test(arguments: [
     "rekku://pair?host=rekku.example.ts.net&code=abc123",
     "https://agent?id=a",

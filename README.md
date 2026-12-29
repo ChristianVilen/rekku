@@ -183,8 +183,7 @@ To try the app without a Mac server, run it in the simulator with the launch arg
 | `server/` | The Go server and the `rekku` command |
 | `ios/` | The iPhone and iPad app, the widget, and the Swift protocol package |
 | `macos/` | The menu-bar app |
-| `protocol/` | [The messages between the phone and the server](protocol/PROTOCOL.md), with examples that the Go and Swift tests share |
-| `docs/DESIGN.md` | [The design decisions](docs/DESIGN.md) and their reasons |
+| `protocol/` | Golden message fixtures that the Go and Swift protocol tests share |
 | `docs/MAINTAINING.md` | [TestFlight and Chasm releases](docs/MAINTAINING.md), for the maintainer |
 | `AGENTS.md` | [All commands and the rules for the code](AGENTS.md), also for coding agents |
 

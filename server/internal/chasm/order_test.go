@@ -176,6 +176,14 @@ func TestOrder(t *testing.T) {
 				chat("core", "a", "/wt/3", 3, `,"role":{"Ordinary":{}}`),
 			}, nil, "core skin pips",
 		},
+		{
+			"a worker sharing a worktree with an unsupported-harness session keeps its place", []string{
+				chat("pips", "a", "/wt/2", 1, ""),
+				started("skin", "/wt/1", 2, "core"),
+				strings.Replace(chat("codex", "a", "/wt/1", 1, ""), "Claude", "Codex", 1),
+				chat("core", "a", "/wt/3", 3, ""),
+			}, nil, "core pips skin",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

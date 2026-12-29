@@ -5,6 +5,7 @@ import SwiftUI
 struct AgentTree: View {
   let projects: [AgentProject]
   let snoozed: [Agent]
+  let automations: [AutomationRun]
   /// The setups of new worktrees that have no agent yet. The chat of an agent shows its own setup.
   let setups: [Setup]
   /// The projects in which the owner can start an agent.
@@ -24,7 +25,9 @@ struct AgentTree: View {
   let onNewAgent: (ProjectID) -> Void
 
   @State private var openSetup: SetupID?
+  @State private var openAutomation: AutomationRun?
   @State private var folded = FoldedProjects.shared
+  @AppStorage("rekku.isAutomationsOpen") private var isAutomationsOpen = true
   // Not in `FoldedProjects`: this group is folded at first, and a project can have its name.
   @AppStorage("rekku.isSnoozedOpen") private var isSnoozedOpen = false
   @State private var renamedAgent: Agent?
@@ -42,17 +45,61 @@ struct AgentTree: View {
       shownProjects.first { $0.name == setup.project }?.id
     }
     List(selection: selection) {
-      AgentSummary(projects: projects, current: selected, onOpen: onOpen)
+      AgentSummary(
+        projects: projects, automations: automations, current: selected, onOpen: onOpen,
+        onOpenAutomation: open)
+      if !automations.isEmpty {
+        ProjectRow(
+          name: String(localized: "Automations"),
+          symbolName: "bolt.circle",
+          agentCount: automations.count,
+          waitingCount: automations.count { $0.kind.isUrgent },
+          isFolded: !isAutomationsOpen,
+          countLabel: automations.count == 1
+            ? String(localized: "1 run") : String(localized: "\(automations.count) runs"),
+          onToggle: {
+            withAnimation(.spring(duration: 0.25, bounce: 0)) { isAutomationsOpen.toggle() }
+          }
+        )
+        .modifier(PlainListRow())
+        .selectionDisabled()
+        if isAutomationsOpen {
+          ForEach(automations) { run in
+            let isLast = run.id == automations.last?.id
+            if let chat = run.chat {
+              AutomationRow(
+                run: run,
+                part: isLast ? .bottom : .middle,
+                isSelected: chat.agent == selected,
+                onOpen: { open(run) },
+                onOpenSecondary: onOpenSecondary
+              )
+              .tag(chat.agent)
+            } else {
+              AutomationRow(
+                run: run,
+                part: isLast ? .bottom : .middle,
+                isSelected: false,
+                onOpen: { open(run) },
+                onOpenSecondary: nil
+              )
+              .selectionDisabled()
+            }
+          }
+        }
+      }
       ForEach(shownProjects) { project in
         let projectSetups = setupsByProject[project.id] ?? []
         let hasItems = !project.agents.isEmpty || !projectSetups.isEmpty
         let isFolded = hasItems && folded.contains(project)
         let startable = startableProjects.project(for: project.id)
+        let profile = startable?.profile ?? project.agents.compactMap(\.profile).first
         let repeatedDetail =
           repeatedNames.contains(project.name) && !project.branchList.isEmpty
           ? project.branchList : nil
         ProjectRow(
           name: project.name,
+          profile: profile,
           repeatedDetail: repeatedDetail,
           agentCount: project.agents.count,
           waitingCount: project.agents.count { $0.status == .waiting }
@@ -109,8 +156,11 @@ struct AgentTree: View {
     .sheet(item: openSetupItem(in: setups)) { setup in
       SetupScreen(setup: setup, outbox: outbox, canAct: canAct)
     }
+    .sheet(item: $openAutomation) { run in
+      AutomationDetailSheet(run: automations.first { $0.id == run.id } ?? run)
+    }
     .overlay {
-      if shownProjects.isEmpty, snoozed.isEmpty {
+      if shownProjects.isEmpty, snoozed.isEmpty, automations.isEmpty {
         ContentUnavailableView {
           VStack(spacing: 10) {
             RekkuMark(lineWidth: 2.6)
@@ -131,93 +181,29 @@ struct AgentTree: View {
       get: { setups.first { $0.setup == openSetup } },
       set: { if $0 == nil { openSetup = nil } })
   }
-}
 
-/// How many agents need the owner and how many are done. A tap opens the next one of them.
-private struct AgentSummary: View {
-  let projects: [AgentProject]
-  let current: AgentID?
-  let onOpen: (AgentID) -> Void
-
-  /// The agent that the last tap opened. On iPhone no chat is selected while the list shows.
-  @State private var lastOpened: AgentID?
-
-  var body: some View {
-    let agents = projects.agents
-    let waitingCount = agents.count { $0.status == .waiting }
-    let doneCount = agents.count { $0.status == .done }
-    if waitingCount + doneCount > 0 {
-      HStack(spacing: 20) {
-        if waitingCount > 0 {
-          SummaryButton(
-            title: waitingCount.needYouText, symbolName: "circle.fill", symbolScale: 0.6,
-            color: Theme.waiting
-          ) { openNext(.waiting) }
-        }
-        if doneCount > 0 {
-          SummaryButton(
-            title: "\(doneCount) done", symbolName: "checkmark", symbolScale: 0.85,
-            color: Theme.done
-          ) { openNext(.done) }
-        }
+  private func open(_ run: AutomationRun) {
+    if let chat = run.chat {
+      onOpen(chat.agent)
+    } else {
+      if let runID = run.run, !run.seen {
+        outbox.markAutomationSeen(runID)
       }
-      .padding(.horizontal, 17)
-      .modifier(PlainListRow())
-      .selectionDisabled()
+      openAutomation = run
     }
-  }
-
-  private func openNext(_ status: AgentStatus) {
-    guard let next = projects.next(status, after: current ?? lastOpened) else { return }
-    lastOpened = next
-    onOpen(next)
-  }
-}
-
-private struct SummaryButton: View {
-  let title: String
-  let symbolName: String
-  let symbolScale: CGFloat
-  let color: Color
-  let action: () -> Void
-
-  @ScaledMetric(relativeTo: .subheadline) private var symbolSize = 14.0
-
-  var body: some View {
-    Button(action: action) {
-      HStack(spacing: 5) {
-        Image(systemName: symbolName)
-          .font(.system(size: symbolSize * symbolScale, weight: .bold))
-        Text(title)
-          .monospacedDigit()
-          .contentTransition(.numericText())
-      }
-      .font(.subheadline)
-      .foregroundStyle(color)
-      .frame(minHeight: 44)
-      .contentShape(.rect)
-    }
-    // A list row runs all of its plain buttons with one tap. A borderless button runs alone.
-    .buttonStyle(.borderless)
-    .accessibilityHint("Opens the next one")
-  }
-}
-
-extension Int {
-  /// For example "2 need you".
-  fileprivate var needYouText: String {
-    self == 1 ? "1 needs you" : "\(self) need you"
   }
 }
 
 private struct ProjectRow: View {
   let name: String
+  var profile: Profile? = nil
   /// Tells the project apart from another one with the same name.
   var repeatedDetail: String? = nil
   var symbolName: String? = nil
   let agentCount: Int
   let waitingCount: Int
   let isFolded: Bool
+  var countLabel: String? = nil
   var canStartAgent = false
   var onNewAgent: (() -> Void)? = nil
   var onToggle: (() -> Void)? = nil
@@ -225,11 +211,13 @@ private struct ProjectRow: View {
   var body: some View {
     let label = ProjectRowLabel(
       name: name,
+      profile: profile,
       // Under an open project, the branches have their own rows.
       detail: isFolded ? repeatedDetail : nil,
       symbolName: symbolName,
       agentCount: agentCount,
       waitingCount: waitingCount,
+      countLabel: countLabel,
       hasItems: onToggle != nil,
       isFolded: isFolded)
     HStack(spacing: 4) {
@@ -274,10 +262,12 @@ private struct ProjectRow: View {
 
 private struct ProjectRowLabel: View {
   let name: String
+  let profile: Profile?
   let detail: String?
   let symbolName: String?
   let agentCount: Int
   let waitingCount: Int
+  let countLabel: String?
   let hasItems: Bool
   let isFolded: Bool
 
@@ -297,9 +287,14 @@ private struct ProjectRowLabel: View {
           .accessibilityHidden(true)
       }
       VStack(alignment: .leading, spacing: 1) {
-        Text(name)
-          .font(.headline)
-          .foregroundStyle(Theme.strong)
+        HStack(spacing: 6) {
+          Text(name)
+            .font(.headline)
+            .foregroundStyle(Theme.strong)
+          if let profile {
+            ProfileBadge(profile: profile)
+          }
+        }
         if let detail, !detail.isEmpty {
           Text(verbatim: detail)
             .font(.footnote)
@@ -310,7 +305,7 @@ private struct ProjectRowLabel: View {
       .multilineTextAlignment(.leading)
       .frame(maxWidth: .infinity, alignment: .leading)
       if isFolded {
-        FoldedCounts(agentCount: agentCount, waitingCount: waitingCount)
+        FoldedCounts(agentCount: agentCount, waitingCount: waitingCount, countLabel: countLabel)
       }
     }
     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -321,6 +316,7 @@ private struct ProjectRowLabel: View {
 private struct FoldedCounts: View {
   let agentCount: Int
   let waitingCount: Int
+  let countLabel: String?
 
   var body: some View {
     // One line when it fits, else two.
@@ -337,7 +333,7 @@ private struct FoldedCounts: View {
       Text(waitingCount.needYouText)
         .foregroundStyle(Theme.waiting)
     }
-    Text(agentCount == 1 ? "1 agent" : "\(agentCount) agents")
+    Text(countLabel ?? (agentCount == 1 ? "1 agent" : "\(agentCount) agents"))
       .foregroundStyle(Theme.faint)
   }
 }

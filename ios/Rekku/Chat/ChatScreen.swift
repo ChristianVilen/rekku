@@ -30,6 +30,7 @@ struct ChatScreen: View {
   @State private var interruptCount = 0
   @State private var dictationTrigger = 0
   @State private var showsSettings = false
+  @State private var markedAutomationRun: AutomationRunID?
   /// The height between the navigation bar and the keyboard.
   @State private var height: CGFloat = 600
   @State private var width: CGFloat = 0
@@ -125,13 +126,21 @@ struct ChatScreen: View {
           settings: chat.settings, agentTitle: agent?.chatTitle ?? "", kind: agent?.kind,
           usage: agent.flatMap { connection.usage(of: $0.kind) }, canAct: chat.canAct)
       }
-      .onAppear { chat.open() }
+      .onAppear {
+        chat.open()
+        markAutomationSeenIfNeeded()
+      }
       .onDisappear {
         dictator.finish()
         chat.close()
       }
+      .onChange(of: connection.automation(for: chat.agent)) { markAutomationSeenIfNeeded() }
+      .onChange(of: connection.isReady) { markAutomationSeenIfNeeded() }
       .onChange(of: isEndVisible, initial: true) { reportVisibility() }
-      .onChange(of: scenePhase) { reportVisibility() }
+      .onChange(of: scenePhase) {
+        reportVisibility()
+        markAutomationSeenIfNeeded()
+      }
       .onChange(of: startsDictation, initial: true) { _, starts in
         guard starts else { return }
         dictationTrigger += 1
@@ -209,8 +218,8 @@ struct ChatScreen: View {
         case .openPicker(let onSelect):
           AgentPickerMenu(
             title: "Open side by side", systemImage: "rectangle.split.2x1",
-            projects: connection.agentProjects ?? [], excluded: visibleAgents,
-            onSelect: onSelect)
+            projects: connection.agentProjects ?? [], automations: connection.automations,
+            excluded: visibleAgents, onSelect: onSelect)
         case .close(let onClose):
           Button("Close this chat", systemImage: "xmark", action: onClose)
         }
@@ -226,6 +235,24 @@ struct ChatScreen: View {
 
   private func reportVisibility() {
     chat.setVisibility(isEndVisible: isEndVisible, isAppActive: scenePhase == .active)
+  }
+
+  private func markAutomationSeenIfNeeded() {
+    guard connection.isReady, scenePhase == .active,
+      let run = connection.automation(for: chat.agent),
+      let runID = run.run, !run.seen,
+      markedAutomationRun != runID
+    else { return }
+    markedAutomationRun = runID
+    guard let sent = actions.markAutomationSeen(runID) else {
+      markedAutomationRun = nil
+      return
+    }
+    Task {
+      let worked = await sent.value
+      guard !worked, markedAutomationRun == runID else { return }
+      markedAutomationRun = nil
+    }
   }
 
   /// The agents of the same project, in the order of the list. A snoozed agent has no place there.

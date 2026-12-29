@@ -177,7 +177,11 @@ func (c *conn) act(id int64, agent, kind string, m protocol.ClientMessage) {
 		return
 	}
 	slog.Info("action", append(attrs, "result", "ok")...)
-	c.hub.noteInteraction(agent)
+	if seen, ok := m.(protocol.MarkAutomationSeen); ok {
+		c.hub.noteAutomationInteraction(seen.Run)
+	} else {
+		c.hub.noteInteraction(agent)
+	}
 	c.replyOK(id)
 }
 

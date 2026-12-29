@@ -166,6 +166,34 @@ public enum SetupState: StringValue {
   }
 }
 
+/// The state of an automation run.
+public enum AutomationState: StringValue {
+  case asks, failed, changes, finding, working
+  case unknown(String)
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "asks": self = .asks
+    case "failed": self = .failed
+    case "changes": self = .changes
+    case "finding": self = .finding
+    case "working": self = .working
+    default: self = .unknown(rawValue)
+    }
+  }
+
+  public var rawValue: String {
+    switch self {
+    case .asks: "asks"
+    case .failed: "failed"
+    case .changes: "changes"
+    case .finding: "finding"
+    case .working: "working"
+    case .unknown(let value): value
+    }
+  }
+}
+
 /// What a `setup` message does.
 public enum SetupOperation: StringValue {
   case retry, skip, stop, dismiss

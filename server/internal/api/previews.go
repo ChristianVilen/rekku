@@ -34,8 +34,8 @@ var (
 	errUnpaired = errors.New("the device is not paired")
 )
 
-// previews owns the ports on the tailnet that show the dev servers of the Mac,
-// as "Previews" in PROTOCOL.md describes. It is safe for concurrent use.
+// previews owns the ports on the tailnet that show the dev servers of the Mac.
+// It is safe for concurrent use.
 type previews struct {
 	host  string
 	store *pair.Store

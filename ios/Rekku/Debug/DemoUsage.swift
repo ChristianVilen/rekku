@@ -34,18 +34,22 @@
     /// The only agent of the second project with the name `garden`.
     static let otherGardenAgent = AgentID(rawValue: "a-roses")
     static let otherGarden = Project(
-      project: ProjectID(rawValue: "p-garden-2"), name: "garden", kind: .claude, worktrees: true)
+      project: ProjectID(rawValue: "p-garden-2"), name: "garden", profile: personalProfile,
+      kind: .claude, worktrees: true)
 
-    /// Gives each agent the ID of its project, and adds `otherGardenAgent` below the first `garden`.
+    /// Gives each agent the ID and profile of its project, and adds `otherGardenAgent` below the
+    /// first `garden`.
     func addProjectIDs() {
       for index in agents.indices {
-        agents[index].projectId = projects.first { $0.name == agents[index].project }?.project
+        let project = projects.first { $0.name == agents[index].project }
+        agents[index].projectId = project?.project
+        agents[index].profile = project?.profile
       }
       let agent = Agent(
         agent: Self.otherGardenAgent, project: Self.otherGarden.name,
-        projectId: Self.otherGarden.project, worktree: "roses", branch: "roses", status: .idle,
-        since: Int(Date.now.timeIntervalSince1970) - 5400, title: "Draw a map of the roses",
-        kind: .claude, model: "Claude Opus")
+        projectId: Self.otherGarden.project, profile: Self.otherGarden.profile, worktree: "roses",
+        branch: "roses", status: .idle, since: Int(Date.now.timeIntervalSince1970) - 5400,
+        title: "Draw a map of the roses", kind: .claude, model: "Claude Opus")
       let last = agents.lastIndex { $0.project == agent.project && !$0.snoozed }
       agents.insert(agent, at: last.map { $0 + 1 } ?? agents.endIndex)
       chats[agent.agent] = Self.chat(

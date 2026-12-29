@@ -31,16 +31,17 @@ type Hub struct {
 	// server starts.
 	chasm *chasm.Client
 
-	mu        sync.Mutex
-	notifier  *push.Notifier
-	panel     *push.PanelScheduler
-	connected bool   // to Chasm
-	state     []byte // the encoded chasm message
-	agents    []byte // the encoded agents message, nil before the first list
-	list      []protocol.Agent
-	projects  []byte // the encoded projects message, nil before the first list
-	setups    []byte // the encoded setups message, nil before the first list
-	setupList []protocol.Setup
+	mu          sync.Mutex
+	notifier    *push.Notifier
+	panel       *push.PanelScheduler
+	connected   bool   // to Chasm
+	state       []byte // the encoded chasm message
+	agents      []byte // the encoded agents message, nil before the first list
+	list        []protocol.Agent
+	projects    []byte // the encoded projects message, nil before the first list
+	setups      []byte // the encoded setups message, nil before the first list
+	setupList   []protocol.Setup
+	automations []byte // the encoded automations message, nil before the first list
 	// usage is nil before the first list. It is not encoded, because the
 	// windows that ended are left out each time that it is sent.
 	usage []protocol.UsagePlan
@@ -74,8 +75,8 @@ func (h *Hub) SetClient(c *chasm.Client) {
 	h.chasm = c
 }
 
-// SetNotifier registers a push notifier that receives every agent list and
-// the appState of each device.
+// SetNotifier registers a push notifier that receives every agent and
+// automation list and the appState of each device.
 func (h *Hub) SetNotifier(n *push.Notifier) {
 	h.mu.Lock()
 	h.notifier = n
@@ -83,7 +84,7 @@ func (h *Hub) SetNotifier(n *push.Notifier) {
 }
 
 // SetPanel registers the Live Activity panel scheduler that receives every
-// agent list.
+// agent and automation list.
 func (h *Hub) SetPanel(p *push.PanelScheduler) {
 	h.mu.Lock()
 	h.panel = p
@@ -111,6 +112,13 @@ func (h *Hub) noteInteraction(agent string) {
 	notifier := h.notifier
 	h.mu.Unlock()
 	notifier.ResetAgent(agent)
+}
+
+func (h *Hub) noteAutomationInteraction(runID string) {
+	h.mu.Lock()
+	notifier := h.notifier
+	h.mu.Unlock()
+	notifier.ResetAutomationRun(runID)
 }
 
 // SetChasm takes a new state of the connection to Chasm and gives it to each
@@ -145,6 +153,9 @@ func (h *Hub) sendListsLocked(c *conn) {
 	if h.setups != nil {
 		c.queue.setSetups(h.setups)
 	}
+	if h.automations != nil {
+		c.queue.setAutomations(h.automations)
+	}
 	if h.usage != nil {
 		c.queue.setUsage(usageMessage(h.usage))
 	}
@@ -171,6 +182,23 @@ func (h *Hub) SetSetups(list []protocol.Setup) {
 	for c := range h.conns {
 		c.queue.setSetups(data)
 	}
+}
+
+// SetAutomations takes a new list of automation runs and gives it to each
+// connection, the notifier, and the panel.
+func (h *Hub) SetAutomations(list []protocol.AutomationRun) {
+	data := mustEncode(protocol.Automations{Automations: list})
+	h.mu.Lock()
+	h.automations = data
+	notifier := h.notifier
+	panel := h.panel
+	for c := range h.conns {
+		c.queue.setAutomations(data)
+	}
+	h.mu.Unlock()
+
+	notifier.HandleAutomations(list)
+	panel.HandleAutomations(list)
 }
 
 // SetUsage takes the new usage of the owner's plans and gives it to each

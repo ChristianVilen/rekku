@@ -30,17 +30,46 @@ public struct Chasm: Codable, Equatable, Sendable {
   }
 }
 
+/// A label and hex color that group projects and agents.
+public struct Profile: Codable, Hashable, Sendable {
+  public var label: String
+  public var color: String
+
+  public init(label: String, color: String) {
+    self.label = label
+    self.color = color
+  }
+}
+
+/// When a rate-limited agent resets and whether it continues on its own.
+public struct UsageLimit: Codable, Equatable, Sendable {
+  public var resetsAt: Int?
+  @OmittedWhenFalse public var continues: Bool
+
+  public init(resetsAt: Int? = nil, continues: Bool = false) {
+    self.resetsAt = resetsAt
+    self.continues = continues
+  }
+
+  /// `resetsAt` as a `Date`.
+  public var resetsAtDate: Date? {
+    resetsAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+  }
+}
+
 /// One agent of Chasm.
 public struct Agent: Codable, Equatable, Identifiable, Sendable {
   public var agent: AgentID
   public var project: String
   /// As `Project.project`. `nil` when Chasm has no project for the agent.
   public var projectId: ProjectID?
+  public var profile: Profile?
   public var worktree: String
   public var branch: String?
   public var status: AgentStatus
   /// Why the agent is `waiting`.
   public var reason: AgentReason?
+  public var openRequest: String?
   /// Unix seconds of the time when the agent got this status, or of the last activity of an idle
   /// agent.
   public var since: Int?
@@ -71,24 +100,28 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
   /// The action of the `newAgent` message that started the agent. The server forgets it when it
   /// restarts.
   public var startedBy: ActionID?
+  public var usageLimit: UsageLimit?
 
   public var id: AgentID { agent }
 
   public init(
-    agent: AgentID, project: String, projectId: ProjectID? = nil, worktree: String,
-    branch: String? = nil, status: AgentStatus, reason: AgentReason? = nil, since: Int? = nil,
-    title: String? = nil, kind: AgentKind, model: String? = nil, uncommitted: Bool = false,
-    commits: Int? = nil, main: Bool = false, added: Int? = nil, deleted: Int? = nil,
-    subagents: [Subagent]? = nil, snoozed: Bool = false, snoozedUntil: Int? = nil,
-    snoozedUntilWoken: Bool = false, previews: [DevServer]? = nil, startedBy: ActionID? = nil
+    agent: AgentID, project: String, projectId: ProjectID? = nil, profile: Profile? = nil,
+    worktree: String, branch: String? = nil, status: AgentStatus, reason: AgentReason? = nil,
+    openRequest: String? = nil, since: Int? = nil, title: String? = nil, kind: AgentKind,
+    model: String? = nil, uncommitted: Bool = false, commits: Int? = nil, main: Bool = false,
+    added: Int? = nil, deleted: Int? = nil, subagents: [Subagent]? = nil, snoozed: Bool = false,
+    snoozedUntil: Int? = nil, snoozedUntilWoken: Bool = false, previews: [DevServer]? = nil,
+    startedBy: ActionID? = nil, usageLimit: UsageLimit? = nil
   ) {
     self.agent = agent
     self.project = project
     self.projectId = projectId
+    self.profile = profile
     self.worktree = worktree
     self.branch = branch
     self.status = status
     self.reason = reason
+    self.openRequest = openRequest
     self.since = since
     self.title = title
     self.kind = kind
@@ -104,6 +137,7 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
     self.snoozedUntilWoken = snoozedUntilWoken
     self.previews = previews
     self.startedBy = startedBy
+    self.usageLimit = usageLimit
   }
 
   /// `since` as a `Date`.
@@ -163,6 +197,7 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
   public var project: ProjectID
   /// As in `Agent.project`. Two projects can have the same name.
   public var name: String
+  public var profile: Profile?
   /// The kind of the last agent that the owner started in the project.
   public var kind: AgentKind?
   /// `true` when a new agent can get its own worktree.
@@ -170,9 +205,13 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
 
   public var id: ProjectID { project }
 
-  public init(project: ProjectID, name: String, kind: AgentKind? = nil, worktrees: Bool = false) {
+  public init(
+    project: ProjectID, name: String, profile: Profile? = nil, kind: AgentKind? = nil,
+    worktrees: Bool = false
+  ) {
     self.project = project
     self.name = name
+    self.profile = profile
     self.kind = kind
     self.worktrees = worktrees
   }
@@ -182,6 +221,55 @@ public struct Project: Codable, Equatable, Identifiable, Sendable {
 public struct ProjectList: Codable, Equatable, Sendable {
   public var projects: [Project]
   public init(projects: [Project]) { self.projects = projects }
+}
+
+/// One automation run of Chasm.
+public struct AutomationRun: Codable, Equatable, Identifiable, Sendable {
+  public var automation: AutomationID
+  public var run: AutomationRunID?
+  public var name: String
+  public var project: String
+  public var projectId: ProjectID?
+  public var profile: Profile?
+  public var kind: AutomationState
+  public var summary: String
+  public var detail: String?
+  /// Unix seconds.
+  public var at: Int?
+  @OmittedWhenFalse public var seen: Bool
+  public var chat: Agent?
+
+  public var id: String { run?.rawValue ?? automation.rawValue }
+
+  public init(
+    automation: AutomationID, run: AutomationRunID? = nil, name: String, project: String,
+    projectId: ProjectID? = nil, profile: Profile? = nil, kind: AutomationState, summary: String,
+    detail: String? = nil, at: Int? = nil, seen: Bool = false, chat: Agent? = nil
+  ) {
+    self.automation = automation
+    self.run = run
+    self.name = name
+    self.project = project
+    self.projectId = projectId
+    self.profile = profile
+    self.kind = kind
+    self.summary = summary
+    self.detail = detail
+    self.at = at
+    self.seen = seen
+    self.chat = chat
+  }
+
+  /// `at` as a `Date`.
+  public var atDate: Date? {
+    at.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+  }
+}
+
+/// The full list of automation runs.
+public struct AutomationList: Codable, Equatable, Sendable {
+  public var automations: [AutomationRun]
+  public init(automations: [AutomationRun]) { self.automations = automations }
 }
 
 /// The setup of a new worktree that runs or stopped.
@@ -254,7 +342,7 @@ public struct ChatItem: Codable, Equatable, Identifiable, Sendable {
   @OmittedWhenFalse public var detail: Bool
   /// Who sent a `prompt` that the owner did not write.
   public var from: String?
-  /// The images of a `prompt`.
+  /// The images of a `prompt` or `tool` item.
   public var images: [ChatImage]?
 
   public init(
@@ -844,6 +932,7 @@ public enum ServerMessage: Equatable, Sendable {
   case chasm(Chasm)
   case agents(AgentList)
   case projects(ProjectList)
+  case automations(AutomationList)
   case setups(SetupList)
   case usage(Usage)
   case chat(Chat)
@@ -876,6 +965,7 @@ extension ServerMessage: Codable {
     case "chasm": self = .chasm(try Chasm(from: decoder))
     case "agents": self = .agents(try AgentList(from: decoder))
     case "projects": self = .projects(try ProjectList(from: decoder))
+    case "automations": self = .automations(try AutomationList(from: decoder))
     case "setups": self = .setups(try SetupList(from: decoder))
     case "usage": self = .usage(try Usage(from: decoder))
     case "chat": self = .chat(try Chat(from: decoder))
@@ -912,6 +1002,9 @@ extension ServerMessage: Codable {
       try m.encode(to: encoder)
     case .projects(let m):
       try container.encode("projects", forKey: .type)
+      try m.encode(to: encoder)
+    case .automations(let m):
+      try container.encode("automations", forKey: .type)
       try m.encode(to: encoder)
     case .setups(let m):
       try container.encode("setups", forKey: .type)

@@ -1153,3 +1153,89 @@ func TestPanelSlowUpdateKeepsOrder(t *testing.T) {
 		}
 	})
 }
+
+func TestPanelSchedulerWithAutomations(t *testing.T) {
+	t.Run("starts, updates, and drops automation waiting count", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "idle")
+		h.runUntil(10 * time.Second)
+		h.wantCalls()
+
+		h.s.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "auto-1", Run: "run-1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks},
+		})
+		h.runUntil(20 * time.Second)
+		h.wantCalls(startCall(10*time.Second, "A", "1 needs you"))
+
+		h.set("a1", "working")
+		h.runUntil(30 * time.Second)
+		h.wantCalls(
+			startCall(10*time.Second, "A", "1 needs you"),
+			updateCall(23*time.Second, "1 needs you · 1 working", true),
+		)
+
+		h.s.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "auto-1", Run: "run-1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFinding},
+		})
+		h.runUntil(40 * time.Second)
+		h.wantCalls(
+			startCall(10*time.Second, "A", "1 needs you"),
+			updateCall(23*time.Second, "1 needs you · 1 working", true),
+			updateCall(33*time.Second, "1 working", true),
+		)
+	})
+
+	t.Run("automation-only panel ends after panelEndDelay", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "idle")
+		h.s.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "auto-1", Run: "run-1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed},
+		})
+		h.runUntil(time.Minute)
+		h.wantCalls(startCall(0, "A", "1 needs you"))
+
+		h.s.HandleAutomations([]protocol.AutomationRun{
+			{Automation: "auto-1", Run: "run-1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed, Seen: true},
+		})
+		h.runUntil(11*time.Minute - ms)
+		h.wantCalls(
+			startCall(0, "A", "1 needs you"),
+			updateCall(time.Minute+3*time.Second, "No agents running", true),
+		)
+		h.runUntil(time.Hour)
+		h.wantCalls(
+			startCall(0, "A", "1 needs you"),
+			updateCall(time.Minute+3*time.Second, "No agents running", true),
+			endCall(11*time.Minute, "No agents running"),
+		)
+		h.wantStored()
+	})
+
+	t.Run("automations arriving before agents on restart do not end panel", func(t *testing.T) {
+		old := runningRecord(testStart.Add(-8*time.Hour), "A")
+		h := newPanelHarness(t, old, iphone("A"))
+		h.s.HandleAutomations(nil)
+		h.runUntil(time.Minute)
+		h.wantCalls()
+
+		h.set("a1", "working")
+		h.wantCalls(
+			endCall(time.Minute, "1 working"),
+			startCall(time.Minute, "A", "1 working"),
+		)
+		h.wantStored("A")
+	})
+
+	t.Run("young panel on restart waits for first agent snapshot", func(t *testing.T) {
+		young := runningRecord(testStart.Add(-time.Hour), "A")
+		h := newPanelHarness(t, young, iphone("A"))
+		h.s.HandleAutomations(nil)
+		h.runUntil(15 * time.Minute)
+		h.wantCalls()
+
+		h.set("a1", "working")
+		h.runUntil(16 * time.Minute)
+		h.wantCalls(updateCall(15*time.Minute+3*time.Second, "1 working", true))
+		h.wantStored("A")
+	})
+}

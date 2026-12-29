@@ -43,7 +43,8 @@ struct ConnectionStatusView: View {
 
 extension View {
   func connectionToolbar(
-    connection: ServerConnection, onOpenSettings: @escaping () -> Void
+    connection: ServerConnection,
+    onOpenSettings: @escaping () -> Void
   ) -> some View {
     modifier(ConnectionToolbarModifier(connection: connection, onOpenSettings: onOpenSettings))
   }
@@ -53,6 +54,8 @@ private struct ConnectionToolbarModifier: ViewModifier {
   let connection: ServerConnection
   let onOpenSettings: () -> Void
 
+  @State private var showsUsage = false
+
   func body(content: Content) -> some View {
     content
       .toolbar {
@@ -60,10 +63,19 @@ private struct ConnectionToolbarModifier: ViewModifier {
           ToolbarItem(placement: .topBarLeading) {
             ConnectionStatusView(connection: connection)
           }
+        } else if !connection.plans.isEmpty {
+          ToolbarItem(placement: .topBarLeading) {
+            PlanUsageToolbarButton(plans: connection.plans) {
+              showsUsage = true
+            }
+          }
         }
         ToolbarItem(placement: .topBarTrailing) {
           Button("Settings", systemImage: "gearshape", action: onOpenSettings)
         }
+      }
+      .sheet(isPresented: $showsUsage) {
+        PlanUsageSheet(plans: connection.plans)
       }
   }
 }

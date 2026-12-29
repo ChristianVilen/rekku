@@ -30,7 +30,8 @@ struct ChatItemRow: View {
         fullTextButton(item)
       }
     case .reasoning, .tool, .subagent, .notice, .unknown:
-      ActivityRow(model: model, onToggle: onToggle, onLoadDetail: onLoadDetail)
+      ActivityRow(
+        model: model, onToggle: onToggle, onLoadDetail: onLoadDetail, onOpenImage: onOpenImage)
     }
   }
 
@@ -141,10 +142,13 @@ struct ItemDetailScreen: View {
   let onLoadDetail: () -> Void
 
   var body: some View {
-    DetailScreen(title: title, detail: model.detail, onLoadDetail: onLoadDetail)
-      .onChange(of: model.detail == nil, initial: true) { _, isMissing in
-        if isMissing { onLoadDetail() }
-      }
+    DetailScreen(
+      title: title, detail: model.detail, images: model.item.images ?? [],
+      onLoadDetail: onLoadDetail
+    )
+    .onChange(of: model.detail == nil, initial: true) { _, isMissing in
+      if isMissing { onLoadDetail() }
+    }
   }
 
   private var title: String {

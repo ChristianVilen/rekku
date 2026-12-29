@@ -48,8 +48,8 @@ struct PanelRowList: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      ForEach(rows, id: \.agent) { row in
-        Link(destination: PanelLink.agent(row.agent).url) {
+      ForEach(rows.enumerated(), id: \.offset) { _, row in
+        Link(destination: PanelLink(agent: row.agent).url) {
           PanelRowView(row: row)
         }
       }
@@ -186,10 +186,11 @@ extension PanelState {
     return parts.isEmpty ? "No agents running" : parts.joined(separator: " · ")
   }
 
-  /// Where a tap outside a row goes. The server puts the agent that has waited longest first.
+  /// Where a tap outside a row goes. The server puts the agent that has waited longest first; a
+  /// chat-less row opens the list.
   var tapLink: PanelLink {
     if let first = rows.first, first.status == .waiting {
-      return .agent(first.agent)
+      return PanelLink(agent: first.agent)
     }
     return .agents
   }

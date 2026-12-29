@@ -45,11 +45,13 @@ final class ServerConnection {
   private(set) var projects: [Project] = []
   /// The setups of new worktrees that run or stopped, the oldest first.
   private(set) var setups: [Setup] = []
+  /// The automation runs, in the order of the server.
+  private(set) var automations: [AutomationRun] = []
   /// The keep-awake state of the Mac. `nil` until the first `awake` message.
   private(set) var awake: Awake?
   /// How much of the owner's plans is used. It has only windows that did not end yet, and only plans
   /// that have such a window.
-  private var plans: [PlanUsage] = []
+  private(set) var plans: [PlanUsage] = []
   private var agentsByID: [AgentID: Agent] = [:]
 
   /// `true` when an action can reach Chasm. Buttons that send an action are off without it.
@@ -58,7 +60,11 @@ final class ServerConnection {
   }
 
   func agent(for id: AgentID) -> Agent? {
-    agentsByID[id]
+    agentsByID[id] ?? automations.first(where: { $0.chat?.agent == id })?.chat
+  }
+
+  func automation(for agent: AgentID) -> AutomationRun? {
+    automations.first { $0.chat?.agent == agent }
   }
 
   /// The limits of the plan that agents of this kind use.
@@ -285,6 +291,9 @@ final class ServerConnection {
       onAgentsChanged?()
     case .projects(let list):
       if list.projects != projects { projects = list.projects }
+    case .automations(let list):
+      if list.automations != automations { automations = list.automations }
+      onAgentsChanged?()
     case .setups(let list):
       if list.setups != setups { setups = list.setups }
       onAgentsChanged?()

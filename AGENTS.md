@@ -1,14 +1,13 @@
 # Rekku
 
-Rekku is an iPhone and iPad app that shows and prompts the Claude Code and Antigravity (`agy`) agents that run in Chasm on the owner's Mac. A Go server on the Mac talks to Chasm. "The owner" is the person who runs the server. Read `docs/DESIGN.md` before you change the design. It lists each decision and the reason for it.
+Rekku is an iPhone and iPad app that shows and prompts the Claude Code and Antigravity (`agy`) agents that run in Chasm on the owner's Mac. A Go server on the Mac talks to Chasm. "The owner" is the person who runs the server. Follow Chasm's behavior and UX where it fits on iPhone and iPad.
 
 ## Layout
 
 - `server/`: Go module for the Mac server and the `rekku` CLI.
 - `ios/`: `project.yml` for XcodeGen, the Rekku app, the `RekkuWidgets` widget extension (the Live Activity), `Shared/` (code that both targets compile), and the `RekkuProtocol` Swift package.
 - `macos/`: `project.yml` for XcodeGen and the `Rekku.app` macOS menu-bar app. `Package.swift` is only for the tests in `Tests/`. It compiles some of the app's files, and the app does not use it.
-- `protocol/`: `PROTOCOL.md` and the golden fixtures in `fixtures/*.json`.
-- `docs/DESIGN.md`: the design decisions. It describes what Rekku does now. Do not add plans or milestones to it. Read "Rejected options" before you propose a feature.
+- `protocol/`: golden fixtures in `fixtures/*.json` shared by the Go and Swift protocol tests.
 - `chasm/`: only on the maintainer's Mac. The maintainer's fork of `raine/chasm`, a separate git repository that Rekku's git ignores. Put nothing about Rekku in it, because changes there go upstream as PRs.
 
 ## Commands
@@ -69,8 +68,9 @@ macOS, from `macos/`:
 - Never edit a `.xcodeproj` file. Change `ios/project.yml` or `macos/project.yml` and run `xcodegen generate`.
 - Keep all TailscaleKit code inside `ios/Rekku/Tailnet/`.
 - The widget extension links only `RekkuProtocol`. Never link TailscaleKit into it.
-- All colors of the iOS app and the widget are in `ios/Shared/Theme.swift`. Do not use system colors there.
+- App and widget theme colors live in `ios/Shared/Theme.swift` (do not use system colors there). Dynamic colors from Chasm (such as profile hex colors) are allowed where Chasm provides them.
 - The phone never sees Chasm's JSON. The server sends the phone only Rekku protocol messages.
+- Protocol wire rules: camelCase JSON with a `type` discriminator; omit absent optional fields (no `null`); ignore unknown fields and unknown message/enum values; Unix timestamps in seconds; action messages carry a client-generated ULID `action` ID so retries are idempotent; HTTP requests require the owner's Tailscale login plus a Bearer device token (except `POST /v1/pair` and dev-server previews which use a per-port `rekku_preview` cookie).
 - Keep all code that knows Chasm's JSON inside `server/internal/chasm`.
 - Decode Chasm's JSON tolerantly. Ignore unknown fields, allow missing fields, and skip and log a row that the server cannot read.
 - An action's payload must come only from the phone's message, because Chasm rejects a repeated action ID with a different payload. `answer` and `queued` also need live state, so `internal/chasm` remembers their payloads for a retry.
@@ -86,7 +86,7 @@ macOS, from `macos/`:
 ## Tests
 
 - Write the failing test first (TDD) for `server/internal/chasm` (the translation of Chasm's data and the bridge client), and for the protocol encoding in Go and Swift.
-- To change the protocol, change `protocol/PROTOCOL.md` and the fixtures first. Go and Swift tests both read `protocol/fixtures/`.
+- To change the protocol, update the fixtures in `protocol/fixtures/` first. Go and Swift tests both decode and re-encode them.
 - Do not add tests for UI, WebSocket code, or the APNs client unless the maintainer asks. The push rules in `server/internal/push` have tests. Keep them passing when you change those rules.
 
 ## Secrets

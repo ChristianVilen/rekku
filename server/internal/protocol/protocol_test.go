@@ -59,6 +59,7 @@ var fixtureCases = map[string]func(data []byte) ([]byte, error){
 	"answer":                        roundTripClient,
 	"interrupt":                     roundTripClient,
 	"mark_seen":                     roundTripClient,
+	"mark_automation_seen":          roundTripClient,
 	"snooze":                        roundTripClient,
 	"snooze_until_needed":           roundTripClient,
 	"wake":                          roundTripClient,
@@ -103,6 +104,8 @@ var fixtureCases = map[string]func(data []byte) ([]byte, error){
 
 	"projects":                roundTripServer,
 	"projects_empty":          roundTripServer,
+	"automations":             roundTripServer,
+	"automations_empty":       roundTripServer,
 	"setups":                  roundTripServer,
 	"setups_empty":            roundTripServer,
 	"usage":                   roundTripServer,
@@ -118,6 +121,7 @@ var fixtureCases = map[string]func(data []byte) ([]byte, error){
 	"chat_older_empty":        roundTripServer,
 	"chat_update":             roundTripServer,
 	"chat_update_images":      roundTripServer,
+	"chat_tool_images":        roundTripServer,
 	"chat_update_removed":     roundTripServer,
 	"chat_text":               roundTripServer,
 	"item_detail":             roundTripServer,
@@ -234,9 +238,11 @@ func TestDecodeTypes(t *testing.T) {
 	}
 
 	since, subagentSince := int64(1796886808), int64(1796886750)
+	workProfile := &Profile{Label: "Work", Color: "#4f8ef7"}
 	wantAgent := Agent{
-		Agent: "agent-orchard-1", Project: "orchard", ProjectID: "project-orchard", Worktree: "orchard", Branch: "main",
-		Status: AgentWaiting, Reason: ReasonApproval, Since: &since,
+		Agent: "agent-orchard-1", Project: "orchard", ProjectID: "project-orchard", Profile: workProfile,
+		Worktree: "orchard", Branch: "main",
+		Status: AgentWaiting, Reason: ReasonApproval, OpenRequest: "Run npm test", Since: &since,
 		Title: "Add the harvest report", Kind: KindClaude, Model: "example-model",
 		Uncommitted: true, Commits: 3, Main: true, Added: 114, Deleted: 31,
 		Subagents: []Subagent{
@@ -245,8 +251,14 @@ func TestDecodeTypes(t *testing.T) {
 		},
 		Previews: []AgentPreview{{Port: 5173, Command: "npm run dev"}, {Port: 6006}},
 	}
-	if got := decodeServer[Agents](t, "agents").Agents[0]; !reflect.DeepEqual(got, wantAgent) {
+	agents := decodeServer[Agents](t, "agents").Agents
+	if got := agents[0]; !reflect.DeepEqual(got, wantAgent) {
 		t.Errorf("agent = %+v, want %+v", got, wantAgent)
+	}
+	resetsAt := int64(1796904000)
+	wantLimit := &UsageLimit{ResetsAt: &resetsAt, Continues: true}
+	if got := agents[5].UsageLimit; !reflect.DeepEqual(got, wantLimit) {
+		t.Errorf("usageLimit = %+v, want %+v", got, wantLimit)
 	}
 	msg, err = DecodeClient(readFixture(t, "open_preview"))
 	if err != nil {
@@ -293,9 +305,52 @@ func TestDecodeTypes(t *testing.T) {
 	if got := decodeServer[Setups](t, "setups").Setups[0]; !reflect.DeepEqual(got, wantSetup) {
 		t.Errorf("setup = %+v, want %+v", got, wantSetup)
 	}
-	wantProject := Project{Project: "project-orchard", Name: "orchard", Kind: KindClaude, Worktrees: true}
-	if got := decodeServer[Projects](t, "projects").Projects[0]; got != wantProject {
+	wantProject := Project{Project: "project-orchard", Name: "orchard", Profile: workProfile, Kind: KindClaude, Worktrees: true}
+	if got := decodeServer[Projects](t, "projects").Projects[0]; !reflect.DeepEqual(got, wantProject) {
 		t.Errorf("project = %+v, want %+v", got, wantProject)
+	}
+
+	msg, err = DecodeClient(readFixture(t, "mark_automation_seen"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (MarkAutomationSeen{ID: 49, Action: "01KD5E0A4N7R2VW9QXB6HTM3CE", Run: "run-nightly-1"}); msg != want {
+		t.Errorf("got %+v, want %+v", msg, want)
+	}
+
+	autoAt := int64(1796886800)
+	wantAuto := AutomationRun{
+		Automation: "auto-nightly-review", Run: "run-nightly-1", Name: "Nightly review",
+		Project: "orchard", ProjectID: "project-orchard", Profile: workProfile,
+		Kind: AutomationAsks, Summary: "Waiting to run tests", At: &autoAt,
+		Chat: &Agent{
+			Agent: "agent-auto-1", Project: "orchard", ProjectID: "project-orchard", Profile: workProfile,
+			Worktree: "auto-nightly", Branch: "auto/nightly-review",
+			Status: AgentWaiting, Reason: ReasonApproval, OpenRequest: "Run npm test",
+			Since: &autoAt, Kind: KindClaude,
+		},
+	}
+	autos := decodeServer[Automations](t, "automations").Automations
+	if !reflect.DeepEqual(autos[0], wantAuto) {
+		t.Errorf("automation = %+v, want %+v", autos[0], wantAuto)
+	}
+	if autos[1].Kind != AutomationFailed || autos[1].Detail == "" || autos[1].Chat != nil {
+		t.Errorf("failed automation = %+v", autos[1])
+	}
+	if autos[2].Kind != AutomationChanges || !autos[2].Seen {
+		t.Errorf("changes automation = %+v", autos[2])
+	}
+	if autos[3].Kind != AutomationFinding || autos[4].Kind != AutomationWorking || autos[4].Run != "" {
+		t.Errorf("finding/working automations = %+v", autos[3:])
+	}
+
+	toolImages := decodeServer[ChatUpdate](t, "chat_tool_images").Items[0].Images
+	wantToolImage := Image{
+		Image: "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+		Width: 1176, Height: 1568,
+	}
+	if len(toolImages) != 1 || toolImages[0] != wantToolImage {
+		t.Errorf("tool images = %+v, want [%+v]", toolImages, wantToolImage)
 	}
 	wantPlan := UsagePlan{Kind: KindAgy, At: 1796886000, Windows: []UsageWindow{
 		{Span: SpanFiveHours, Used: 0, Ends: 1796904000, Group: "Gemini Models"},
@@ -528,6 +583,18 @@ func TestOptionalFieldsAbsent(t *testing.T) {
 			LiveActivityConfig{ID: 14},
 			`{"type":"liveActivityConfig","id":14,"enabled":false}`,
 		},
+		"automation": {
+			Automations{Automations: []AutomationRun{{Automation: "a", Name: "n", Project: "p", Kind: AutomationWorking, Summary: "s"}}},
+			`{"type":"automations","automations":[{"automation":"a","name":"n","project":"p","kind":"working","summary":"s"}]}`,
+		},
+		"usage limit": {
+			Agents{Agents: []Agent{{Agent: "a", Project: "p", Worktree: "w", Status: AgentWaiting, Kind: KindClaude, UsageLimit: &UsageLimit{}}}},
+			`{"type":"agents","agents":[{"agent":"a","project":"p","worktree":"w","status":"waiting","kind":"claude","usageLimit":{}}]}`,
+		},
+		"tool image": {
+			ChatUpdate{Agent: "a", Items: []Item{{ID: "i", Kind: ItemTool, State: StateComplete, Images: []Image{{Image: "abc", Width: 10, Height: 20}}}}},
+			`{"type":"chatUpdate","agent":"a","items":[{"id":"i","pos":0,"at":0,"kind":"tool","state":"complete","text":"","images":[{"image":"abc","width":10,"height":20}]}]}`,
+		},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -542,22 +609,23 @@ func TestOptionalFieldsAbsent(t *testing.T) {
 
 func TestEmptyArraysEncodeAsArrays(t *testing.T) {
 	cases := map[string]Message{
-		"agents":   Agents{},
-		"projects": Projects{},
-		"setups":   Setups{},
-		"plans":    Usage{},
-		"windows":  Usage{Plans: []UsagePlan{{}}},
-		"items":    Chat{},
-		"sections": ItemDetail{},
-		"requests": ChatState{},
-		"queued":   ChatState{},
-		"commands": Commands{},
-		"files":    Changes{},
-		"models":   Models{},
-		"modes":    Settings{},
-		"answers":  Answer{},
-		"labels":   Answer{Answers: []QuestionAnswer{{}}},
-		"options":  ChatState{Requests: []Request{{Questions: []Question{{}}}}},
+		"agents":      Agents{},
+		"projects":    Projects{},
+		"automations": Automations{},
+		"setups":      Setups{},
+		"plans":       Usage{},
+		"windows":     Usage{Plans: []UsagePlan{{}}},
+		"items":       Chat{},
+		"sections":    ItemDetail{},
+		"requests":    ChatState{},
+		"queued":      ChatState{},
+		"commands":    Commands{},
+		"files":       Changes{},
+		"models":      Models{},
+		"modes":       Settings{},
+		"answers":     Answer{},
+		"labels":      Answer{Answers: []QuestionAnswer{{}}},
+		"options":     ChatState{Requests: []Request{{Questions: []Question{{}}}}},
 	}
 	for key, msg := range cases {
 		out, err := Encode(msg)

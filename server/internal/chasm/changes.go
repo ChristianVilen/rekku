@@ -95,15 +95,15 @@ func (c *Client) fetchChanges(ctx context.Context, agent string, scope protocol.
 	})
 }
 
-// repositoryOf returns the worktree under which the agent stands in the agent
-// list, if Chasm lists it and it is in a git repository.
+// repositoryOf returns the worktree of the agent if Chasm lists it and it is
+// in a git repository.
 func (x *index) repositoryOf(agent string) (worktreeKey, bool) {
-	for _, c := range x.cards() {
-		if slices.ContainsFunc(c.agents, func(s session) bool { return s.ID == agent }) {
-			return c.key, c.listed && x.projects[c.key.Project].isRepository()
-		}
+	s, ok := x.sessions[agent]
+	if !ok || !s.shownForChat() {
+		return worktreeKey{}, false
 	}
-	return worktreeKey{}, false
+	c := x.cardFor(s, x.workspace.seats(), x.formerWorktrees())
+	return c.key, c.listed && x.projects[c.key.Project].isRepository()
 }
 
 // fetchTexts is what the owner reads when a fetch fails.
@@ -112,7 +112,10 @@ type fetchTexts struct {
 	// gone is for something that Chasm does not have any more.
 	gone string
 	// refused is for a bridge that does not know the fetch.
-	refused string
+	refused     string
+	failedErr   *Error
+	goneErr     *Error
+	internalErr *Error
 }
 
 var changesTexts = fetchTexts{
@@ -124,13 +127,21 @@ var changesTexts = fetchTexts{
 // fetchedBody reads the body of a Fetched. It returns the content of the
 // answer named want.
 func fetchedBody(result variant, want string, texts fetchTexts, log *onceLog) (json.RawMessage, error) {
+	failedErr := texts.failedErr
+	if failedErr == nil {
+		failedErr = serverError(texts.failed)
+	}
+	goneErr := texts.goneErr
+	if goneErr == nil {
+		goneErr = serverError(texts.gone)
+	}
 	switch result.name {
 	case "Ok":
 		var body variant
 		_ = decode(result.body, &body)
 		if body.name != want {
 			log.skip("fetch", body.name)
-			return nil, serverError(texts.failed)
+			return nil, failedErr
 		}
 		return body.body, nil
 	case "Err":
@@ -145,7 +156,7 @@ func fetchedBody(result variant, want string, texts fetchTexts, log *onceLog) (j
 	_ = decode(result.body, &reason)
 	switch reason.name {
 	case "NotFound":
-		return nil, serverError(texts.gone)
+		return nil, goneErr
 	case "Superseded":
 		// Chasm 0.1.8 does this only for its history.
 		return nil, unavailable("Chasm took another request instead. Try again.")
@@ -158,10 +169,13 @@ func fetchedBody(result variant, want string, texts fetchTexts, log *onceLog) (j
 		if internal.Message == "disconnected" {
 			return nil, unavailable("The connection to Chasm was lost.")
 		}
+		if texts.internalErr != nil {
+			return nil, texts.internalErr
+		}
 		return nil, serverError(cmp.Or(sentence(internal.Message), texts.failed))
 	}
 	log.skip("fetch error", reason.name)
-	return nil, serverError(texts.failed)
+	return nil, failedErr
 }
 
 var changeKinds = map[string]protocol.ChangeKind{

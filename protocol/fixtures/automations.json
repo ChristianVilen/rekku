@@ -1,0 +1,75 @@
+{
+  "type": "automations",
+  "automations": [
+    {
+      "automation": "auto-nightly-review",
+      "run": "run-nightly-1",
+      "name": "Nightly review",
+      "project": "orchard",
+      "projectId": "project-orchard",
+      "profile": {
+        "label": "Work",
+        "color": "#4f8ef7"
+      },
+      "kind": "asks",
+      "summary": "Waiting to run tests",
+      "at": 1796886800,
+      "chat": {
+        "agent": "agent-auto-1",
+        "project": "orchard",
+        "projectId": "project-orchard",
+        "profile": {
+          "label": "Work",
+          "color": "#4f8ef7"
+        },
+        "worktree": "auto-nightly",
+        "branch": "auto/nightly-review",
+        "status": "waiting",
+        "reason": "approval",
+        "openRequest": "Run npm test",
+        "since": 1796886800,
+        "kind": "claude"
+      }
+    },
+    {
+      "automation": "auto-deps",
+      "run": "run-deps-2",
+      "name": "Check dependencies",
+      "project": "lighthouse",
+      "projectId": "project-lighthouse",
+      "kind": "failed",
+      "summary": "Lockfile update failed",
+      "detail": "npm error code ENOTFOUND\nnpm error network request failed",
+      "at": 1796886500
+    },
+    {
+      "automation": "auto-changelog",
+      "run": "run-changelog-3",
+      "name": "Draft changelog",
+      "project": "orchard",
+      "projectId": "project-orchard",
+      "kind": "changes",
+      "summary": "Updated CHANGELOG.md with 4 entries",
+      "at": 1796886200,
+      "seen": true
+    },
+    {
+      "automation": "auto-audit",
+      "run": "run-audit-4",
+      "name": "Security audit",
+      "project": "lighthouse",
+      "projectId": "project-lighthouse",
+      "kind": "finding",
+      "summary": "2 outdated packages found",
+      "at": 1796885900
+    },
+    {
+      "automation": "auto-lint",
+      "name": "Nightly lint",
+      "project": "orchard",
+      "projectId": "project-orchard",
+      "kind": "working",
+      "summary": "Checking 12 files"
+    }
+  ]
+}

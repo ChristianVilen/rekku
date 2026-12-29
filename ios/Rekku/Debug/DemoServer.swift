@@ -203,6 +203,8 @@
         run(request.action, id: request.id, request, mac.interrupt)
       case .markSeen(let request):
         run(request.action, id: request.id, request, mac.markSeen)
+      case .markAutomationSeen(let request):
+        run(request.action, id: request.id, request, mac.markAutomationSeen)
       case .snooze(let request):
         run(request.action, id: request.id, request, mac.snooze)
       case .wake(let request):

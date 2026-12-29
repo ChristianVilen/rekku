@@ -210,6 +210,8 @@ func (c *conn) handle(data []byte) {
 		c.background(func() { c.act(m.ID, m.Agent, "interrupt", m) })
 	case protocol.MarkSeen:
 		c.background(func() { c.act(m.ID, m.Agent, "markSeen", m) })
+	case protocol.MarkAutomationSeen:
+		c.background(func() { c.act(m.ID, "", "markAutomationSeen", m) })
 	case protocol.Snooze:
 		c.background(func() { c.act(m.ID, m.Agent, "snooze", m) })
 	case protocol.Wake:

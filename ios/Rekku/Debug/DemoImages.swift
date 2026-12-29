@@ -17,6 +17,10 @@
     static let lost = image(4, width: 1200, height: 900)
     /// Its first download fails.
     static let unsteady = image(5, width: 900, height: 900)
+    /// An inline image attached to a tool call (without `type` or `bytes`, like tool results).
+    static let toolPreview = ChatImage(
+      image: ImageID(rawValue: String(repeating: "0", count: 63) + "6"),
+      width: 1200, height: 720)
 
     private var uploads: [ImageID: Data] = [:]
     private var failed: Set<ImageID> = []
@@ -52,7 +56,7 @@
       if image == Self.unsteady.id, failed.insert(image).inserted {
         throw Self.connectionLost
       }
-      let drawings = [Self.tall, Self.wide, Self.thin, Self.unsteady]
+      let drawings = [Self.tall, Self.wide, Self.thin, Self.unsteady, Self.toolPreview]
       guard let known = drawings.first(where: { $0.id == image }) else {
         throw ImageRequestFailure.refused(
           ImageError(code: .unknownImage, message: "The Mac does not have this image any more."))

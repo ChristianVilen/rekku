@@ -68,6 +68,10 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
       #"{"type":"settings","agent":"a","model":{},"effort":{"now":"low","next":"high","when":"x1"},"mode":{"now":"x2"},"models":[],"modes":[{"mode":"x3"}]}"#,
       3
     ),
+    (
+      #"{"type":"automations","automations":[{"automation":"a","name":"n","project":"p","kind":"x1","summary":"s"}]}"#,
+      1
+    ),
   ])
   func `Unknown values decode as unknown and keep their raw values`(json: String, count: Int)
     throws
@@ -312,6 +316,46 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
       ClientMessage.pushConfig(PushConfig(id: 1, notifyAlways: false, notifyDone: true)))
     #expect(pushConfig["token"] == nil)
     #expect(pushConfig["sandbox"] == nil)
+
+    let automation = try encodedObject(
+      AutomationRun(
+        automation: AutomationID(rawValue: "a"), name: "n", project: "p", kind: .working,
+        summary: "s"))
+    #expect(Set(automation.keys) == ["automation", "name", "project", "kind", "summary"])
+
+    let usageLimit = try encodedObject(UsageLimit())
+    #expect(usageLimit.isEmpty)
+
+    let toolImage = try encodedObject(
+      ChatImage(image: ImageID(rawValue: "abc"), width: 100, height: 200))
+    #expect(Set(toolImage.keys) == ["image", "width", "height"])
+  }
+
+  @Test func `Tool images decode without type or bytes`() throws {
+    guard
+      case .chatUpdate(let update) = try JSONDecoder().decode(
+        ServerMessage.self, from: loadFixture("chat_tool_images"))
+    else {
+      Issue.record("Not a chatUpdate message")
+      return
+    }
+    let image = try #require(update.items.first?.images?.first)
+    #expect(image.type == nil)
+    #expect(image.bytes == nil)
+    #expect(image.width == 1176)
+    #expect(image.height == 1568)
+  }
+
+  @Test func `Automation run id prefers run over automation`() {
+    let withRun = AutomationRun(
+      automation: AutomationID(rawValue: "auto-1"), run: AutomationRunID(rawValue: "run-1"),
+      name: "Nightly", project: "orchard", kind: .asks, summary: "Waiting")
+    #expect(withRun.id == "run-1")
+
+    let withoutRun = AutomationRun(
+      automation: AutomationID(rawValue: "auto-2"), name: "Lint", project: "orchard",
+      kind: .working, summary: "Running")
+    #expect(withoutRun.id == "auto-2")
   }
 
   @Test func `Times convert to dates`() {
@@ -330,5 +374,19 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     let awake = Awake(active: true, activeAgents: 0, manualUntil: 1_796_886_808)
     #expect(awake.manualUntilDate == date)
     #expect(Awake(active: false, activeAgents: 0).manualUntilDate == nil)
+
+    let limit = UsageLimit(resetsAt: 1_796_886_808, continues: true)
+    #expect(limit.resetsAtDate == date)
+    #expect(UsageLimit().resetsAtDate == nil)
+
+    let run = AutomationRun(
+      automation: AutomationID(rawValue: "a"), name: "n", project: "p", kind: .finding,
+      summary: "s", at: 1_796_886_808)
+    #expect(run.atDate == date)
+    #expect(
+      AutomationRun(
+        automation: AutomationID(rawValue: "a"), name: "n", project: "p", kind: .working,
+        summary: "s"
+      ).atDate == nil)
   }
 }
