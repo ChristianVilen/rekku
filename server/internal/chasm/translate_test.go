@@ -424,7 +424,7 @@ func TestApprovals(t *testing.T) {
 	)
 	wantLines(t, "results", e.results(), []string{"Send", "Approve", "Deny outdated", "Send", "Deny", "Send", "ApproveAlways"})
 	st, r := e.firstRequest(t)
-	if r.Kind != protocol.RequestApproval || r.Title != "Run a command" || !r.TakesReason || r.Always != "cargo test --workspace" {
+	if r.Kind != protocol.RequestApproval || r.Title != "Run a command" || !r.TakesReason || r.Always != "cargo test *" {
 		t.Errorf("request = %+v", r)
 	}
 	if len(r.Sections) != 1 || r.Sections[0].Text != "cargo test --workspace" || r.Sections[0].Format != protocol.FormatCode {

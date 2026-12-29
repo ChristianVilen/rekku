@@ -68,7 +68,7 @@ unset_chasm_variables() {
 
 build_and_test_bridge() {
     cargo build --locked -p chasm -p chasm-daemon -p chasm-shim &&
-        cargo test --locked -p chasm --test bridge
+        cargo test --locked -p chasm --test ctl_bridge
 }
 
 # Checks the built bridge against the running Chasm, then installs it. To check
