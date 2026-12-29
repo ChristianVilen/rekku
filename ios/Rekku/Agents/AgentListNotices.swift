@@ -8,14 +8,14 @@ struct AgentListNotices: View {
   let actions: ActionOutbox
   let newAgent: NewAgentModel
   /// Opens the sheet **New agent** with its draft.
-  let onOpenNewAgent: () -> Void
+  let onOpenNewAgent: (ProjectID?) -> Void
 
   @State private var openImage: ChatImage?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
     let failures = actions.listFailures
-    let startProblem = newAgent.isSheetOpen ? nil : newAgent.problem
+    let startProblem = newAgent.listProblem
     let lateStarts = newAgent.starts.filter(\.isLate)
     let hasProblems = !failures.isEmpty || startProblem != nil || !lateStarts.isEmpty
     let archive = actions.undoableArchive
@@ -28,13 +28,17 @@ struct AgentListNotices: View {
               VStack(spacing: 8) {
                 if let startProblem {
                   ProblemCard(
-                    title: String(localized: "The new agent did not start"), message: startProblem
+                    title: String(localized: "The new agent did not start"),
+                    message: startProblem.message
                   ) {
-                    Button("Edit", action: onOpenNewAgent)
+                    Button("Edit") { onOpenNewAgent(startProblem.project) }
                     Button("Dismiss") { newAgent.dismissProblem() }
                   }
                 }
                 ForEach(lateStarts) { start in
+                  let canEdit =
+                    newAgent.sending == nil
+                    && connection.projects.contains { $0.project == start.request.project }
                   ProblemCard(
                     title: String(localized: "The new agent did not appear"),
                     subtitle: start.request.projectName,
@@ -43,10 +47,9 @@ struct AgentListNotices: View {
                     content: start.request.prompt, onOpenImage: { openImage = $0 }
                   ) {
                     Button("Edit") {
-                      newAgent.takeBack(start)
-                      onOpenNewAgent()
+                      if newAgent.takeBack(start) { onOpenNewAgent(nil) }
                     }
-                    .disabled(newAgent.sending != nil)
+                    .disabled(!canEdit)
                     Button("Dismiss") { newAgent.forget(start.id) }
                   }
                 }

@@ -61,24 +61,21 @@ final class ServerConnection {
     agentsByID[id]
   }
 
-  /// `true` when **New agent** can do something.
-  var canStartAgent: Bool { isReady && !projects.isEmpty }
-
   /// The limits of the plan that agents of this kind use.
   func usage(of kind: AgentKind) -> PlanUsage? {
     plans.first { $0.kind == kind }
   }
 
-  /// The branches of each project that has the same name as another one, as far as it has agents.
-  var detailsOfRepeatedProjects: [ProjectID: String] {
-    let repeatedNames = projects.map(\.name).repeated
-    guard !repeatedNames.isEmpty else { return [:] }
-    let groups = AgentProject.projects(for: (agentProjects?.agents ?? []) + snoozedAgents)
-    var details: [ProjectID: String] = [:]
-    for group in groups where repeatedNames.contains(group.name) {
-      if case .project(let id) = group.id { details[id] = group.branchList }
+  /// The branches of `project` when another project has the same name, as far as it has agents.
+  func repeatedProjectDetail(for project: Project) -> String? {
+    guard projects.count(where: { $0.name == project.name }) > 1 else { return nil }
+    let agents = ((agentProjects?.agents ?? []) + snoozedAgents).filter {
+      $0.projectId == project.project
     }
-    return details
+    guard let group = AgentProject.projects(for: agents).first, !group.branchList.isEmpty else {
+      return nil
+    }
+    return group.branchList
   }
 
   /// The agent that the `newAgent` message with this action started.

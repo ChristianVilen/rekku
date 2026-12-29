@@ -134,9 +134,7 @@ private struct ConnectedRootView: View {
         onSignOutOfTailscale: tailnet != nil ? onSignOutOfTailscale : nil)
     }
     .sheet(isPresented: $showsNewAgent) {
-      NewAgentSheet(
-        model: newAgent, connection: connection,
-        openChatProject: openAgent.flatMap(connection.agent)?.projectGroup)
+      NewAgentSheet(model: newAgent, connection: connection)
     }
     .fullScreenCover(item: $openPreview) { target in
       PreviewScreen(target: target, connection: connection, tailnet: tailnet)
@@ -177,9 +175,10 @@ private struct ConnectedRootView: View {
       })
   }
 
-  /// Opens the sheet **New agent**, with a project or with what it had before.
+  /// Opens **New agent** for `project` (unless a start is already sending), or reopens it with
+  /// the project already in `newAgent` when `project` is `nil`.
   private func openNewAgent(in project: ProjectID?) {
-    if let project { newAgent.chosenProject = project }
+    if let project { newAgent.chooseProject(project) }
     showsNewAgent = true
   }
 
@@ -455,8 +454,7 @@ private struct SidebarView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .navigationTitle(connection.hostname ?? "Rekku")
     .navigationBarTitleDisplayMode(.inline)
-    .connectionToolbar(
-      connection: connection, onNewAgent: { onNewAgent(nil) }, onOpenSettings: onOpenSettings)
+    .connectionToolbar(connection: connection, onOpenSettings: onOpenSettings)
   }
 }
 

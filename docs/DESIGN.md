@@ -224,9 +224,9 @@ The phone follows the rules of Chasm's own composer (`send` in `crates/chasm-app
 
 The owner approved these screens on 2026-12-22. They follow the look of Chasm, so that the owner sees the same thing on the phone and on the Mac.
 
-- The agent list has the levels of Chasm's sidebar: project, then branch with the added and deleted lines, then chat, then the subagents that work now. The title of a row is the chat title. A tap on a project folds it.
-- Projects with an active agent come first. An agent is active when it works, needs the owner, or is done with a reply that the owner has not read. The other projects follow, with the latest activity first, so stale projects go to the bottom. Snoozed agents do not count.
-- Active projects keep the order of Chasm's sidebar between themselves, so they do not change places while their agents work. The worktrees of a project and the agents of a worktree always keep that order. The server sorts the list, so all devices show the same order. The project picker for a new agent keeps the order of the sidebar.
+- The agent list has the levels of Chasm's sidebar: project, then branch with the added and deleted lines, then chat, then the subagents that work now. All projects of Chasm's sidebar appear in the list, also without active agents, each with a `+` button to start a new agent. The title of a row is the chat title. A tap on a project with agents or setups folds it.
+- Projects with an active agent come first. An agent is active when it works, needs the owner, or is done with a reply that the owner has not read. The other projects follow, with the latest activity first, so stale projects go to the bottom. Projects with no agents or setups follow at the end, in the order of Chasm's sidebar. Snoozed agents do not count.
+- Active projects keep the order of Chasm's sidebar between themselves, so they do not change places while their agents work. The worktrees of a project and the agents of a worktree always keep that order. The server sorts the list, so all devices show the same order.
 - A waiting row is yellow and says why the agent waits, for example "Wants approval". Idle agents are grey.
 - A line at the top of the list counts the agents that need the owner and the agents that are done. A tap on a count opens the next one of them.
 - The chat header shows the chat title, the model and the effort, the status, and the project and branch. When space is short, the project and the branch go away first.
@@ -253,7 +253,7 @@ The owner approved these screens on 2026-12-22. They follow the look of Chasm, s
    - A cookie names the device, because a page cannot send the device token with its scripts and WebSockets. The cookie works for one port only, so a page cannot use it to open another dev server.
    - The web view never falls back to a direct connection. Another site does not load in the preview. The app offers to open it in Safari.
    - Chasm reads the ports every 15 seconds. It could do this faster with `WatchJobs`, but the bridge does not have that command, and we do not want to change the fork for it.
-- **New agent.** The owner chooses the project and Claude Code or `agy`, and types or speaks the prompt. The agent starts in a new worktree by default, or in the main checkout. Chasm names the branch from the prompt.
+- **New agent.** The owner taps `+` on a project in the list, chooses Claude Code or `agy`, and types or speaks the prompt. The sheet shows the project name in its header and has no project picker. The agent starts in a new worktree by default, or in the main checkout. Chasm names the branch from the prompt.
    - A new worktree is one action in Chasm, `CreateWorktree`, with the prompt in it. Chasm answers this action only when the setup is done, and a hook such as `npm install` can take minutes. So the server tells the phone `ok` as soon as Chasm shows the setup, and must not start the bridge again while the setup runs.
    - The main checkout needs two actions, `NewSession` and `Send`. The phone sends both, as `newAgent` and `prompt`. If the prompt fails, the text is in a "not sent" card in the new chat.
    - The agent has the action ID of the phone in `startedBy`, so the app knows which chat to open. A setup can end between two lists, so the setup list alone is not enough.

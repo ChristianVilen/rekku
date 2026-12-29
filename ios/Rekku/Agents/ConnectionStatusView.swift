@@ -43,18 +43,14 @@ struct ConnectionStatusView: View {
 
 extension View {
   func connectionToolbar(
-    connection: ServerConnection, onNewAgent: @escaping () -> Void,
-    onOpenSettings: @escaping () -> Void
+    connection: ServerConnection, onOpenSettings: @escaping () -> Void
   ) -> some View {
-    modifier(
-      ConnectionToolbarModifier(
-        connection: connection, onNewAgent: onNewAgent, onOpenSettings: onOpenSettings))
+    modifier(ConnectionToolbarModifier(connection: connection, onOpenSettings: onOpenSettings))
   }
 }
 
 private struct ConnectionToolbarModifier: ViewModifier {
   let connection: ServerConnection
-  let onNewAgent: () -> Void
   let onOpenSettings: () -> Void
 
   func body(content: Content) -> some View {
@@ -64,10 +60,6 @@ private struct ConnectionToolbarModifier: ViewModifier {
           ToolbarItem(placement: .topBarLeading) {
             ConnectionStatusView(connection: connection)
           }
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-          Button("New agent", systemImage: "plus", action: onNewAgent)
-            .disabled(!connection.canStartAgent)
         }
         ToolbarItem(placement: .topBarTrailing) {
           Button("Settings", systemImage: "gearshape", action: onOpenSettings)

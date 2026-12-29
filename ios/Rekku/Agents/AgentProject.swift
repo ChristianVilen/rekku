@@ -44,6 +44,47 @@ struct AgentProject: Equatable, Identifiable {
     }
     return projects
   }
+
+  /// Keeps `agentProjects` in the server's order, then appends projects from `setups` and remaining
+  /// empty projects from `startable` in Chasm's sidebar order.
+  static func merge(
+    agentProjects: [AgentProject], startable: [Project], setups: [Setup]
+  ) -> [AgentProject] {
+    var seenIDs: Set<ID> = []
+    var matchedStartable: Set<ProjectID> = []
+    var seenNames: Set<String> = []
+    var result: [AgentProject] = []
+    for project in agentProjects {
+      guard seenIDs.insert(project.id).inserted else { continue }
+      result.append(project)
+      seenNames.insert(project.name)
+      if let resolved = startable.project(for: project.id) {
+        matchedStartable.insert(resolved.project)
+      }
+    }
+    for setup in setups where seenNames.insert(setup.project).inserted {
+      if let matched = startable.first(where: {
+        $0.name == setup.project && !matchedStartable.contains($0.project)
+      }) {
+        matchedStartable.insert(matched.project)
+        let id = ID.project(matched.project)
+        if seenIDs.insert(id).inserted {
+          result.append(AgentProject(id: id, name: matched.name))
+        }
+      } else {
+        let id = ID.name(setup.project)
+        if seenIDs.insert(id).inserted {
+          result.append(AgentProject(id: id, name: setup.project))
+        }
+      }
+    }
+    for project in startable where matchedStartable.insert(project.project).inserted {
+      let id = ID.project(project.project)
+      guard seenIDs.insert(id).inserted else { continue }
+      result.append(AgentProject(id: id, name: project.name))
+    }
+    return result
+  }
 }
 
 /// The agents that work in one worktree. All of them have the same branch and the same line counts.

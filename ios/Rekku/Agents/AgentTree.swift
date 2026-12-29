@@ -34,7 +34,8 @@ struct AgentTree: View {
     let actions = AgentListActions(
       outbox: outbox, canAct: canAct, onRename: { renamedAgent = $0 },
       onOpenPreview: onOpenPreview, onOpenChanges: onOpenChanges)
-    let shownProjects = projects + setups.projects(without: projects, known: startableProjects)
+    let shownProjects = AgentProject.merge(
+      agentProjects: projects, startable: startableProjects, setups: setups)
     let repeatedNames = shownProjects.map(\.name).repeated
     // A setup has only the name of its project. Of two projects with that name, the first gets it.
     let setupsByProject = Dictionary(grouping: setups) { setup in
@@ -44,27 +45,28 @@ struct AgentTree: View {
       AgentSummary(projects: projects, current: selected, onOpen: onOpen)
       ForEach(shownProjects) { project in
         let projectSetups = setupsByProject[project.id] ?? []
-        let isFolded = folded.contains(project)
+        let hasItems = !project.agents.isEmpty || !projectSetups.isEmpty
+        let isFolded = hasItems && folded.contains(project)
         let startable = startableProjects.project(for: project.id)
+        let repeatedDetail =
+          repeatedNames.contains(project.name) && !project.branchList.isEmpty
+          ? project.branchList : nil
         ProjectRow(
           name: project.name,
-          // Under an open project, the branches have their own rows.
-          detail: isFolded && repeatedNames.contains(project.name) ? project.branchList : nil,
+          repeatedDetail: repeatedDetail,
           agentCount: project.agents.count,
           waitingCount: project.agents.count { $0.status == .waiting }
             + projectSetups.count { $0.state == .stopped },
-          isFolded: isFolded
-        ) {
-          withAnimation(.spring(duration: 0.25, bounce: 0)) {
-            folded.toggle(project, in: shownProjects)
-          }
-        }
-        .contextMenu {
-          Button("New agent", systemImage: "plus") {
-            if let startable { onNewAgent(startable.project) }
-          }
-          .disabled(!canAct || startable == nil)
-        }
+          isFolded: isFolded,
+          canStartAgent: canAct,
+          onNewAgent: startable.map { target in { onNewAgent(target.project) } },
+          onToggle: hasItems
+            ? {
+              withAnimation(.spring(duration: 0.25, bounce: 0)) {
+                folded.toggle(project, in: shownProjects)
+              }
+            } : nil
+        )
         .modifier(PlainListRow())
         .selectionDisabled()
         if !isFolded {
@@ -82,10 +84,11 @@ struct AgentTree: View {
       if !snoozed.isEmpty {
         ProjectRow(
           name: String(localized: "Snoozed"), symbolName: "moon.zzz", agentCount: snoozed.count,
-          waitingCount: 0, isFolded: !isSnoozedOpen
-        ) {
-          withAnimation(.spring(duration: 0.25, bounce: 0)) { isSnoozedOpen.toggle() }
-        }
+          waitingCount: 0, isFolded: !isSnoozedOpen,
+          onToggle: {
+            withAnimation(.spring(duration: 0.25, bounce: 0)) { isSnoozedOpen.toggle() }
+          }
+        )
         .modifier(PlainListRow())
         .selectionDisabled()
         if isSnoozedOpen {
@@ -107,7 +110,7 @@ struct AgentTree: View {
       SetupScreen(setup: setup, outbox: outbox, canAct: canAct)
     }
     .overlay {
-      if projects.isEmpty, snoozed.isEmpty, setups.isEmpty {
+      if shownProjects.isEmpty, snoozed.isEmpty {
         ContentUnavailableView {
           VStack(spacing: 10) {
             RekkuMark(lineWidth: 2.6)
@@ -127,21 +130,6 @@ struct AgentTree: View {
     Binding(
       get: { setups.first { $0.setup == openSetup } },
       set: { if $0 == nil { openSetup = nil } })
-  }
-}
-
-extension [Setup] {
-  /// The projects of these setups that have no row in the list yet.
-  fileprivate func projects(
-    without others: [AgentProject], known: [Project]
-  ) -> [AgentProject] {
-    var names = Set(others.map(\.name))
-    return compactMap { setup in
-      guard names.insert(setup.project).inserted else { return nil }
-      let project = known.first { $0.name == setup.project }?.project
-      return AgentProject(
-        id: project.map { .project($0) } ?? .name(setup.project), name: setup.project)
-    }
   }
 }
 
@@ -225,52 +213,108 @@ extension Int {
 private struct ProjectRow: View {
   let name: String
   /// Tells the project apart from another one with the same name.
-  var detail: String? = nil
+  var repeatedDetail: String? = nil
   var symbolName: String? = nil
   let agentCount: Int
   let waitingCount: Int
   let isFolded: Bool
-  let onToggle: () -> Void
+  var canStartAgent = false
+  var onNewAgent: (() -> Void)? = nil
+  var onToggle: (() -> Void)? = nil
 
   var body: some View {
-    Button(action: onToggle) {
-      HStack(spacing: 9) {
-        Image(systemName: "chevron.down")
-          .font(.caption2.weight(.bold))
-          .foregroundStyle(Theme.faint)
-          .rotationEffect(.degrees(isFolded ? -90 : 0))
-          .frame(width: 12)
-          .accessibilityHidden(true)
-        if let symbolName {
-          Image(systemName: symbolName)
-            .font(.subheadline)
-            .foregroundStyle(Theme.faint)
-            .accessibilityHidden(true)
+    let label = ProjectRowLabel(
+      name: name,
+      // Under an open project, the branches have their own rows.
+      detail: isFolded ? repeatedDetail : nil,
+      symbolName: symbolName,
+      agentCount: agentCount,
+      waitingCount: waitingCount,
+      hasItems: onToggle != nil,
+      isFolded: isFolded)
+    HStack(spacing: 4) {
+      if let onToggle {
+        Button(action: onToggle) {
+          label
         }
-        VStack(alignment: .leading, spacing: 1) {
-          Text(name)
-            .font(.headline)
-            .foregroundStyle(Theme.strong)
-          if let detail, !detail.isEmpty {
-            Text(verbatim: detail)
-              .font(.footnote)
-              .foregroundStyle(Theme.muted)
-              .lineLimit(1)
+        // A list row runs all of its plain buttons with one tap. A borderless button runs alone.
+        .buttonStyle(.borderless)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits([.isHeader, .isButton])
+        .accessibilityValue(isFolded ? "Folded" : "Open")
+      } else {
+        label
+          .accessibilityElement(children: .combine)
+          .accessibilityAddTraits(.isHeader)
+      }
+      if let onNewAgent {
+        let newAgentLabel: LocalizedStringKey =
+          if let repeatedDetail {
+            "New agent in \(name), \(repeatedDetail)"
+          } else {
+            "New agent in \(name)"
           }
+        Button(action: onNewAgent) {
+          Image(systemName: "plus")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(Theme.muted)
+            .opacity(canStartAgent ? 1 : 0.4)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.rect)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        if isFolded {
-          FoldedCounts(agentCount: agentCount, waitingCount: waitingCount)
+        .buttonStyle(.borderless)
+        .disabled(!canStartAgent)
+        .accessibilityLabel(newAgentLabel)
+      }
+    }
+    .padding(.leading, 16)
+    .padding(.trailing, onNewAgent == nil ? 16 : 6)
+  }
+}
+
+private struct ProjectRowLabel: View {
+  let name: String
+  let detail: String?
+  let symbolName: String?
+  let agentCount: Int
+  let waitingCount: Int
+  let hasItems: Bool
+  let isFolded: Bool
+
+  var body: some View {
+    HStack(spacing: 9) {
+      Image(systemName: "chevron.down")
+        .font(.caption2.weight(.bold))
+        .foregroundStyle(Theme.faint)
+        .rotationEffect(.degrees(isFolded ? -90 : 0))
+        .opacity(hasItems ? 1 : 0)
+        .frame(width: 12)
+        .accessibilityHidden(true)
+      if let symbolName {
+        Image(systemName: symbolName)
+          .font(.subheadline)
+          .foregroundStyle(Theme.faint)
+          .accessibilityHidden(true)
+      }
+      VStack(alignment: .leading, spacing: 1) {
+        Text(name)
+          .font(.headline)
+          .foregroundStyle(Theme.strong)
+        if let detail, !detail.isEmpty {
+          Text(verbatim: detail)
+            .font(.footnote)
+            .foregroundStyle(Theme.muted)
+            .lineLimit(1)
         }
       }
-      .padding(.horizontal, 16)
-      .frame(minHeight: 44)
-      .contentShape(.rect)
+      .multilineTextAlignment(.leading)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if isFolded {
+        FoldedCounts(agentCount: agentCount, waitingCount: waitingCount)
+      }
     }
-    .buttonStyle(.plain)
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits([.isHeader, .isButton])
-    .accessibilityValue(isFolded ? "Folded" : "Open")
+    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+    .contentShape(.rect)
   }
 }
 

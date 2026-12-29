@@ -39,10 +39,17 @@ final class NewAgentModel {
     var effort: String?
   }
 
+  /// Why a start failed, scoped to its project.
+  struct StartProblem: Equatable {
+    let project: ProjectID
+    let message: String
+  }
+
   /// The first prompt.
   let draft: ChatDraft
+  /// The project that opened the sheet.
+  private(set) var chosenProject: ProjectID?
   /// The choices of the owner. `nil` while the default counts.
-  var chosenProject: ProjectID?
   var chosenKind: AgentKind?
   var chosenPlace: AgentPlace?
   /// Counts only for its own program, so a change of the project or the kind brings back the default.
@@ -52,7 +59,7 @@ final class NewAgentModel {
   /// The start that Chasm did not take yet.
   private(set) var sending: Start?
   /// Why the last start failed. The draft still has its prompt.
-  private(set) var problem: String?
+  private(set) var problem: StartProblem?
   /// The starts that Chasm took, oldest first, until their agents are in the list.
   private(set) var starts: [Start] = []
   /// A new agent whose chat must open. The screen opens it and then resets this.
@@ -70,7 +77,6 @@ final class NewAgentModel {
   private static let longestWait = 60
   /// After the setup left the list, the agent must be there almost at once.
   private static let waitAfterSetup = 5
-  private static let lastProjectKey = "rekku.newAgentProject"
 
   init(connection: ServerConnection, outbox: ActionOutbox, draft: ChatDraft) {
     self.connection = connection
@@ -81,15 +87,22 @@ final class NewAgentModel {
 
   // MARK: - The sheet
 
-  /// The project that the sheet shows: the one that the owner chose, else the last one that the
-  /// owner used, else that of the open chat, else the first.
-  func project(openChatProject: AgentProject.ID?) -> Project? {
-    let projects = connection.projects
-    let last = UserDefaults.standard.string(forKey: Self.lastProjectKey)
-    return projects.first { $0.project == chosenProject }
-      ?? projects.first { $0.project.rawValue == last }
-      ?? openChatProject.flatMap(projects.project(for:))
-      ?? projects.first
+  var project: Project? {
+    connection.projects.first { $0.project == chosenProject }
+  }
+
+  func chooseProject(_ project: ProjectID) {
+    guard sending == nil else { return }
+    chosenProject = project
+  }
+
+  func problem(for project: ProjectID) -> String? {
+    problem?.project == project ? problem?.message : nil
+  }
+
+  var listProblem: StartProblem? {
+    guard let problem else { return nil }
+    return isSheetOpen && problem.project == chosenProject ? nil : problem
   }
 
   func kind(in project: Project) -> AgentKind {
@@ -176,7 +189,7 @@ final class NewAgentModel {
 
   func sheetDidClose() {
     isSheetOpen = false
-    problem = nil
+    if problem?.project == chosenProject { problem = nil }
   }
 
   func dismissProblem() {
@@ -184,8 +197,12 @@ final class NewAgentModel {
   }
 
   /// Puts the prompt and the choices of a start that is late back into the sheet.
-  func takeBack(_ start: Start) {
-    guard sending == nil, starts.contains(where: { $0.id == start.id }) else { return }
+  @discardableResult
+  func takeBack(_ start: Start) -> Bool {
+    guard sending == nil,
+      starts.contains(where: { $0.id == start.id }),
+      connection.projects.contains(where: { $0.project == start.request.project })
+    else { return false }
     forget(start.id)
     draft.restore(start.request.prompt)
     chosenProject = start.request.project
@@ -194,6 +211,7 @@ final class NewAgentModel {
     modelChoice = ModelChoice(
       program: Program(project: start.request.project, kind: start.request.kind),
       model: start.request.model, effort: start.request.effort)
+    return true
   }
 
   /// Forgets a start and its prompt.
@@ -243,13 +261,11 @@ final class NewAgentModel {
     // Only the answer can be lost. Then a second start would make a second agent.
     let isThere = connection.agent(startedBy: id) != nil || setup(of: id) != nil
     guard worked || isThere else {
-      problem = failure?.message
+      problem = failure.map { StartProblem(project: start.request.project, message: $0.message) }
       return
     }
-    UserDefaults.standard.set(start.request.project.rawValue, forKey: Self.lastProjectKey)
     draft.clearText()
     draft.removeAllImages()
-    chosenProject = nil
     chosenKind = nil
     chosenPlace = nil
     modelChoice = nil

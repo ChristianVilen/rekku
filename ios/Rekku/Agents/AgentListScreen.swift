@@ -31,8 +31,7 @@ struct AgentListScreen: View {
       onPairAgain: onPairAgain
     )
     .navigationTitle(connection.hostname ?? "Rekku")
-    .connectionToolbar(
-      connection: connection, onNewAgent: { onNewAgent(nil) }, onOpenSettings: onOpenSettings)
+    .connectionToolbar(connection: connection, onOpenSettings: onOpenSettings)
   }
 }
 
@@ -50,7 +49,8 @@ struct AgentListContent: View {
   let onDictate: (AgentID) -> Void
   let onOpenPreview: (PreviewTarget) -> Void
   let onOpenChanges: (AgentID) -> Void
-  /// Opens the sheet **New agent**, with a project or with what it had before.
+  /// Opens **New agent** for `project` (unless a start is already sending), or reopens it with
+  /// the project already in `newAgent` when `project` is `nil`.
   let onNewAgent: (ProjectID?) -> Void
   let onPairAgain: () -> Void
 
@@ -89,7 +89,7 @@ struct AgentListContent: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
           AgentListNotices(
             connection: connection, actions: actions, newAgent: newAgent,
-            onOpenNewAgent: { onNewAgent(nil) })
+            onOpenNewAgent: onNewAgent)
         }
       } else if connection.state == .connected, let message = connection.chasm?.ownerMessage {
         ContentUnavailableView {

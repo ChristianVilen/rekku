@@ -1,12 +1,12 @@
 import RekkuProtocol
 import SwiftUI
+import UIKit
 
-/// Starts a new agent: its project, its program, its place, its model, and its first prompt.
+/// Starts a new agent in the chosen project: its program, its place, its model, and its first
+/// prompt.
 struct NewAgentSheet: View {
   let model: NewAgentModel
   let connection: ServerConnection
-  /// The project of the open chat.
-  let openChatProject: AgentProject.ID?
 
   @Environment(\.dismiss) private var dismiss
   @State private var dictator = SpeechDictator()
@@ -14,14 +14,12 @@ struct NewAgentSheet: View {
   @State private var openImage: ChatImage?
 
   var body: some View {
-    let project = model.project(openChatProject: openChatProject)
+    let project = model.project
     NavigationStack {
       ScrollView {
         if let project {
           VStack(alignment: .leading, spacing: 20) {
-            NewAgentChoices(
-              model: model, projects: connection.projects,
-              projectDetails: connection.detailsOfRepeatedProjects, project: project)
+            NewAgentChoices(model: model, project: project)
             ModelChoices(
               model: model, program: model.program(in: project), isReady: connection.isReady)
             FormPart(title: "First prompt") {
@@ -33,18 +31,27 @@ struct NewAgentSheet: View {
           .disabled(model.sending != nil)
           .padding(16)
         } else {
-          ContentUnavailableView(
-            "No projects", systemImage: "folder",
-            description: Text("Open a project in Chasm on the Mac first."))
+          ContentUnavailableView {
+            Label("Project not found", systemImage: "folder")
+          } description: {
+            Text("This project is no longer open in Chasm.")
+          } actions: {
+            if model.draft.hasText {
+              Button("Copy prompt", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = model.draft.trimmedText
+              }
+            }
+          }
         }
       }
       .scrollBounceBehavior(.basedOnSize)
       .safeAreaInset(edge: .bottom, spacing: 0) {
-        StartStatus(model: model, isReady: connection.isReady)
+        StartStatus(model: model, project: project?.project, isReady: connection.isReady)
       }
       .background(Theme.panel, ignoresSafeAreaEdges: .all)
       .foregroundStyle(Theme.text, Theme.muted, Theme.faint)
       .navigationTitle("New agent")
+      .navigationSubtitle(Text(verbatim: projectSubtitle(for: project)))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
@@ -80,31 +87,32 @@ struct NewAgentSheet: View {
     }
   }
 
+  private func projectSubtitle(for project: Project?) -> String {
+    guard let project else { return "" }
+    if let detail = connection.repeatedProjectDetail(for: project) {
+      return "\(project.name) · \(detail)"
+    }
+    return project.name
+  }
+
   private func start() {
     if dictator.isActive {
       startsAfterDictation = true
       dictator.finish()
       return
     }
-    guard let project = model.project(openChatProject: openChatProject) else { return }
+    guard let project = model.project else { return }
     model.start(in: project)
   }
 }
 
 private struct NewAgentChoices: View {
-  @Bindable var model: NewAgentModel
-  let projects: [Project]
-  let projectDetails: [ProjectID: String]
+  let model: NewAgentModel
   let project: Project
 
   var body: some View {
     let kind = model.kind(in: project)
     let place = model.place(in: project)
-    FormPart(title: "Project") {
-      ProjectMenu(
-        projects: projects, details: projectDetails, chosen: project,
-        onChoose: { model.chosenProject = $0 })
-    }
     FormPart(title: "Agent") {
       ChoicePair {
         ChoiceButton(title: "Claude Code", isSelected: kind == .claude) {
@@ -157,25 +165,6 @@ struct FormPart<Content: View>: View {
   }
 }
 
-private struct ProjectMenu: View {
-  let projects: [Project]
-  /// Tells projects with the same name apart.
-  let details: [ProjectID: String]
-  let chosen: Project
-  let onChoose: (ProjectID) -> Void
-
-  var body: some View {
-    ChoiceMenu(title: "Project", value: chosen.name, detail: details[chosen.project]) {
-      ForEach(projects) { project in
-        MenuChoice(
-          name: project.name, detail: details[project.project],
-          isSelected: project.project == chosen.project
-        ) { onChoose(project.project) }
-      }
-    }
-  }
-}
-
 /// A menu that shows its value, in the look of the other choices.
 struct ChoiceMenu<Items: View>: View {
   let title: LocalizedStringKey
@@ -210,8 +199,7 @@ struct ChoiceMenu<Items: View>: View {
       }
       .modifier(ChoiceFrame(isSelected: false))
     }
-    // The server gives the projects in the order of Chasm's sidebar, and the models in that of the
-    // agent.
+    // The server gives the models and efforts in the order of the agent.
     .menuOrder(.fixed)
     .disabled(isOff)
     .accessibilityLabel(Text(title))
@@ -288,6 +276,7 @@ private struct ChoiceFrame: ViewModifier {
 /// Under the sheet: the progress of a start, or why it cannot go on.
 private struct StartStatus: View {
   let model: NewAgentModel
+  let project: ProjectID?
   let isReady: Bool
 
   var body: some View {
@@ -299,7 +288,7 @@ private struct StartStatus: View {
             : start.request.place == .worktree
               ? "Chasm names the branch…" : "Chasm starts the agent…",
           showsProgress: true)
-      } else if let problem = model.problem {
+      } else if let problem = project.flatMap(model.problem(for:)) {
         ProblemCard(title: String(localized: "The new agent did not start"), message: problem) {
           Button("Dismiss") { model.dismissProblem() }
         }
