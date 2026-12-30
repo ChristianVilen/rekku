@@ -44,6 +44,10 @@ final class ChatModel {
   @ObservationIgnored private(set) var requestChanges = 0
   /// The prompts that the agent has not taken yet, in the order in which they go out.
   private(set) var queued: [QueuedPrompt] = []
+  /// Why the queue waits, ready to show.
+  private(set) var queueNote: String?
+  /// `true` when the queue stands still until the owner acts.
+  private(set) var queueStuck = false
   /// The background commands and the subagents that run now, in the order in which they started.
   private(set) var tasks: [RunningTask] = []
   /// The tasks that the owner stopped, until they are gone.
@@ -385,6 +389,8 @@ final class ChatModel {
     }
     draft.updateForms(for: requests) { actions.isClosing($0, of: agent) }
     if state.queued != queued { queued = state.queued }
+    if state.queueNote != queueNote { queueNote = state.queueNote }
+    if state.queueStuck != queueStuck { queueStuck = state.queueStuck }
     let tasks = state.tasks ?? []
     if tasks != self.tasks { self.tasks = tasks }
     lastTurn = state.lastTurn

@@ -28,14 +28,15 @@
         _ reason: AgentReason? = nil, openRequest: String? = nil, minutes: Int, title: String?,
         kind: AgentKind = .claude, uncommitted: Bool = false, commits: Int? = nil,
         added: Int? = nil, deleted: Int? = nil, subagents: [Subagent]? = nil,
-        usageLimit: UsageLimit? = nil
+        usageLimit: UsageLimit? = nil, draft: String? = nil, stuckPrompts: Int? = nil
       ) -> Agent {
         Agent(
           agent: id, project: project, worktree: branch, branch: branch, status: status,
           reason: reason, openRequest: openRequest, since: now - minutes * 60, title: title,
           kind: kind, model: kind == .agy ? "Gemini" : "Claude Opus", uncommitted: uncommitted,
           commits: commits, main: branch == "main", added: added, deleted: deleted,
-          subagents: subagents, previews: previews[id], usageLimit: usageLimit)
+          subagents: subagents, previews: previews[id], usageLimit: usageLimit, draft: draft,
+          stuckPrompts: stuckPrompts)
       }
       return [
         agent(
@@ -74,10 +75,11 @@
         ),
         agent(
           failedAgent, "notes-server", "tags", .waiting, .turnFailed, minutes: 40,
-          title: "Add tags to notes"),
+          title: "Add tags to notes", draft: "Try it again with a smaller number of notes.",
+          stuckPrompts: 1),
         agent(
           lostAgent, "notes-server", "backup", .waiting, .runLost, minutes: 65,
-          title: "Write a nightly backup"),
+          title: "Write a nightly backup", stuckPrompts: 2),
         agent(
           limitedAgent, "garden", "soil-sensor", .waiting, .rateLimited, minutes: 80,
           title: nil, kind: .agy,
@@ -91,7 +93,12 @@
         agent(
           setupStoppedAgent, "garden", "harvest", .waiting, .setupStopped, minutes: 3, title: nil),
         agent(
-          onlyAgent, "travel-blog", "main", .idle, minutes: 4000, title: "Sort the photos by day"),
+          onlyAgent, "travel-blog", "main", .idle, minutes: 4000, title: "Sort the photos by day",
+          draft: """
+            Also make one folder for each trip.
+
+            Put the photos without a date into a folder of their own, and tell me how many there are.
+            """),
       ]
     }
 
@@ -331,7 +338,13 @@
             QueuedPrompt(
               prompt: ActionID(rawValue: "01DEMO00000000000000000003"),
               text: "And write a log.", mode: .steer, state: .failed),
-          ]),
+            QueuedPrompt(
+              prompt: ActionID(rawValue: "01DEMO00000000000000000004"),
+              text: "Then test a restore.", mode: .queue, state: .queued),
+            QueuedPrompt(
+              prompt: ActionID(rawValue: "01DEMO00000000000000000005"),
+              text: "Tell me how large a backup is.", mode: .queue, state: .queued),
+          ], queueNote: "not sent: the agent stopped", queueStuck: true),
         chat(
           limitedAgent,
           [
@@ -360,7 +373,8 @@
     static func chat(
       _ agent: AgentID, _ items: [(ItemKind, String)], request: OpenRequest? = nil,
       requests: [OpenRequest] = [], queued: [QueuedPrompt] = [], unread: Bool = false,
-      isWorking: Bool = false, noticeState: ItemState = .failed
+      isWorking: Bool = false, noticeState: ItemState = .failed, queueNote: String? = nil,
+      queueStuck: Bool = false
     ) -> Conversation {
       let now = Int(Date.now.timeIntervalSince1970)
       let turn = TurnID(rawValue: "turn-\(agent.rawValue)")
@@ -376,7 +390,8 @@
         },
         state: ChatState(
           agent: agent, turn: hasTurn ? turn : nil, turnSince: hasTurn ? now - 180 : nil,
-          lastTurn: turn, unread: unread, requests: requests, queued: queued))
+          lastTurn: turn, unread: unread, requests: requests, queued: queued,
+          queueNote: queueNote, queueStuck: queueStuck))
     }
 
     /// 300 items with all kinds and all states.

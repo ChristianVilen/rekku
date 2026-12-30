@@ -43,6 +43,7 @@ struct AgentRow: View {
         .foregroundStyle(titleColor)
         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
       AgentSubtitle(agent: agent, isSelected: isSelected)
+      AgentUnsentLine(agent: agent, isSelected: isSelected)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -95,6 +96,31 @@ private struct AgentSubtitle: View {
         .foregroundStyle(isSelected ? Theme.soft : Theme.muted)
         .lineLimit(2)
     }
+  }
+}
+
+/// The prompts that did not go out and the unsent text of the chat, together on one line.
+struct AgentUnsentLine: View {
+  let agent: Agent
+  let isSelected: Bool
+
+  var body: some View {
+    if let text {
+      text
+        .font(.footnote)
+        .foregroundStyle(isSelected ? Theme.soft : Theme.muted)
+        .lineLimit(1)
+    }
+  }
+
+  private var text: Text? {
+    let stuck = agent.stuckPromptsText.map { Text($0).foregroundStyle(Theme.waiting) }
+    let draft = agent.draftPreview.map {
+      Text("\(Text("Draft").fontWeight(.semibold)) \(Text(verbatim: $0))")
+    }
+    // One `Text`, so that the end of the draft is what gets cut.
+    if let stuck, let draft { return Text("\(stuck) · \(draft)") }
+    return stuck ?? draft
   }
 }
 

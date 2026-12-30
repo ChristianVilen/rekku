@@ -244,6 +244,7 @@ private struct PendingCards: View {
               onOpenImage: { chat.openImage = $0 },
               onDismiss: { chat.dismiss(failure) })
           }
+          QueueNoteLine(chat: chat)
           ForEach(chat.queued) { prompt in
             QueuedPromptCard(
               prompt: prompt, canChange: chat.canAct,
@@ -256,6 +257,23 @@ private struct PendingCards: View {
       .arm($armedCards, for: cards)
       .clipShape(.rect(cornerRadius: 12))
       .padding(.bottom, 8)
+    }
+  }
+}
+
+/// How many prompts wait in the queue, and why.
+private struct QueueNoteLine: View {
+  let chat: ChatModel
+
+  var body: some View {
+    let count = chat.queued.count { $0.state == .queued }
+    if let note = chat.queueNote, count > 0 {
+      Text("\(count) queued · \(note)")
+        .font(.footnote)
+        .foregroundStyle(chat.queueStuck ? Theme.waiting : Theme.muted)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
     }
   }
 }

@@ -58,7 +58,8 @@
         Agent(
           agent: snoozedUntilWokenAgent, project: "garden", worktree: "compost",
           branch: "compost", status: .idle, since: now - 9000, title: "Turn the compost",
-          kind: .claude, snoozed: true, snoozedUntilWoken: true),
+          kind: .claude, snoozed: true, snoozedUntilWoken: true,
+          draft: "Also remind me to add dry leaves."),
       ]
     }
 
@@ -145,7 +146,7 @@
               String(
                 repeating: "This is a long prompt that waits, with many wishes for the menu. ",
                 count: 8), .queue, .queued),
-          ], isWorking: true),
+          ], isWorking: true, queueNote: "waits for your answer"),
         chat(
           macAnswersAgent,
           [

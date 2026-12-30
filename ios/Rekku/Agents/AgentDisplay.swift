@@ -91,6 +91,18 @@ extension Agent {
     }
   }
 
+  var stuckPromptsText: String? {
+    guard let count = stuckPrompts, count > 0 else { return nil }
+    return count == 1
+      ? String(localized: "1 prompt not sent") : String(localized: "\(count) prompts not sent")
+  }
+
+  /// The unsent text of the chat on one line. `nil` when there is none.
+  var draftPreview: String? {
+    let text = draft?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
+    return text.isEmpty ? nil : text
+  }
+
   /// When a snoozed agent wakes, for example "until 9:00".
   var snoozeText: String {
     if snoozedUntilWoken { return String(localized: "until you wake it") }

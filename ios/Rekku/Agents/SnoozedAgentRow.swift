@@ -32,6 +32,7 @@ struct SnoozedAgentRow: View {
           Text(verbatim: "\(agent.project) · \(agent.snoozeText)")
             .font(.footnote)
             .foregroundStyle(isSelected ? Theme.soft : Theme.faint)
+          AgentUnsentLine(agent: agent, isSelected: isSelected)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
