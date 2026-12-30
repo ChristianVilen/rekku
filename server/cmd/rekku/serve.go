@@ -116,7 +116,8 @@ func serve(args []string) (err error) {
 		hub.SetNotifier(notifier)
 		slog.Info("APNs push notifications enabled")
 	}
-	// SetRunning makes srv visible to the control socket.
+	// The control server calls DeviceRemoved only after SetRunning, so srv is
+	// set by then.
 	var srv *api.Server
 	toControlAwake := func(st power.State) control.AwakeStatus {
 		return control.AwakeStatus{

@@ -61,14 +61,13 @@ func isInvalidToken(err error) bool {
 		(e.Status == http.StatusBadRequest && (e.Reason == "BadDeviceToken" || e.Reason == "Unregistered"))
 }
 
-// isRefusedJWT reports whether APNs refused the JWT of the request.
 func isRefusedJWT(err error) bool {
 	reason := apnsReason(err)
 	return reason == "ExpiredProviderToken" || reason == "InvalidProviderToken"
 }
 
 // isTemporary reports whether the same push can work later: APNs did not
-// answer, or it was too busy.
+// answer, had an error of its own, or was too busy.
 func isTemporary(err error) bool {
 	if errors.Is(err, errPermanent) {
 		return false

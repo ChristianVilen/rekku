@@ -22,8 +22,8 @@ const (
 	// counts and subagents) into priority 5 updates so they do not use Apple's
 	// hourly priority 10 budget.
 	panelProgressDebounce = 60 * time.Second
-	// panelHeartbeat is the time from the last send to the next quiet
-	// update. Keep it shorter than panelStaleAfter.
+	// panelHeartbeat is the time from the last send to the next update, also
+	// without a change. Keep it shorter than panelStaleAfter.
 	panelHeartbeat = 10 * time.Minute
 	// panelEndDelay is how long the panel stays after the last agent stops
 	// working or waiting.
@@ -125,9 +125,9 @@ type PanelScheduler struct {
 	automations []protocol.AutomationRun
 	awakeUntil  int64
 	current     protocol.PanelState
-	// active is true while an agent is working or waiting, or an automation
-	// needs attention. idleSince is when the last one stopped, or zero while
-	// active.
+	// active is true while an agent works or waits, or an automation run asks,
+	// or failed and is not seen. Other automation runs do not count. idleSince
+	// is when the last one stopped, or zero while active.
 	active    bool
 	idleSince time.Time
 
@@ -337,8 +337,8 @@ func (s *PanelScheduler) DeviceRemoved(deviceID string) {
 	}
 }
 
-// Close stops the timer. A push on its way finishes, but no other push
-// follows. Close does not end the panel.
+// Close stops the timer. An action that is on its way sends all its pushes, but
+// no other action follows. Close does not end the panel.
 func (s *PanelScheduler) Close() {
 	if s == nil {
 		return
@@ -538,7 +538,6 @@ func (s *PanelScheduler) startActionLocked(targets []pair.Device) panelAction {
 	return panelAction{kind: panelStart, state: s.current, pushes: pushes}
 }
 
-// channelActionLocked returns an update or an end to channels.
 func (s *PanelScheduler) channelActionLocked(kind panelKind, channels []panelChannel, urgent, final bool) panelAction {
 	act := panelAction{kind: kind, state: s.current, urgent: urgent, final: final}
 	for _, ch := range channels {
@@ -547,7 +546,6 @@ func (s *PanelScheduler) channelActionLocked(kind panelKind, channels []panelCha
 	return act
 }
 
-// shownChannelsLocked returns the channels that have a panel.
 func (s *PanelScheduler) shownChannelsLocked() []panelChannel {
 	if s.rec.Running == nil {
 		return nil
@@ -735,7 +733,6 @@ func (s *PanelScheduler) forgetChannelLocked(env string) {
 	s.dropPanelsLocked(env)
 }
 
-// dropPanelsLocked removes the panels that listen to the channel of env.
 func (s *PanelScheduler) dropPanelsLocked(env string) {
 	if s.rec.Running != nil {
 		s.rec.Running.dropEnv(env)
@@ -744,9 +741,10 @@ func (s *PanelScheduler) dropPanelsLocked(env string) {
 
 // followDevicesLocked brings the running panel in step with what the devices
 // last reported, and reports whether the record changed. A panel moves to the
-// device ID that now has its push-to-start token. A device that cannot show
-// Live Activities has no panel, because iOS removes it when the owner turns
-// them off.
+// device ID that now has its push-to-start token. The record loses the panel of
+// a device in two cases: the owner turned Live Activities off, so iOS or the
+// app removed it, or the app now uses the other APNs environment, so it needs a
+// new start on a channel there.
 func (s *PanelScheduler) followDevicesLocked(devices []pair.Device) bool {
 	run := s.rec.Running
 	if run == nil {
@@ -763,7 +761,7 @@ func (s *PanelScheduler) followDevicesLocked(devices []pair.Device) bool {
 		switch {
 		case !s.hasPanelLocked(d.ID):
 		case !d.LiveActivityEnabled:
-			slog.Info("iOS removed the panel, because Live Activities are off", "device", d.ID)
+			slog.Info("the panel is gone, because Live Activities are off", "device", d.ID)
 			run.drop(d.ID)
 			changed = true
 		case token == "":

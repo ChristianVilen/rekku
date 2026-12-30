@@ -53,7 +53,6 @@ func endCall(at time.Duration, state string) panelCall {
 	return panelCall{at: at, kind: "end", channel: prodChannel, state: state}
 }
 
-// on returns c with another channel.
 func (c panelCall) on(channel string) panelCall {
 	c.channel = channel
 	return c

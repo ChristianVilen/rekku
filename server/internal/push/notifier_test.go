@@ -349,7 +349,7 @@ func TestDonePushOnlyAfterWorking(t *testing.T) {
 func TestDonePushNotToDeviceWithPanel(t *testing.T) {
 	withPanel := phone("A")
 	withPanel.LiveActivityEnabled = true
-	// iOS removed the panel of B when the owner turned Live Activities off.
+	// B has no panel, because the owner turned Live Activities off.
 	turnedOff := phone("B")
 	h := newHarness(t, withPanel, turnedOff, phone("C"))
 	h.panels["A"], h.panels["B"] = true, true

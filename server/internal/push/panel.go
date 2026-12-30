@@ -135,8 +135,9 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 	return st
 }
 
-// mergePanelRow keeps the more informative entry when an automation run and an
-// agent row share the same chat agent ID.
+// mergePanelRow joins the rows of an automation run and of its chat agent. The
+// row of the run wins if the agent does not wait, or if only the run has a
+// request.
 func mergePanelRow(existing, auto protocol.PanelRow) protocol.PanelRow {
 	if existing.Status != protocol.AgentWaiting || (existing.Request == "" && auto.Request != "") {
 		if auto.Branch == "Automation" && existing.Branch != "" {
