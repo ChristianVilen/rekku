@@ -339,7 +339,7 @@ type Error struct {
 	Message string    `json:"message"`
 }
 
-// HTTP bodies have no type field. POST /v1/images responds with Image.
+// HTTP-only payloads have no type field. POST /v1/images responds with Image.
 
 type PairRequest struct {
 	Code       string `json:"code"`

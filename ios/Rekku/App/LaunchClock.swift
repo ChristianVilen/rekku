@@ -1,6 +1,6 @@
 import Foundation
 
-/// Monotonic clock anchored at app launch for startup and foreground timing logs.
+/// Monotonic clock anchored at app launch for timing logs.
 enum LaunchClock {
   static let launch = ContinuousClock.now
 

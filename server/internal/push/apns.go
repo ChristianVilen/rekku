@@ -1,6 +1,7 @@
 package push
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -8,7 +9,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -22,6 +27,58 @@ const (
 	maxAPNsPayloadBytes = 4096
 	maxCollapseIDBytes  = 64
 )
+
+var errPermanent = errors.New("permanent APNs error")
+
+// apnsError is an error answer from APNs.
+type apnsError struct {
+	Status int
+	Reason string
+}
+
+func (e *apnsError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("APNs HTTP %d (%s)", e.Status, e.Reason)
+	}
+	return fmt.Sprintf("APNs HTTP %d", e.Status)
+}
+
+// apnsReason returns the reason of an APNs error answer, or "".
+func apnsReason(err error) string {
+	var e *apnsError
+	if errors.As(err, &e) {
+		return e.Reason
+	}
+	return ""
+}
+
+func isInvalidToken(err error) bool {
+	var e *apnsError
+	if !errors.As(err, &e) {
+		return false
+	}
+	return e.Status == http.StatusGone ||
+		(e.Status == http.StatusBadRequest && (e.Reason == "BadDeviceToken" || e.Reason == "Unregistered"))
+}
+
+// isRefusedJWT reports whether APNs refused the JWT of the request.
+func isRefusedJWT(err error) bool {
+	reason := apnsReason(err)
+	return reason == "ExpiredProviderToken" || reason == "InvalidProviderToken"
+}
+
+// isTemporary reports whether the same push can work later: APNs did not
+// answer, or it was too busy.
+func isTemporary(err error) bool {
+	if errors.Is(err, errPermanent) {
+		return false
+	}
+	var e *apnsError
+	if !errors.As(err, &e) {
+		return true
+	}
+	return e.Status == http.StatusTooManyRequests || e.Status >= http.StatusInternalServerError
+}
 
 // Notification is the alert sent to a paired device.
 type Notification struct {
@@ -150,23 +207,44 @@ func (c *Client) Send(ctx context.Context, deviceToken string, sandbox bool, n N
 }
 
 func fitAlertPayload(p apnsPayload) ([]byte, error) {
-	body, err := json.Marshal(p)
+	return shrinkToFit(&p, "alert",
+		shrinkStrings(&p.APS.Alert.Body),
+		shrinkStrings(&p.APS.Alert.Subtitle),
+		shrinkStrings(&p.APS.Alert.Title),
+		shrinkStrings(&p.APS.ThreadID),
+	)
+}
+
+func shrinkToFit(payload any, kind string, steps ...func() bool) ([]byte, error) {
+	body, err := json.Marshal(payload)
 	if err != nil || len(body) <= maxAPNsPayloadBytes {
 		return body, err
 	}
-	for _, field := range []*string{&p.APS.Alert.Body, &p.APS.Alert.Subtitle, &p.APS.Alert.Title, &p.APS.ThreadID} {
-		for len(body) > maxAPNsPayloadBytes && *field != "" {
-			*field = shrinkRunes(*field)
-			body, err = json.Marshal(p)
+	for _, shrink := range steps {
+		for len(body) > maxAPNsPayloadBytes && shrink() {
+			body, err = json.Marshal(payload)
 			if err != nil {
 				return nil, err
 			}
 		}
 	}
 	if len(body) > maxAPNsPayloadBytes {
-		return nil, errors.New("APNs alert payload exceeds 4096 bytes")
+		return nil, fmt.Errorf("%w: APNs %s payload exceeds %d bytes", errPermanent, kind, maxAPNsPayloadBytes)
 	}
 	return body, nil
+}
+
+func shrinkStrings(fields ...*string) func() bool {
+	return func() bool {
+		changed := false
+		for _, f := range fields {
+			if *f != "" {
+				*f = shrinkRunes(*f)
+				changed = true
+			}
+		}
+		return changed
+	}
 }
 
 func capUTF8Bytes(s string, maxBytes int) string {
@@ -240,4 +318,66 @@ func (c *Client) forgetJWT(tok string) {
 	if c.cachedJWT == tok {
 		c.cachedJWT = ""
 	}
+}
+
+func (c *Client) deviceHost(sandbox bool) string {
+	if sandbox {
+		return c.sandboxHost
+	}
+	return c.prodHost
+}
+
+func (c *Client) post(ctx context.Context, rawURL string, header http.Header, payload any) (http.Header, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return c.postBytes(ctx, rawURL, header, body)
+}
+
+// postBytes retries once with a fresh JWT if APNs rejects the cached token, such as after a Mac clock change.
+func (c *Client) postBytes(ctx context.Context, rawURL string, header http.Header, body []byte) (http.Header, error) {
+	for retry := false; ; retry = true {
+		tok, err := c.jwt(time.Now())
+		if err != nil {
+			return nil, fmt.Errorf("sign APNs JWT: %w", err)
+		}
+		answer, err := c.postOnce(ctx, rawURL, header, body, tok)
+		if !isRefusedJWT(err) {
+			return answer, err
+		}
+		c.forgetJWT(tok)
+		if retry {
+			return nil, err
+		}
+	}
+}
+
+func (c *Client) postOnce(ctx context.Context, rawURL string, header http.Header, body []byte, tok string) (http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(req.Header, header)
+	req.Header.Set("authorization", "bearer "+tok)
+	req.Header.Set("content-type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		// A url.Error names the URL, which has the device token, and the caller
+		// logs the error.
+		var ue *url.Error
+		if errors.As(err, &ue) && ue.Err != nil {
+			err = ue.Err
+		}
+		return nil, fmt.Errorf("no answer from APNs: %w", err)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return resp.Header, nil
+	}
+	var errBody apnsErrorBody
+	_ = json.Unmarshal(respBody, &errBody)
+	return nil, &apnsError{Status: resp.StatusCode, Reason: errBody.Reason}
 }

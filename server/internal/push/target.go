@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"rekku/internal/protocol"
+	"rekku/internal/redact"
 )
 
 type pushKind string
@@ -38,7 +39,6 @@ func (k pushKind) cooldown() time.Duration {
 	return waitingCooldown
 }
 
-// silent reports whether every push of kind k suppresses sound.
 func (k pushKind) silent() bool {
 	return k == pushDone
 }
@@ -55,17 +55,26 @@ type pushKey struct {
 type pushTarget struct {
 	id            string
 	isAuto        bool
-	title         string
-	subtitle      string
-	body          string
-	agentID       string
-	collapseID    string
-	threadID      string
-	category      string
-	request       string
+	autoNotif     Notification
 	agent         protocol.Agent
 	detail        Detail
 	detailFetched bool
+}
+
+func (t pushTarget) matchesAgent(agentID string) bool {
+	return t.id == agentID || (t.isAuto && t.autoNotif.Agent == agentID)
+}
+
+func (t pushTarget) withAgent(a protocol.Agent) pushTarget {
+	next := agentTarget(a)
+	if !t.isAuto &&
+		t.agent.Status == a.Status &&
+		t.agent.Reason == a.Reason &&
+		t.agent.OpenRequestID == a.OpenRequestID {
+		next.detail = t.detail
+		next.detailFetched = t.detailFetched
+	}
+	return next
 }
 
 func isAutoKey(id string) bool {
@@ -120,36 +129,34 @@ func automationTarget(key string, run protocol.AutomationRun) pushTarget {
 	if run.Kind == protocol.AutomationAsks && run.Chat != nil {
 		category, request = notificationAction(pushWaiting, *run.Chat)
 	}
-	body := capRunes(scrubSensitive(strings.TrimSpace(run.Summary)), maxPushTextRunes)
+	var body string
+	if run.Kind == protocol.AutomationAsks && run.Chat != nil {
+		body = cleanOpenRequest(run.Summary, chatReason)
+	} else {
+		body = capRunes(redact.Sensitive(strings.TrimSpace(run.Summary)), maxPushTextRunes)
+	}
 	if body == "" {
 		body = "Needs your attention"
 	}
 	return pushTarget{
-		id:         key,
-		isAuto:     true,
-		title:      formatTitle(run.Project, run.Name, ""),
-		subtitle:   subtitle,
-		body:       body,
-		agentID:    chatAgent,
-		collapseID: "rekku-auto-" + cmp.Or(run.Run, run.Automation),
-		threadID:   formatThreadID(run.Project),
-		category:   category,
-		request:    request,
+		id:     key,
+		isAuto: true,
+		autoNotif: Notification{
+			Title:      formatTitle(run.Project, run.Name, ""),
+			Subtitle:   subtitle,
+			Body:       body,
+			Agent:      chatAgent,
+			CollapseID: "rekku-auto-" + cmp.Or(run.Run, run.Automation),
+			ThreadID:   formatThreadID(run.Project),
+			Category:   category,
+			Request:    request,
+		},
 	}
 }
 
 func (t pushTarget) notification(kind pushKind, now time.Time) Notification {
 	if t.isAuto {
-		return Notification{
-			Title:      t.title,
-			Subtitle:   t.subtitle,
-			Body:       t.body,
-			Agent:      t.agentID,
-			CollapseID: t.collapseID,
-			ThreadID:   t.threadID,
-			Category:   t.category,
-			Request:    t.request,
-		}
+		return t.autoNotif
 	}
 	return newNotification(kind, t.agent, t.detail, now)
 }

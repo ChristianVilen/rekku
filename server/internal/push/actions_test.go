@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -89,6 +90,37 @@ func TestNotificationActions(t *testing.T) {
 			wantCategory: "",
 			wantRequest:  "",
 		},
+		{
+			name: "question without openRequestId",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Agent: "a7", Project: "rekku", Kind: protocol.KindClaude,
+				Status: protocol.AgentWaiting, Reason: protocol.ReasonQuestion,
+			},
+			wantCategory: "",
+			wantRequest:  "",
+		},
+		{
+			name: "empty agent has no waiting action",
+			kind: pushWaiting,
+			agent: protocol.Agent{
+				Project: "rekku", Kind: protocol.KindClaude,
+				Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+				OpenRequestID: "1:req-empty-agent",
+			},
+			wantCategory: "",
+			wantRequest:  "",
+		},
+		{
+			name: "empty agent has no done action",
+			kind: pushDone,
+			agent: protocol.Agent{
+				Project: "rekku", Kind: protocol.KindClaude,
+				Status: protocol.AgentDone,
+			},
+			wantCategory: "",
+			wantRequest:  "",
+		},
 	}
 
 	for _, tt := range tests {
@@ -137,6 +169,40 @@ func TestAutomationTargetNotificationActions(t *testing.T) {
 	}).notification(pushWaiting, time.Time{})
 	if failed.Category != "" || failed.Request != "" {
 		t.Errorf("failed automation should have no action: %+v", failed)
+	}
+
+	askNoChat := automationTarget("auto:run-4:asks", protocol.AutomationRun{
+		Automation: "auto-4", Run: "run-4", Name: "Nightly", Project: "rekku",
+		Kind: protocol.AutomationAsks, Summary: "Check https://u:p@api.example/x?token=secret",
+	}).notification(pushWaiting, time.Time{})
+	if askNoChat.Subtitle != "Needs input" || askNoChat.Category != "" || askNoChat.Request != "" ||
+		askNoChat.Body != "Check https://api.example/x" {
+		t.Errorf("ask without chat = %+v", askNoChat)
+	}
+
+	askQuestion := automationTarget("auto:run-5:asks", protocol.AutomationRun{
+		Automation: "auto-5", Run: "run-5", Name: "Nightly", Project: "rekku",
+		Kind: protocol.AutomationAsks, Summary: "Which env? Bearer sk-1234567890",
+		Chat: &protocol.Agent{
+			Agent: "chat-5", Kind: protocol.KindClaude,
+			Reason: protocol.ReasonQuestion, OpenRequestID: "1:req-q",
+		},
+	}).notification(pushWaiting, time.Time{})
+	if askQuestion.Subtitle != "Question" || askQuestion.Category != CategoryQuestion ||
+		askQuestion.Request != "1:req-q" || askQuestion.Body != "Which env? Bearer [redacted]" {
+		t.Errorf("ask question = %+v", askQuestion)
+	}
+
+	askPlan := automationTarget("auto:run-6:asks", protocol.AutomationRun{
+		Automation: "auto-6", Run: "run-6", Name: "Nightly", Project: "rekku",
+		Kind: protocol.AutomationAsks, Summary: `approve ExitPlanMode: {"plan":"1. Ship"}`,
+		Chat: &protocol.Agent{
+			Agent: "chat-6", Kind: protocol.KindClaude,
+			Reason: protocol.ReasonApproval, OpenRequestID: "1:req-p",
+		},
+	}).notification(pushWaiting, time.Time{})
+	if askPlan.Body != "Approve the plan" {
+		t.Errorf("ask ExitPlanMode body = %q, want %q", askPlan.Body, "Approve the plan")
 	}
 }
 
@@ -213,14 +279,14 @@ func TestClientSendPayloadAndHeaders(t *testing.T) {
 			Title:      "rekku",
 			Body:       "ok",
 			Agent:      "a1",
-			CollapseID: strings.Repeat("🔥", 30),
+			CollapseID: "x" + strings.Repeat("🔥", 20),
 		}
 		if err := client.Send(context.Background(), "tok", false, n); err != nil {
 			t.Fatal(err)
 		}
 		cid := got.header.Get("apns-collapse-id")
-		if len(cid) > maxCollapseIDBytes || !utf8.ValidString(cid) {
-			t.Errorf("collapse-id len=%d valid=%v value=%q", len(cid), utf8.ValidString(cid), cid)
+		if len(cid) != 61 || !utf8.ValidString(cid) {
+			t.Errorf("collapse-id len=%d valid=%v value=%q, want len=61 valid=true", len(cid), utf8.ValidString(cid), cid)
 		}
 	})
 
@@ -242,6 +308,18 @@ func TestClientSendPayloadAndHeaders(t *testing.T) {
 		var decoded map[string]any
 		if err := json.Unmarshal(got.body, &decoded); err != nil {
 			t.Fatalf("capped alert JSON invalid: %v", err)
+		}
+	})
+
+	t.Run("unshrinkable alert payload returns permanent error", func(t *testing.T) {
+		_, err := fitAlertPayload(apnsPayload{
+			Agent: strings.Repeat("a", maxAPNsPayloadBytes+1),
+		})
+		if err == nil {
+			t.Fatal("expected error for oversized alert payload")
+		}
+		if isTemporary(err) || !errors.Is(err, errPermanent) {
+			t.Errorf("err = %v, want permanent (!isTemporary)", err)
 		}
 	})
 }

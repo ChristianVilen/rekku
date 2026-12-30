@@ -230,37 +230,10 @@ func (n *Notifier) ResetAgent(agentID string) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for id, p := range n.pending {
-		if id == agentID || (p.target.isAuto && p.target.agentID == agentID) {
-			p.timer.Stop()
-			delete(n.pending, id)
-		}
-	}
-	for _, p := range n.outgoing {
-		if p.key.agent == agentID || (p.target.isAuto && p.target.agentID == agentID) {
-			n.dropLocked(p)
-		}
-	}
-	for id, m := range n.missed {
-		if id == agentID || (m.target.isAuto && m.target.agentID == agentID) {
-			delete(n.missed, id)
-		}
-	}
-	for deviceID, held := range n.held {
-		for id, h := range held {
-			if id == agentID || (h.target.isAuto && h.target.agentID == agentID) {
-				delete(held, id)
-			}
-		}
-		if len(held) == 0 {
-			delete(n.held, deviceID)
-		}
-	}
-	for k, c := range n.cooldowns {
-		if k.agent == agentID || c.agentID == agentID {
-			delete(n.cooldowns, k)
-		}
-	}
+	n.pruneLocked(
+		func(t pushTarget, _ pushKind) bool { return !t.matchesAgent(agentID) },
+		func(k pushKey, c *cooldown) bool { return k.agent != agentID && c.agentID != agentID },
+	)
 }
 
 func (n *Notifier) ResetAutomationRun(runID string) {
@@ -271,9 +244,8 @@ func (n *Notifier) ResetAutomationRun(runID string) {
 	defer n.mu.Unlock()
 	prefix := "auto:" + runID + ":"
 	n.pruneLocked(
-		func(id string) bool { return strings.HasPrefix(id, prefix) },
-		func(string, pushKind) bool { return false },
-		func(string) bool { return false },
+		func(t pushTarget, _ pushKind) bool { return !strings.HasPrefix(t.id, prefix) },
+		func(k pushKey, _ *cooldown) bool { return !strings.HasPrefix(k.agent, prefix) },
 	)
 }
 
@@ -297,8 +269,7 @@ func (n *Notifier) DeviceDisconnected(deviceID string) {
 	}
 }
 
-// HandleAgents schedules pushes for working->done and non-waiting->waiting
-// transitions. The first call only seeds prevStatus.
+// HandleAgents schedules pushes for working->done and known non-waiting->waiting transitions. The first call only seeds prevStatus.
 func (n *Notifier) HandleAgents(list []protocol.Agent) {
 	if n == nil {
 		return
@@ -324,20 +295,30 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 		next[a.Agent] = a.Status
 		prev, known := n.prevStatus[a.Agent]
 		kind, pushes := pushKindOf(a.Status)
-		target := agentTarget(a)
 
 		if m, ok := n.missed[a.Agent]; ok {
-			m.target = target
+			m.target = m.target.withAgent(a)
+		}
+		for _, held := range n.held {
+			if h, ok := held[a.Agent]; ok {
+				h.target = h.target.withAgent(a)
+				held[a.Agent] = h
+			}
+		}
+		for _, p := range n.outgoing {
+			if p.key.agent == a.Agent {
+				p.target = p.target.withAgent(a)
+			}
 		}
 		if p, ok := n.pending[a.Agent]; ok {
 			switch {
 			case kind == p.kind:
-				p.target = target
+				p.target = p.target.withAgent(a)
 			case pushes:
 				p.timer.Stop()
 				delete(n.pending, a.Agent)
 				if kind == pushWaiting || p.worked {
-					n.scheduleLocked(kind, target, p.worked, now)
+					n.scheduleLocked(kind, agentTarget(a), p.worked, now)
 				}
 			default:
 				p.timer.Stop()
@@ -349,14 +330,19 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 		worked := prev == protocol.AgentWorking
 		needsOwner := kind == pushWaiting && known && prev != protocol.AgentWaiting
 		if needsOwner || (kind == pushDone && worked) {
-			n.scheduleLocked(kind, target, worked, now)
+			n.scheduleLocked(kind, agentTarget(a), worked, now)
 		}
 	}
 
 	n.pruneLocked(
-		func(id string) bool { return !isAutoKey(id) },
-		func(id string, kind pushKind) bool { return next[id] == kind.status() },
-		func(id string) bool { _, alive := next[id]; return alive },
+		func(t pushTarget, kind pushKind) bool { return t.isAuto || next[t.id] == kind.status() },
+		func(k pushKey, _ *cooldown) bool {
+			if isAutoKey(k.agent) {
+				return true
+			}
+			_, alive := next[k.agent]
+			return alive
+		},
 	)
 	n.prevStatus = next
 }
@@ -410,38 +396,37 @@ func (n *Notifier) HandleAutomations(list []protocol.AutomationRun) {
 	}
 
 	n.pruneLocked(
-		isAutoKey,
-		func(id string, _ pushKind) bool { return nextKeys[id] },
-		func(id string) bool { return liveRuns[autoRunKey(id)] },
+		func(t pushTarget, _ pushKind) bool { return !t.isAuto || nextKeys[t.id] },
+		func(k pushKey, _ *cooldown) bool { return !isAutoKey(k.agent) || liveRuns[autoRunKey(k.agent)] },
 	)
 	n.prevAutomations = nextKeys
 }
 
-func (n *Notifier) pruneLocked(match func(id string) bool, keepStatus func(id string, kind pushKind) bool, keepCooldown func(id string) bool) {
+func (n *Notifier) pruneLocked(keepTarget func(t pushTarget, kind pushKind) bool, keepCooldown func(k pushKey, c *cooldown) bool) {
 	for id, p := range n.pending {
-		if match(id) && !keepStatus(id, p.kind) {
+		if !keepTarget(p.target, p.kind) {
 			p.timer.Stop()
 			delete(n.pending, id)
 		}
 	}
 	for _, p := range n.outgoing {
-		if match(p.key.agent) && !keepStatus(p.key.agent, p.kind) {
+		if !keepTarget(p.target, p.kind) {
 			n.dropLocked(p)
 		}
 	}
-	for id := range n.missed {
-		if match(id) && !keepStatus(id, pushWaiting) {
+	for id, m := range n.missed {
+		if !keepTarget(m.target, pushWaiting) {
 			delete(n.missed, id)
 		}
 	}
-	for k := range n.cooldowns {
-		if match(k.agent) && !keepCooldown(k.agent) {
+	for k, c := range n.cooldowns {
+		if !keepCooldown(k, c) {
 			delete(n.cooldowns, k)
 		}
 	}
 	for deviceID, held := range n.held {
 		for id, h := range held {
-			if match(id) && !keepStatus(id, h.kind) {
+			if !keepTarget(h.target, h.kind) {
 				delete(held, id)
 			}
 		}
@@ -508,8 +493,6 @@ func (n *Notifier) fire(id string, seq uint64) {
 	wasActive := maps.Clone(n.active)
 	isAuto := p.target.isAuto
 	agent := p.target.agent
-	origReqID := agent.OpenRequestID
-	origReason := agent.Reason
 	n.mu.Unlock()
 
 	devices := deduplicateDevices(n.devices())
@@ -517,11 +500,9 @@ func (n *Notifier) fire(id string, seq uint64) {
 	if len(wasActive) == 0 {
 		targets = n.wantPush(devices, kind)
 	}
-	var detail Detail
-	detailFetched := false
+	var fetched detailFetch
 	if len(targets) > 0 && !isAuto {
-		detail = n.fetchDetail(context.Background(), agent)
-		detailFetched = !detail.empty() || !needsLiveFetch(agent)
+		fetched = n.fetchAgentDetail(context.Background(), agent)
 	}
 
 	n.mu.Lock()
@@ -544,10 +525,7 @@ func (n *Notifier) fire(id string, seq uint64) {
 	}
 	delete(n.pending, id)
 	sendTarget := p.target
-	if detailFetched && sendTarget.agent.OpenRequestID == origReqID && sendTarget.agent.Reason == origReason {
-		sendTarget.detail = detail
-		sendTarget.detailFetched = true
-	}
+	sendTarget.applyDetail(fetched)
 	var deliveries []delivery
 	for _, d := range devices {
 		switch {
@@ -574,18 +552,39 @@ func (n *Notifier) fetchDetail(ctx context.Context, agent protocol.Agent) Detail
 	return n.detail(ctx, agent)
 }
 
-type detailResult struct {
-	agent      protocol.Agent
+type detailFetch struct {
+	ready      bool
 	origReqID  string
 	origReason protocol.AgentReason
 	detail     Detail
 }
 
-func (n *Notifier) fetchDetailsConcurrent(reqs map[string]protocol.Agent) map[string]detailResult {
+func (n *Notifier) fetchAgentDetail(ctx context.Context, agent protocol.Agent) detailFetch {
+	detail := n.fetchDetail(ctx, agent)
+	return detailFetch{
+		ready:      !detail.empty() || !needsLiveFetch(agent),
+		origReqID:  agent.OpenRequestID,
+		origReason: agent.Reason,
+		detail:     detail,
+	}
+}
+
+func (t *pushTarget) applyDetail(f detailFetch) {
+	if !f.ready || t.isAuto || t.detailFetched {
+		return
+	}
+	if t.agent.OpenRequestID != f.origReqID || t.agent.Reason != f.origReason {
+		return
+	}
+	t.detail = f.detail
+	t.detailFetched = true
+}
+
+func (n *Notifier) fetchDetailsConcurrent(reqs map[string]protocol.Agent) map[string]detailFetch {
 	ctx, cancel := context.WithTimeout(context.Background(), missedDetailTimeout)
 	defer cancel()
 
-	out := make(map[string]detailResult, len(reqs))
+	out := make(map[string]detailFetch, len(reqs))
 	var mu sync.Mutex
 	sem := make(chan struct{}, missedDetailWorkers)
 	var wg sync.WaitGroup
@@ -597,14 +596,9 @@ func (n *Notifier) fetchDetailsConcurrent(reqs map[string]protocol.Agent) map[st
 				return
 			}
 			defer func() { <-sem }()
-			detail := n.fetchDetail(ctx, agent)
+			res := n.fetchAgentDetail(ctx, agent)
 			mu.Lock()
-			out[id] = detailResult{
-				agent:      agent,
-				origReqID:  agent.OpenRequestID,
-				origReason: agent.Reason,
-				detail:     detail,
-			}
+			out[id] = res
 			mu.Unlock()
 		})
 	}
@@ -679,7 +673,7 @@ func (n *Notifier) checkMissed() {
 	devices := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return !missing[d.ID] })
 	targets := n.wantPush(devices, pushWaiting)
 
-	var fetched map[string]detailResult
+	var fetched map[string]detailFetch
 	if n.detail != nil && len(targets) > 0 {
 		n.mu.Lock()
 		now = n.now()
@@ -715,12 +709,8 @@ func (n *Notifier) checkMissed() {
 		if n.waitsForActiveLocked(m, now) {
 			continue
 		}
-		if res, ok := fetched[id]; ok && !m.target.detailFetched &&
-			m.target.agent.OpenRequestID == res.origReqID && m.target.agent.Reason == res.origReason {
-			if !res.detail.empty() || !needsLiveFetch(res.agent) {
-				m.target.detail = res.detail
-				m.target.detailFetched = true
-			}
+		if res, ok := fetched[id]; ok {
+			m.target.applyDetail(res)
 		}
 		for _, d := range targets {
 			if m.devices[d.ID] {
@@ -777,14 +767,17 @@ func (n *Notifier) dropLocked(p *outgoingPush) {
 }
 
 func (n *Notifier) addOutgoingLocked(key outgoingKey, kind pushKind, target pushTarget) *outgoingPush {
+	if prev, ok := n.outgoing[key]; ok {
+		n.dropLocked(prev)
+	}
 	k := pushKey{agent: key.agent, kind: kind}
 	c := n.cooldowns[k]
 	if c == nil {
 		c = &cooldown{}
 		n.cooldowns[k] = c
 	}
-	if target.isAuto && target.agentID != "" {
-		c.agentID = target.agentID
+	if target.isAuto && target.autoNotif.Agent != "" {
+		c.agentID = target.autoNotif.Agent
 	}
 	p := &outgoingPush{key: key, kind: kind, target: target, cooldown: c}
 	n.outgoing[key] = p
@@ -803,18 +796,14 @@ func (n *Notifier) try(p *outgoingPush) {
 	}
 	p.timer = nil
 	agent := p.target.agent
-	origReqID := agent.OpenRequestID
-	origReason := agent.Reason
 	needDetail := !p.target.isAuto && !p.target.detailFetched
 	n.mu.Unlock()
 
 	device := slices.DeleteFunc(deduplicateDevices(n.devices()), func(d pair.Device) bool { return d.ID != p.key.device })
 	targets := n.wantPush(device, p.kind)
-	var detail Detail
-	detailFetched := false
+	var fetched detailFetch
 	if len(targets) > 0 && needDetail {
-		detail = n.fetchDetail(context.Background(), agent)
-		detailFetched = !detail.empty() || !needsLiveFetch(agent)
+		fetched = n.fetchAgentDetail(context.Background(), agent)
 	}
 
 	n.mu.Lock()
@@ -834,10 +823,7 @@ func (n *Notifier) try(p *outgoingPush) {
 		n.mu.Unlock()
 		return
 	}
-	if detailFetched && p.target.agent.OpenRequestID == origReqID && p.target.agent.Reason == origReason {
-		p.target.detail = detail
-		p.target.detailFetched = true
-	}
+	p.target.applyDetail(fetched)
 	d := n.startTryLocked(p, targets[0], n.now())
 	n.mu.Unlock()
 	n.deliver(d)

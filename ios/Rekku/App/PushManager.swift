@@ -27,7 +27,6 @@ enum NotificationActionCategory {
   }
 }
 
-/// Manages APNs registration, notification preferences, and notification taps.
 @MainActor
 @Observable
 final class PushManager {
@@ -241,7 +240,7 @@ final class PushManager {
   }
 }
 
-/// Receives APNs token callbacks and notification taps and forwards them to `PushManager`.
+/// Handles APNs token callbacks, notification taps (via `PushManager`), and background notification actions (via `LiveServices`).
 @MainActor
 final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
   private weak var push: PushManager?
@@ -297,8 +296,9 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
       @escaping @Sendable (UNNotificationPresentationOptions) -> Void
   ) {
     let agent = Self.agent(of: notification)
+    let isRemotePush = notification.request.trigger is UNPushNotificationTrigger
     runOnMainActor {
-      let suppress = self.push?.shouldSuppressForegroundBanner?(agent) ?? false
+      let suppress = isRemotePush && (self.push?.shouldSuppressForegroundBanner?(agent) ?? false)
       completionHandler(suppress ? [] : [.banner, .sound])
     }
   }
@@ -351,7 +351,6 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     }
     let notification = response.notification
     let agent = Self.agent(of: notification)
-    let request = Self.request(of: notification)
     let title = notification.request.content.title
     let userText = (response as? UNTextInputNotificationResponse)?.userText
       .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -362,35 +361,30 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
       return nil
     }
 
+    if action == .reply {
+      guard let text = userText, !text.isEmpty else {
+        logger.warning(
+          "Dropped notification action \(action.rawValue, privacy: .public): empty reply text.")
+        return nil
+      }
+      return .reply(agent: agent, label: title, text: text)
+    }
+
+    guard let request = Self.request(of: notification) else {
+      logger.warning(
+        "Dropped notification action \(action.rawValue, privacy: .public): missing request.")
+      return nil
+    }
+
     switch action {
     case .allow:
-      guard let request else {
-        logger.warning(
-          "Dropped notification action \(action.rawValue, privacy: .public): missing request.")
-        return nil
-      }
       return .approve(agent: agent, request: request, label: title)
     case .deny:
-      guard let request else {
-        logger.warning(
-          "Dropped notification action \(action.rawValue, privacy: .public): missing request.")
-        return nil
-      }
       return .deny(agent: agent, request: request, label: title)
     case .denyReason:
-      guard let request else {
-        logger.warning(
-          "Dropped notification action \(action.rawValue, privacy: .public): missing request.")
-        return nil
-      }
       let reason = userText?.isEmpty == false ? userText : nil
       return .deny(agent: agent, request: request, label: title, reason: reason)
     case .answer:
-      guard let request else {
-        logger.warning(
-          "Dropped notification action \(action.rawValue, privacy: .public): missing request.")
-        return nil
-      }
       guard let text = userText, !text.isEmpty else {
         logger.warning(
           "Dropped notification action \(action.rawValue, privacy: .public): empty answer text.")
@@ -398,12 +392,7 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
       }
       return .answer(agent: agent, request: request, label: title, text: text)
     case .reply:
-      guard let text = userText, !text.isEmpty else {
-        logger.warning(
-          "Dropped notification action \(action.rawValue, privacy: .public): empty reply text.")
-        return nil
-      }
-      return .reply(agent: agent, label: title, text: text)
+      return nil
     }
   }
 

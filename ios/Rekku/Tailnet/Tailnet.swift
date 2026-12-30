@@ -98,7 +98,6 @@ final class Tailnet {
   @ObservationIgnored private var interactiveLoginRequested = false
   /// `true` when `verifyLoopback` did nothing because of a sign-in. `markRunning` then checks.
   @ObservationIgnored private var needsLoopbackCheck = false
-  @ObservationIgnored private var busReceivedNotify = false
   @ObservationIgnored private var restartBackoffCount = 0
   @ObservationIgnored private var runningWaiters:
     [UUID: CheckedContinuation<URLSession, any Error>] = [:]
@@ -118,7 +117,7 @@ final class Tailnet {
 
   /// Whether persistent Tailscale state already exists on disk from a previous sign-in.
   var hasSavedState: Bool {
-    guard let dir = try? Self.stateDirectoryURL() else { return false }
+    guard let dir = try? TailscaleLocalAPI.stateDirectoryURL() else { return false }
     let contents =
       (try? FileManager.default.contentsOfDirectory(atPath: dir.path(percentEncoded: false))) ?? []
     return !contents.isEmpty
@@ -182,57 +181,36 @@ final class Tailnet {
   /// Fails immediately when interactive auth is needed, probes the loopback listener, and enforces
   /// `timeout`.
   func waitForProxySessionForBackground(timeout: Duration) async throws -> URLSession {
-    try Task.checkCancellation()
     let deadline = ContinuousClock.now + timeout
-    guard ContinuousClock.now < deadline else {
-      throw Failure.timedOut
-    }
 
-    switch state {
-    case .signedOut: throw Failure.signedOut
-    case .needsLogin: throw Failure.needsLogin
-    case .needsApproval: throw Failure.needsApproval
-    case .running:
-      if let currentLoopback = loopback, proxySessionValue != nil {
-        let currentGen = generation
-        let probeError = await Self.probeLocalAPI(loopback: currentLoopback)
-        try Task.checkCancellation()
-        if !Self.isDeadLoopbackError(probeError, includeTimeout: true) {
-          if state == .running, self.generation == currentGen, let session = proxySessionValue {
-            return session
-          }
-        } else {
-          guard ContinuousClock.now < deadline else {
-            throw Failure.timedOut
-          }
-          restartBackoffCount = 0
-          restartNode(generation: currentGen)
-        }
+    if state == .running, let currentLoopback = loopback, proxySessionValue != nil {
+      try Task.checkCancellation()
+      guard ContinuousClock.now < deadline else {
+        throw Failure.timedOut
       }
-    case .idle, .starting, .failed:
-      break
-    }
-
-    guard ContinuousClock.now < deadline else {
-      throw Failure.timedOut
-    }
-
-    switch state {
-    case .signedOut: throw Failure.signedOut
-    case .needsLogin: throw Failure.needsLogin
-    case .needsApproval: throw Failure.needsApproval
-    case .running:
-      if let session = proxySessionValue {
+      let currentGen = generation
+      let probeError = await TailscaleLocalAPI.probeLocalAPI(loopback: currentLoopback)
+      try Task.checkCancellation()
+      if TailscaleLocalAPI.isDeadLoopbackError(probeError, includeTimeout: true) {
+        guard ContinuousClock.now < deadline else {
+          throw Failure.timedOut
+        }
+        restartNode(generation: currentGen, resetBackoff: true)
+      } else if state == .running, self.generation == currentGen, let session = proxySessionValue {
         return session
       }
-    case .idle, .failed:
-      start()
-    case .starting:
-      break
     }
 
-    guard ContinuousClock.now < deadline else {
-      throw Failure.timedOut
+    if let outcome = immediateBackgroundOutcome(deadline: deadline, failOnFailed: false) {
+      return try outcome.get()
+    }
+
+    if state == .idle || isFailed {
+      start()
+    }
+
+    if let outcome = immediateBackgroundOutcome(deadline: deadline, failOnFailed: true) {
+      return try outcome.get()
     }
 
     let waiterID = UUID()
@@ -245,30 +223,9 @@ final class Tailnet {
 
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
-        if Task.isCancelled {
-          continuation.resume(throwing: CancellationError())
+        if let outcome = immediateBackgroundOutcome(deadline: deadline, failOnFailed: true) {
+          continuation.resume(with: outcome)
           return
-        }
-        switch state {
-        case .running:
-          if let session = proxySessionValue {
-            continuation.resume(returning: session)
-            return
-          }
-        case .signedOut:
-          continuation.resume(throwing: Failure.signedOut)
-          return
-        case .needsLogin:
-          continuation.resume(throwing: Failure.needsLogin)
-          return
-        case .needsApproval:
-          continuation.resume(throwing: Failure.needsApproval)
-          return
-        case .failed(let message):
-          continuation.resume(throwing: Failure.failed(message))
-          return
-        case .idle, .starting:
-          break
         }
         backgroundWaiters[waiterID] = continuation
       }
@@ -277,6 +234,35 @@ final class Tailnet {
       Task { @MainActor [weak self] in
         self?.failBackgroundWaiter(waiterID, with: CancellationError())
       }
+    }
+  }
+
+  private func immediateBackgroundOutcome(
+    deadline: ContinuousClock.Instant,
+    failOnFailed: Bool
+  ) -> Result<URLSession, any Error>? {
+    if Task.isCancelled {
+      return .failure(CancellationError())
+    }
+    if ContinuousClock.now >= deadline {
+      return .failure(Failure.timedOut)
+    }
+    switch state {
+    case .running:
+      if let session = proxySessionValue {
+        return .success(session)
+      }
+      return nil
+    case .signedOut:
+      return .failure(Failure.signedOut)
+    case .needsLogin:
+      return .failure(Failure.needsLogin)
+    case .needsApproval:
+      return .failure(Failure.needsApproval)
+    case .failed(let message):
+      return failOnFailed ? .failure(Failure.failed(message)) : nil
+    case .idle, .starting:
+      return nil
     }
   }
 
@@ -323,13 +309,13 @@ final class Tailnet {
       for (node, loopback) in [(oldNode, oldLoopback), (unused?.node, unused?.loopback)] {
         guard let node else { continue }
         if signsOut, let loopback {
-          await Self.postLocalAPI(endpoint: "logout", timeout: 5, loopback: loopback)
+          await TailscaleLocalAPI.postLocalAPI(endpoint: "logout", timeout: 5, loopback: loopback)
         }
-        await Self.close(node)
+        await TailscaleLocalAPI.close(node)
       }
       guard signsOut else { return }
       do {
-        let dir = try Self.stateDirectoryURL()
+        let dir = try TailscaleLocalAPI.stateDirectoryURL()
         if FileManager.default.fileExists(atPath: dir.path(percentEncoded: false)) {
           try FileManager.default.removeItem(at: dir)
         }
@@ -344,17 +330,14 @@ final class Tailnet {
     return teardown
   }
 
-  private nonisolated static func close(_ node: TailscaleNode) async {
-    await Task.detached { try? await node.close() }.value
-  }
-
   /// Requests a fresh interactive login URL if the node needs login and none is currently loaded.
   func refreshLoginURLIfNeeded() {
     guard case .needsLogin(nil) = state, let loopback else { return }
     let currentGen = generation
     interactiveLoginRequested = true
     Task {
-      await Self.postLocalAPI(endpoint: "login-interactive", timeout: 15, loopback: loopback)
+      await TailscaleLocalAPI.postLocalAPI(
+        endpoint: "login-interactive", timeout: 15, loopback: loopback)
       if self.generation == currentGen {
         logger.notice("Requested interactive Tailscale login URL.")
       }
@@ -372,8 +355,10 @@ final class Tailnet {
     }
     let currentGen = generation
     Task {
-      let error = await Self.probeLocalAPI(loopback: loopback)
-      guard self.generation == currentGen, Self.isDeadLoopbackError(error) else { return }
+      let error = await TailscaleLocalAPI.probeLocalAPI(loopback: loopback)
+      guard self.generation == currentGen, TailscaleLocalAPI.isDeadLoopbackError(error) else {
+        return
+      }
       restartNode(generation: currentGen)
     }
   }
@@ -408,7 +393,7 @@ final class Tailnet {
     guard !Task.isCancelled, self.generation == currentGen else { return nil }
 
     do {
-      let stateDir = try Self.prepareStateDirectory()
+      let stateDir = try TailscaleLocalAPI.prepareStateDirectory()
       let config = Configuration(
         hostName: hostname,
         path: stateDir.path(percentEncoded: false),
@@ -428,9 +413,9 @@ final class Tailnet {
       let loopbackConfig: TailscaleNode.LoopbackConfig
       do {
         // Also after a sign-out, because the logout needs the loopback listener.
-        (session, loopbackConfig) = try await Self.makeProxySession(for: createdNode)
+        (session, loopbackConfig) = try await TailscaleLocalAPI.makeProxySession(for: createdNode)
       } catch {
-        await Self.close(createdNode)
+        await TailscaleLocalAPI.close(createdNode)
         throw error
       }
 
@@ -442,7 +427,7 @@ final class Tailnet {
       self.node = createdNode
       self.loopback = loopbackConfig
       self.proxySessionValue = session
-      self.proxy = Self.makeProxy(loopback: loopbackConfig, id: currentGen)
+      self.proxy = TailscaleLocalAPI.makeProxy(loopback: loopbackConfig, id: currentGen)
 
       busTask?.cancel()
       busTask = Task { [weak self] in
@@ -492,10 +477,10 @@ final class Tailnet {
 
     if needsLoopbackCheck, let loopback {
       Task {
-        let error = await Self.probeLocalAPI(loopback: loopback)
+        let error = await TailscaleLocalAPI.probeLocalAPI(loopback: loopback)
         guard self.generation == currentGen else { return }
         needsLoopbackCheck = false
-        if Self.isDeadLoopbackError(error) {
+        if TailscaleLocalAPI.isDeadLoopbackError(error) {
           restartNode(generation: currentGen)
         } else {
           markRunning(generation: currentGen)
@@ -529,9 +514,6 @@ final class Tailnet {
 
   // MARK: - IPN Bus Watch
 
-  private nonisolated static let busWatchMask: Ipn.NotifyWatchOpt = [.initialState, .noPrivateKeys]
-  private nonisolated static let busWatchTimeout: TimeInterval = 60 * 60 * 24 * 7
-
   private func watchIPNBusLoop(
     loopback: TailscaleNode.LoopbackConfig,
     generation currentGen: Int
@@ -539,25 +521,17 @@ final class Tailnet {
     var consecutiveFailures = 0
 
     while !Task.isCancelled && self.generation == currentGen {
-      busReceivedNotify = false
-      var streamError: (any Error)?
-      do {
-        try await Self.streamIPNBus(
-          loopback: loopback,
-          onNotify: { [weak self] notify in
-            await MainActor.run {
-              guard let self, self.generation == currentGen else { return }
-              self.busReceivedNotify = true
-              self.restartBackoffCount = 0
-              self.handleNotify(notify, generation: currentGen)
-            }
-          })
-      } catch is CancellationError {
-        break
-      } catch {
-        streamError = error
-      }
+      let (busReceivedNotify, streamError) = await TailscaleLocalAPI.streamIPNBus(
+        loopback: loopback,
+        onNotify: { [weak self] notify in
+          await MainActor.run {
+            guard let self, self.generation == currentGen else { return }
+            self.restartBackoffCount = 0
+            self.handleNotify(notify, generation: currentGen)
+          }
+        })
 
+      if streamError is CancellationError { break }
       if Task.isCancelled || self.generation != currentGen { break }
 
       if let streamError {
@@ -574,7 +548,7 @@ final class Tailnet {
         consecutiveFailures = 1
       } else {
         consecutiveFailures += 1
-        if Self.isDeadLoopbackError(streamError) || consecutiveFailures >= 2 {
+        if TailscaleLocalAPI.isDeadLoopbackError(streamError) || consecutiveFailures >= 2 {
           restartNode(generation: currentGen)
           return
         }
@@ -588,8 +562,12 @@ final class Tailnet {
 
   /// Closes the current node (preserving its state directory) and boots a fresh one.
   /// Used when iOS reclaims the node's loopback listening sockets while the app is suspended.
-  private func restartNode(generation currentGen: Int) {
+  private func restartNode(generation currentGen: Int, resetBackoff: Bool = false) {
     guard self.generation == currentGen, state != .signedOut else { return }
+
+    if resetBackoff {
+      restartBackoffCount = 0
+    }
 
     let teardown = tearDownNode()
     let newGen = generation
@@ -609,19 +587,6 @@ final class Tailnet {
       }
       return await self?.bootNode(generation: newGen, after: teardown)
     }
-  }
-
-  private nonisolated static func isDeadLoopbackError(
-    _ error: (any Error)?, includeTimeout: Bool = false
-  ) -> Bool {
-    guard let error else { return false }
-    if let urlError = error as? URLError {
-      if urlError.code == .cannotConnectToHost { return true }
-      if includeTimeout && urlError.code == .timedOut { return true }
-    }
-    let nsError = error as NSError
-    return nsError.domain == NSPOSIXErrorDomain
-      && nsError.code == Int(POSIXErrorCode.ECONNREFUSED.rawValue)
   }
 
   private func handleNotify(_ notify: Ipn.Notify, generation currentGen: Int) {
@@ -657,7 +622,8 @@ final class Tailnet {
           // when an already-running node transitions to NeedsLogin (for example, key expiry).
           interactiveLoginRequested = true
           Task {
-            await Self.postLocalAPI(endpoint: "login-interactive", timeout: 15, loopback: loopback)
+            await TailscaleLocalAPI.postLocalAPI(
+              endpoint: "login-interactive", timeout: 15, loopback: loopback)
           }
         }
       case .NeedsMachineAuth:
@@ -705,181 +671,8 @@ final class Tailnet {
     }
   }
 
-  // MARK: - Nonisolated Networking & Storage Helpers
-
   private static func defaultHostname() -> String {
     UIDevice.current.userInterfaceIdiom == .pad ? "rekku-ipad" : "rekku-iphone"
-  }
-
-  private nonisolated static func stateDirectoryURL() throws -> URL {
-    guard
-      let appSupport = FileManager.default.urls(
-        for: .applicationSupportDirectory, in: .userDomainMask
-      ).first
-    else {
-      throw Failure.missingStateDirectory
-    }
-    return appSupport.appending(path: "Tailscale", directoryHint: .isDirectory)
-  }
-
-  private nonisolated static func prepareStateDirectory() throws -> URL {
-    var dir = try stateDirectoryURL()
-    let path = dir.path(percentEncoded: false)
-    let attributes: [FileAttributeKey: Any] = [
-      .protectionKey: FileProtectionType.completeUntilFirstUserAuthentication
-    ]
-    try FileManager.default.createDirectory(
-      at: dir, withIntermediateDirectories: true, attributes: attributes)
-    try FileManager.default.setAttributes(attributes, ofItemAtPath: path)
-
-    var resourceValues = URLResourceValues()
-    resourceValues.isExcludedFromBackup = true
-    try dir.setResourceValues(resourceValues)
-    return dir
-  }
-
-  private nonisolated static func makeProxySession(
-    for node: TailscaleNode
-  ) async throws -> (URLSession, TailscaleNode.LoopbackConfig) {
-    let config = URLSessionConfiguration.ephemeral
-    let loopback = try await config.proxyVia(node)
-    config.proxyConfigurations = config.proxyConfigurations.map { proxyConfig in
-      var updated = proxyConfig
-      updated.allowFailover = false
-      return updated
-    }
-    // Raise URLSession's default 60 s request timeout so idle proxied connections stay open
-    // (tailscale/tailscale#21220 hits the same default on the IPN bus watch).
-    config.timeoutIntervalForRequest = busWatchTimeout
-    config.timeoutIntervalForResource = busWatchTimeout
-    return (URLSession(configuration: config), loopback)
-  }
-
-  private nonisolated static func makeProxy(
-    loopback: TailscaleNode.LoopbackConfig, id: Int
-  ) -> TailnetProxy? {
-    guard let ip = loopback.ip, let port = loopback.port,
-      let endpointPort = NWEndpoint.Port(String(port))
-    else { return nil }
-    var configuration = ProxyConfiguration(
-      socksv5Proxy: .hostPort(host: NWEndpoint.Host(ip), port: endpointPort))
-    configuration.applyCredential(username: "tsnet", password: loopback.proxyCredential)
-    // Without the node, a load must fail and not go around the tailnet.
-    configuration.allowFailover = false
-    return TailnetProxy(id: id, configuration: configuration)
-  }
-
-  private nonisolated static func localAPIRequest(
-    loopback: TailscaleNode.LoopbackConfig,
-    endpoint: String,
-    method: String,
-    queryItems: [URLQueryItem]? = nil,
-    timeout: TimeInterval
-  ) throws -> URLRequest {
-    guard let ip = loopback.ip, let port = loopback.port else {
-      throw Failure.invalidLoopbackAddress
-    }
-    var components = URLComponents()
-    components.scheme = "http"
-    components.host = ip
-    components.port = port
-    components.path = "/localapi/v0/\(endpoint)"
-    components.queryItems = queryItems
-    guard let url = components.url else {
-      throw Failure.invalidLoopbackAddress
-    }
-
-    var request = URLRequest(url: url, timeoutInterval: timeout)
-    request.httpMethod = method
-    let basicAuth = Data("tsnet:\(loopback.localAPIKey)".utf8).base64EncodedString()
-    request.setValue("Basic \(basicAuth)", forHTTPHeaderField: "Authorization")
-    request.setValue("localapi", forHTTPHeaderField: "Sec-Tailscale")
-    return request
-  }
-
-  private nonisolated static func streamIPNBus(
-    loopback: TailscaleNode.LoopbackConfig,
-    onNotify: @escaping @Sendable (Ipn.Notify) async -> Void
-  ) async throws {
-    let request = try localAPIRequest(
-      loopback: loopback,
-      endpoint: "watch-ipn-bus",
-      method: "GET",
-      queryItems: [URLQueryItem(name: "mask", value: String(busWatchMask.rawValue))],
-      timeout: busWatchTimeout)
-
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = busWatchTimeout
-    config.timeoutIntervalForResource = busWatchTimeout
-    let session = URLSession(configuration: config)
-    defer { session.invalidateAndCancel() }
-
-    let (bytes, response) = try await session.bytes(for: request)
-    guard let http = response as? HTTPURLResponse else {
-      throw Failure.busStatus(0)
-    }
-    guard (200..<300).contains(http.statusCode) else {
-      throw Failure.busStatus(http.statusCode)
-    }
-
-    let decoder = JSONDecoder()
-    for try await line in bytes.lines {
-      if Task.isCancelled { break }
-      guard !line.isEmpty, let data = line.data(using: .utf8) else { continue }
-      do {
-        let notify = try decoder.decode(Ipn.Notify.self, from: data)
-        await onNotify(notify)
-      } catch {
-        logger.debug(
-          "Could not decode IPN notify: \(error.localizedDescription, privacy: .public)")
-      }
-    }
-  }
-
-  private nonisolated static func probeLocalAPI(
-    loopback: TailscaleNode.LoopbackConfig
-  ) async -> (any Error)? {
-    do {
-      let request = try localAPIRequest(
-        loopback: loopback,
-        endpoint: "status",
-        method: "GET",
-        queryItems: [URLQueryItem(name: "peers", value: "false")],
-        timeout: 2)
-      let config = URLSessionConfiguration.ephemeral
-      config.timeoutIntervalForRequest = 2
-      let session = URLSession(configuration: config)
-      defer { session.invalidateAndCancel() }
-      _ = try await session.data(for: request)
-      return nil
-    } catch {
-      return error
-    }
-  }
-
-  private nonisolated static func postLocalAPI(
-    endpoint: String,
-    timeout: TimeInterval,
-    loopback: TailscaleNode.LoopbackConfig
-  ) async {
-    guard
-      let request = try? localAPIRequest(
-        loopback: loopback,
-        endpoint: endpoint,
-        method: "POST",
-        timeout: timeout)
-    else { return }
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = timeout
-    let session = URLSession(configuration: config)
-    defer { session.invalidateAndCancel() }
-    do {
-      _ = try await session.data(for: request)
-    } catch {
-      logger.info(
-        "Tailscale local API POST /\(endpoint, privacy: .public) failed: \(error.localizedDescription, privacy: .public)"
-      )
-    }
   }
 }
 

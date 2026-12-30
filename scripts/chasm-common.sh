@@ -10,9 +10,10 @@ die() {
 out=""
 err=""
 staged=""
+attributes=""
 remove_temp_files() {
     local file
-    for file in "$out" "$err" "$staged"; do
+    for file in "$out" "$err" "$staged" "$attributes"; do
         [ -z "$file" ] || rm -f "$file"
     done
 }
@@ -36,7 +37,7 @@ read_installed_version() {
 # Rebases the fork's own commits, up to HEAD, onto $tag. If that fails, it
 # restores HEAD, sets conflicts to the conflicting files, and returns 1.
 rebase_onto_tag() {
-    local tag_commit base attributes rebased=yes
+    local tag_commit base rebased=yes
     tag_commit="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")" ||
         die "Upstream has no tag $tag. The installed bridge is kept."
     base="$(git merge-base HEAD upstream/main)" ||
@@ -49,6 +50,7 @@ rebase_onto_tag() {
     echo 'CHANGELOG.md merge=union' >"$attributes"
     git -c core.attributesFile="$attributes" rebase --onto "$tag" "$base" || rebased=no
     rm -f "$attributes"
+    attributes=""
     [ "$rebased" = no ] || return 0
 
     conflicts="$(git diff --name-only --diff-filter=U)"

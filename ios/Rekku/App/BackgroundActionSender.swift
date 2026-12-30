@@ -75,8 +75,14 @@ final class BackgroundActionSender {
   private static let maxHTTPTimeout: TimeInterval = 15
   private static let noRedirectDelegate = NoRedirectDelegate()
 
+  private struct InFlightRequestKey: Hashable {
+    let agent: AgentID
+    let request: RequestID
+  }
+
   private let hosts: HostStore
   private let tailnet: Tailnet
+  private var inFlightRequests: Set<InFlightRequestKey> = []
 
   init(hosts: HostStore, tailnet: Tailnet) {
     self.hosts = hosts
@@ -92,6 +98,23 @@ final class BackgroundActionSender {
   }
 
   private func sendInBackground(_ request: BackgroundActionRequest, taskName: String) async {
+    let dedupeKey = request.resolvesRequest.map {
+      InFlightRequestKey(agent: request.agent, request: $0)
+    }
+    if let dedupeKey {
+      guard inFlightRequests.insert(dedupeKey).inserted else {
+        logger.notice(
+          "Ignoring duplicate background action (kind=\(Self.actionKind(of: request.message), privacy: .public), agent=\(request.agent.rawValue, privacy: .public))"
+        )
+        return
+      }
+    }
+    defer {
+      if let dedupeKey {
+        inFlightRequests.remove(dedupeKey)
+      }
+    }
+
     let state = BackgroundTaskState()
     state.taskID = UIApplication.shared.beginBackgroundTask(withName: taskName) {
       MainActor.assumeIsolated {
@@ -99,11 +122,13 @@ final class BackgroundActionSender {
         state.expired = true
         if !state.settled {
           state.settled = true
-          Self.scheduleFailureNotification(
-            title: request.label,
-            body: "Could not \(request.failureVerb) — tap to open",
-            agent: request.agent
-          ) {
+          state.failureAddInFlight = true
+          state.failureTask = Task { @MainActor in
+            await Self.postFailureNotification(
+              title: request.label,
+              body: "Could not \(request.failureVerb) — tap to open",
+              agent: request.agent)
+            state.failureAddInFlight = false
             state.endBackgroundTaskIfNeeded()
           }
         } else if !state.failureAddInFlight {
@@ -119,6 +144,7 @@ final class BackgroundActionSender {
     state.workTask = task
     await task.value
     state.settled = true
+    await state.failureTask?.value
     state.endBackgroundTaskIfNeeded()
   }
 
@@ -228,7 +254,8 @@ final class BackgroundActionSender {
     let data: Data
     let response: URLResponse
     do {
-      (data, response) = try await session.data(for: urlRequest, delegate: Self.noRedirectDelegate)
+      (data, response) = try await Self.sendActionRequest(
+        urlRequest, session: session, deadline: deadline, kind: kind)
     } catch {
       let totalMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
       logger.error(
@@ -283,9 +310,11 @@ final class BackgroundActionSender {
           "Could not \(request.failureVerb) — tap to open",
           for: request, state: state)
       } else {
-        await postFailureIfNeeded(
-          "\(trimmed) Tap to open.",
-          for: request, state: state)
+        let body =
+          trimmed.range(of: "open rekku", options: .caseInsensitive) != nil
+          ? trimmed
+          : "\(trimmed) Tap to open."
+        await postFailureIfNeeded(body, for: request, state: state)
       }
       return
     }
@@ -339,6 +368,12 @@ final class BackgroundActionSender {
             let lhsOrder = Self.statusSortOrder(lhs.element.status)
             let rhsOrder = Self.statusSortOrder(rhs.element.status)
             if lhsOrder != rhsOrder { return lhsOrder < rhsOrder }
+            if lhs.element.status == .working {
+              let lhsSince = lhs.element.since ?? 0
+              let rhsSince = rhs.element.since ?? 0
+              if (lhsSince == 0) != (rhsSince == 0) { return lhsSince != 0 }
+              if lhsSince != rhsSince { return lhsSince < rhsSince }
+            }
             return lhs.offset < rhs.offset
           }
           .map(\.element)
@@ -372,29 +407,34 @@ final class BackgroundActionSender {
       trigger: nil)
   }
 
+  private static func sendActionRequest(
+    _ urlRequest: URLRequest,
+    session: URLSession,
+    deadline: ContinuousClock.Instant,
+    kind: String
+  ) async throws -> (Data, URLResponse) {
+    do {
+      return try await session.data(for: urlRequest, delegate: noRedirectDelegate)
+    } catch let error as URLError
+      where (error.code == .networkConnectionLost || error.code == .cannotConnectToHost)
+      && !Task.isCancelled && deadline - ContinuousClock.now > .seconds(1)
+    {
+      logger.notice(
+        "Retrying background action after \(error.code.rawValue, privacy: .public) (kind=\(kind, privacy: .public))"
+      )
+      var retryRequest = urlRequest
+      let remainingSeconds = durationSeconds(deadline - ContinuousClock.now)
+      retryRequest.timeoutInterval = min(remainingSeconds, maxHTTPTimeout)
+      return try await session.data(for: retryRequest, delegate: noRedirectDelegate)
+    }
+  }
+
   private static func postFailureNotification(title: String, body: String, agent: AgentID) async {
     let request = makeFailureNotificationRequest(title: title, body: body, agent: agent)
     do {
       try await UNUserNotificationCenter.current().add(request)
     } catch {
       logger.error("Could not schedule fallback notification: \(error.localizedDescription)")
-    }
-  }
-
-  private static func scheduleFailureNotification(
-    title: String,
-    body: String,
-    agent: AgentID,
-    completion: @escaping @MainActor () -> Void
-  ) {
-    let request = makeFailureNotificationRequest(title: title, body: body, agent: agent)
-    UNUserNotificationCenter.current().add(request) { error in
-      if let error {
-        logger.error("Could not schedule fallback notification: \(error.localizedDescription)")
-      }
-      DispatchQueue.main.async {
-        MainActor.assumeIsolated(completion)
-      }
     }
   }
 
@@ -433,6 +473,7 @@ private final class BackgroundTaskState {
   var failureAddInFlight = false
   var taskID = UIBackgroundTaskIdentifier.invalid
   var workTask: Task<Void, Never>?
+  var failureTask: Task<Void, Never>?
 
   func endBackgroundTaskIfNeeded() {
     guard taskID != .invalid else { return }

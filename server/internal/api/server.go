@@ -20,7 +20,6 @@ import (
 	"tailscale.com/tsnet"
 
 	"rekku/internal/pair"
-	"rekku/internal/protocol"
 )
 
 // Version is the version of the rekku server and CLI.
@@ -38,7 +37,6 @@ type Server struct {
 	store         *pair.Store
 	hub           *Hub
 	previews      *previews
-	act           func(context.Context, protocol.ClientMessage) error
 	actionSemOnce sync.Once
 	actionSem     chan struct{}
 	host          string

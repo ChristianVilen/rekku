@@ -138,16 +138,7 @@ func BuildPanelState(agents []protocol.Agent, automations []protocol.AutomationR
 // mergePanelRow keeps the more informative entry when an automation run and an
 // agent row share the same chat agent ID.
 func mergePanelRow(existing, auto protocol.PanelRow) protocol.PanelRow {
-	if existing.Status != protocol.AgentWaiting {
-		if auto.Branch == "Automation" && existing.Branch != "" {
-			auto.Branch = existing.Branch
-		}
-		if auto.Since == 0 {
-			auto.Since = existing.Since
-		}
-		return auto
-	}
-	if existing.Request == "" && auto.Request != "" {
+	if existing.Status != protocol.AgentWaiting || (existing.Request == "" && auto.Request != "") {
 		if auto.Branch == "Automation" && existing.Branch != "" {
 			auto.Branch = existing.Branch
 		}
@@ -163,6 +154,9 @@ func mergePanelRow(existing, auto protocol.PanelRow) protocol.PanelRow {
 }
 
 func panelApproval(a protocol.Agent) (request, summary string) {
+	if a.Agent == "" {
+		return "", ""
+	}
 	if a.Reason == protocol.ReasonApproval && a.OpenRequestID != "" {
 		return a.OpenRequestID, capRunes(cleanOpenRequest(a.OpenRequest, protocol.ReasonApproval), maxPanelRequestSummary)
 	}
@@ -207,8 +201,7 @@ func panelStartAlert(st protocol.PanelState) apnsAlert {
 	return apnsAlert{Title: "Rekku", Body: panelSummary(st)}
 }
 
-// panelSummary is the alert text of a start push, for example
-// "2 need you · 3 working · 1 done".
+// panelSummary formats the multi-agent count summary (for example "2 need you · 3 working · 1 done").
 func panelSummary(st protocol.PanelState) string {
 	var parts []string
 	switch {

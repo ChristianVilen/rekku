@@ -222,17 +222,12 @@ func (c *conn) handle(data []byte) {
 	case protocol.LiveActivityConfig:
 		c.liveActivityConfigReq(m)
 	default:
-		id := requestID(data)
-		agent, kind, errMsg := c.hub.classifyAction(msg)
+		id, agent, kind, errMsg := c.hub.classifyAction(msg)
 		if errMsg != "" {
-			c.replyError(id, protocol.ErrorBadMessage, errMsg)
+			c.replyError(&id, protocol.ErrorBadMessage, errMsg)
 			return
 		}
-		if id == nil {
-			return
-		}
-		reqID := *id
-		c.background(func() { c.act(reqID, agent, kind, msg) })
+		c.background(func() { c.act(id, agent, kind, msg) })
 	}
 }
 
@@ -263,7 +258,7 @@ func (c *conn) answer(id int64, msg protocol.ServerMessage, err error) {
 	c.replyOK(id)
 }
 
-// requestID reads the id of a message that does not decode, for the re of
+// requestID reads the id of a frame that fails DecodeClient, for the re of
 // the error.
 func requestID(data []byte) *int64 {
 	var head struct {

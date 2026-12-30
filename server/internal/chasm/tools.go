@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"rekku/internal/protocol"
+	"rekku/internal/redact"
 )
 
 // maxSummary is the most characters in the one line of a tool call.
@@ -160,58 +161,36 @@ func (c toolCall) requestTitle() string {
 }
 
 func (c toolCall) approvalDetail() string {
+	var prefix, raw string
 	switch c.kind {
 	case "Bash":
-		if cmd := c.str("command"); cmd != "" {
-			return "Bash: " + oneLine(scrubSensitive(cmd))
-		}
-		return "Run a command"
+		prefix, raw = "Bash: ", c.str("command")
 	case "Edit", "MultiEdit", "NotebookEdit":
-		if files := c.files(); files != "" {
-			return "Edit " + oneLine(scrubSensitive(files))
-		}
-		return "Edit a file"
+		prefix, raw = "Edit ", c.files()
 	case "Write":
-		if files := c.files(); files != "" {
-			return "Write " + oneLine(scrubSensitive(files))
-		}
-		return "Write a file"
+		prefix, raw = "Write ", c.files()
 	case "Read":
-		if files := c.files(); files != "" {
-			return "Read " + oneLine(scrubSensitive(files))
-		}
-		return "Read a file"
+		prefix, raw = "Read ", c.files()
 	case "WebFetch":
-		if u := c.str("url"); u != "" {
-			return "Fetch " + oneLine(scrubSensitive(u))
-		}
-		return "Fetch a page"
+		prefix, raw = "Fetch ", c.str("url")
 	case "WebSearch":
-		if q := c.str("query"); q != "" {
-			return "Search: " + oneLine(scrubSensitive(q))
-		}
-		return "Search the web"
+		prefix, raw = "Search: ", c.str("query")
 	case "ExitPlanMode":
-		if first := cleanMarkdownPreview(c.str("plan")); first != "" {
+		if first := cleanMarkdownLine(c.str("plan")); first != "" {
 			return oneLine("Plan: " + first)
 		}
-		return "Approve the plan"
+		return c.requestTitle()
 	case "Mcp":
-		name := mcpName(c.name)
-		if in := c.mainInput(); in != "" {
-			return name + ": " + oneLine(scrubSensitive(in))
-		}
-		return name
+		prefix, raw = mcpName(c.name)+": ", c.mainInput()
 	default:
-		name := c.name
-		if name == "" {
-			return "Use a tool"
+		if c.name != "" {
+			prefix, raw = c.name+": ", c.mainInput()
 		}
-		if in := c.mainInput(); in != "" {
-			return name + ": " + oneLine(scrubSensitive(in))
-		}
-		return name
 	}
+	if raw != "" {
+		return prefix + oneLine(redact.Sensitive(raw))
+	}
+	return c.requestTitle()
 }
 
 // sections shows the input of the call. patch is the change that the tool

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -62,9 +63,10 @@ func newActionServer(t *testing.T, act func(context.Context, protocol.ClientMess
 	}
 	hub := NewHub(nil)
 	hub.SetClient(chasm.New(chasm.Config{}))
+	hub.act = act
 	spy := &spyNotifier{}
 	hub.notifier = spy
-	s := &Server{store: store, hub: hub, act: act}
+	s := &Server{store: store, hub: hub}
 	ts := httptest.NewServer(s.logRequests(slog.LevelInfo, s.requireDevice(s.deviceRoutes())))
 	t.Cleanup(ts.Close)
 	return &actionServer{T: t, url: ts.URL + "/v1/action", token: token, srv: s, notifier: spy}
@@ -143,12 +145,6 @@ func TestActionRefusals(t *testing.T) {
 	}
 	manyAnswers, err := protocol.Encode(protocol.Answer{
 		Action: actionID, Agent: "a1", Request: "1:r1", Answers: make([]protocol.QuestionAnswer, maxAnswers+1),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tooLongNewAgent, err := protocol.Encode(protocol.NewAgent{
-		Action: actionID, Project: "p1", Kind: protocol.KindClaude, Place: protocol.PlaceWorktree, Text: strings.Repeat("a", maxPrompt+1),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +243,7 @@ func TestActionRefusals(t *testing.T) {
 		{
 			name:        "disallowed newAgent",
 			contentType: "application/json",
-			body:        tooLongNewAgent,
+			body:        []byte(`{"type":"newAgent","action":"` + actionID + `","project":"p1","kind":"claude","place":"worktree","text":"hi"}`),
 			status:      http.StatusBadRequest,
 			code:        protocol.ErrorBadMessage,
 		},
@@ -394,6 +390,26 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 			t.Errorf("resetAgents = %v, want empty", s.notifier.resetAgents)
 		}
 	})
+
+	t.Run("markAutomationSeen resets automation run", func(t *testing.T) {
+		const runID = "01REKKVTEST000000000000102"
+		hub := NewHub(nil)
+		hub.act = func(context.Context, protocol.ClientMessage) error { return nil }
+		spy := &spyNotifier{}
+		hub.notifier = spy
+		err := hub.runAction(context.Background(), "d1", "ws", "", "markAutomationSeen", protocol.MarkAutomationSeen{
+			Action: actionID, Run: runID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(spy.resetRuns) != 1 || spy.resetRuns[0] != runID {
+			t.Errorf("resetRuns = %v, want [%s]", spy.resetRuns, runID)
+		}
+		if len(spy.resetAgents) != 0 {
+			t.Errorf("resetAgents = %v, want empty", spy.resetAgents)
+		}
+	})
 }
 
 func TestActionConcurrencyLimit(t *testing.T) {
@@ -411,17 +427,41 @@ func TestActionConcurrencyLimit(t *testing.T) {
 	})
 	body := []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:req-1"}`)
 
+	errs := make(chan error, maxRequests)
 	var wg sync.WaitGroup
 	for range maxRequests {
 		wg.Go(func() {
-			res, _ := s.post("application/json", body)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.url, bytes.NewReader(body))
+			if err != nil {
+				errs <- err
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+s.token)
+			req.Header.Set("Content-Type", "application/json")
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				errs <- err
+				return
+			}
+			_, _ = io.ReadAll(res.Body)
+			res.Body.Close()
 			if res.StatusCode != http.StatusNoContent {
-				t.Errorf("in-flight status = %d, want 204", res.StatusCode)
+				errs <- fmt.Errorf("in-flight status = %d, want 204", res.StatusCode)
 			}
 		})
 	}
 	for range maxRequests {
-		<-started
+		select {
+		case <-started:
+		case err := <-errs:
+			close(release)
+			wg.Wait()
+			t.Fatal(err)
+		case <-t.Context().Done():
+			close(release)
+			wg.Wait()
+			t.Fatal(t.Context().Err())
+		}
 	}
 
 	res, respBody := s.post("application/json", body)
@@ -429,6 +469,111 @@ func TestActionConcurrencyLimit(t *testing.T) {
 
 	close(release)
 	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+}
+
+func TestClassifyAction(t *testing.T) {
+	hub := NewHub(nil)
+	hub.SetSetups([]protocol.Setup{{Setup: "s1", Agent: "a-setup"}})
+
+	tests := []struct {
+		name      string
+		msg       protocol.ClientMessage
+		wantID    int64
+		wantAgent string
+		wantKind  string
+		wantErr   bool
+	}{
+		{
+			name:    "newAgent over maxPrompt",
+			msg:     protocol.NewAgent{ID: 7, Text: strings.Repeat("a", maxPrompt+1)},
+			wantID:  7,
+			wantErr: true,
+		},
+		{
+			name: "prompt with images and empty text",
+			msg: protocol.Prompt{
+				ID:     0,
+				Agent:  "a1",
+				Images: []protocol.Image{{Image: strings.Repeat("0", 64)}},
+			},
+			wantID:    0,
+			wantAgent: "a1",
+			wantKind:  "prompt",
+		},
+		{
+			name:      "setupChange resolves setup agent",
+			msg:       protocol.SetupChange{ID: 42, Setup: "s1", Do: protocol.SetupRetry},
+			wantID:    42,
+			wantAgent: "a-setup",
+			wantKind:  "setup",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			id, agent, kind, errMsg := hub.classifyAction(tt.msg)
+			if id != tt.wantID || agent != tt.wantAgent || kind != tt.wantKind || (errMsg != "") != tt.wantErr {
+				t.Errorf("classifyAction = (%d, %q, %q, %q), want (%d, %q, %q, err=%v)",
+					id, agent, kind, errMsg, tt.wantID, tt.wantAgent, tt.wantKind, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestClassifyLockScreenAction(t *testing.T) {
+	hub := NewHub(nil)
+	tests := []struct {
+		name    string
+		msg     protocol.ClientMessage
+		wantErr bool
+	}{
+		{
+			name: "too many labels",
+			msg: protocol.Answer{
+				Agent:   "a1",
+				Answers: []protocol.QuestionAnswer{{Labels: make([]string, maxAnswers+1)}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "oversized label",
+			msg: protocol.Answer{
+				Agent:   "a1",
+				Answers: []protocol.QuestionAnswer{{Labels: []string{strings.Repeat("x", maxActionText+1)}}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "prompt with images rejected",
+			msg: protocol.Prompt{
+				Agent:  "a1",
+				Text:   "see image",
+				Images: []protocol.Image{{Image: strings.Repeat("0", 64)}},
+			},
+			wantErr: true,
+		},
+		{
+			name: "valid answer with labels",
+			msg: protocol.Answer{
+				Agent:   "a1",
+				Answers: []protocol.QuestionAnswer{{Labels: []string{"Yes"}}},
+			},
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, errMsg := hub.classifyLockScreenAction(tt.msg)
+			if (errMsg != "") != tt.wantErr {
+				t.Errorf("classifyLockScreenAction errMsg = %q, wantErr = %v", errMsg, tt.wantErr)
+			}
+		})
+	}
 }
 
 func TestWriteActionError(t *testing.T) {
@@ -468,15 +613,22 @@ func TestWriteActionError(t *testing.T) {
 			wantMsg:  "old",
 		},
 		{
-			name:     "rejected known safe message passes through",
-			err:      &chasm.Error{Code: protocol.ErrorRejected, Message: "This question has multiple parts. Open Rekku to answer it."},
+			name:     "rejected non-raw message passes through",
+			err:      &chasm.Error{Code: protocol.ErrorRejected, Message: "This question has multiple parts. Open Rekku to answer it.", Raw: false},
 			wantCode: http.StatusUnprocessableEntity,
 			wantErr:  protocol.ErrorRejected,
 			wantMsg:  "This question has multiple parts. Open Rekku to answer it.",
 		},
 		{
-			name:     "rejected unexpected provider text is sanitized",
-			err:      &chasm.Error{Code: protocol.ErrorRejected, Message: "Chasm refused this: secret provider dump"},
+			name:     "rejected blank non-raw message falls back",
+			err:      &chasm.Error{Code: protocol.ErrorRejected, Message: "   ", Raw: false},
+			wantCode: http.StatusUnprocessableEntity,
+			wantErr:  protocol.ErrorRejected,
+			wantMsg:  "Chasm rejected this action.",
+		},
+		{
+			name:     "rejected raw provider text is sanitized",
+			err:      &chasm.Error{Code: protocol.ErrorRejected, Message: "Chasm refused this: secret provider dump", Raw: true},
 			wantCode: http.StatusUnprocessableEntity,
 			wantErr:  protocol.ErrorRejected,
 			wantMsg:  "Chasm rejected this action.",

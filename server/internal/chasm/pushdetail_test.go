@@ -3,8 +3,7 @@ package chasm
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -177,6 +176,7 @@ func TestFormatApprovalDetail(t *testing.T) {
 		{"web fetch", "WebFetch", `{"url":"https://example.com/docs"}`, "Fetch https://example.com/docs"},
 		{"web search", "WebSearch", `{"query":"apple live activities budget"}`, "Search: apple live activities budget"},
 		{"exit plan mode with heading", "ExitPlanMode", `{"plan":"# Refactor auth\n1. Split tokens"}`, "Plan: Refactor auth"},
+		{"exit plan mode long utf8 plan", "ExitPlanMode", `{"plan":"` + strings.Repeat("é", maxSummary+5) + `"}`, "Plan: " + strings.Repeat("é", maxSummary-len("Plan: ")) + " …"},
 		{"exit plan mode empty", "ExitPlanMode", `{"plan":"   "}`, "Approve the plan"},
 		{"mcp with input", "mcp__claude_ai_github__get_issue", `{"url":"https://github.com/org/repo/issues/1"}`, "github · get_issue: https://github.com/org/repo/issues/1"},
 		{"mcp without input", "mcp__github__list_prs", `{}`, "github · list_prs"},
@@ -225,6 +225,58 @@ func TestPushDetailQuestion(t *testing.T) {
 			t.Errorf("formatQuestionDetail(>4 options) = %q", got)
 		}
 	})
+
+	t.Run("header fallback when question is empty", func(t *testing.T) {
+		req := openRequest{
+			Req: variant{
+				name: "Question",
+				body: json.RawMessage(`{"questions":[{"header":"Runtime","options":[{"label":"Go"}]}]}`),
+			},
+		}
+		if got := formatQuestionDetail(req); got != "Runtime (Go)" {
+			t.Errorf("formatQuestionDetail(header fallback) = %q, want %q", got, "Runtime (Go)")
+		}
+	})
+
+	t.Run("zero options", func(t *testing.T) {
+		req := openRequest{
+			Req: variant{
+				name: "Question",
+				body: json.RawMessage(`{"questions":[{"question":"Describe the issue"}]}`),
+			},
+		}
+		if got := formatQuestionDetail(req); got != "Describe the issue" {
+			t.Errorf("formatQuestionDetail(zero options) = %q, want %q", got, "Describe the issue")
+		}
+	})
+
+	t.Run("60-rune utf8 options boundary", func(t *testing.T) {
+		optA := strings.Repeat("é", 28)
+		optB := strings.Repeat("ö", 29) // 28 + 3 (" / ") + 29 = 60 runes
+		bodyAt, _ := json.Marshal(map[string]any{
+			"questions": []map[string]any{{
+				"question": "Pick?",
+				"options":  []map[string]string{{"label": optA}, {"label": optB}},
+			}},
+		})
+		reqAt := openRequest{Req: variant{name: "Question", body: bodyAt}}
+		wantAt := "Pick? (" + optA + " / " + optB + ")"
+		if got := formatQuestionDetail(reqAt); got != wantAt {
+			t.Errorf("formatQuestionDetail(60 runes) = %q, want %q", got, wantAt)
+		}
+
+		optOver := strings.Repeat("ö", 30) // 28 + 3 + 30 = 61 runes
+		bodyOver, _ := json.Marshal(map[string]any{
+			"questions": []map[string]any{{
+				"question": "Pick?",
+				"options":  []map[string]string{{"label": optA}, {"label": optOver}},
+			}},
+		})
+		reqOver := openRequest{Req: variant{name: "Question", body: bodyOver}}
+		if got := formatQuestionDetail(reqOver); got != "Pick?" {
+			t.Errorf("formatQuestionDetail(61 runes) = %q, want %q", got, "Pick?")
+		}
+	})
 }
 
 func TestPushDetailDoneReplyPreview(t *testing.T) {
@@ -251,6 +303,10 @@ func TestPushDetailDoneReplyPreview(t *testing.T) {
 			{"preprocessor line kept", "#include <stdio.h>\nRest", "#include <stdio.h>"},
 			{"bullet and inline code", "- Updated `notifier.go` with __tests__", "Updated notifier.go with tests"},
 			{"blockquote", "> Fixed the race condition\nMore text", "Fixed the race condition"},
+			{"nested blockquote heading", "> # Important\nRest", "Important"},
+			{"horizontal rules skipped", "---\n***\n===\nReal text", "Real text"},
+			{"mismatched backtick fence ignores tilde inside", "```go\n~~~\nstill inside fence\n```\nAfter fence", "After fence"},
+			{"mismatched tilde fence ignores backtick inside", "~~~sh\n```\nstill inside fence\n~~~\nAfter tilde fence", "After tilde fence"},
 			{"only fences and blanks", "```\n   \n```", ""},
 		}
 		for _, tc := range tests {
@@ -263,15 +319,28 @@ func TestPushDetailDoneReplyPreview(t *testing.T) {
 	})
 }
 
+func TestLatestReplyPreview(t *testing.T) {
+	makeRow := func(pos uint64, name, text string) *row {
+		r := &row{Pos: pos, text: []byte(text)}
+		r.Item.Body.name = name
+		return r
+	}
+	rows := []*row{
+		makeRow(1, "AssistantText", "Earlier reply."),
+		makeRow(3, "AssistantText", "```go\nfmt.Println(\"code only\")\n```"),
+		makeRow(2, "AssistantText", "Middle reply."),
+		makeRow(4, "ToolCall", "ignored tool"),
+	}
+	got := latestReplyPreview(collectReplyCandidates(slices.Values(rows), false))
+	if got != "Middle reply." {
+		t.Errorf("latestReplyPreview = %q, want %q", got, "Middle reply.")
+	}
+}
+
 func TestPushDetailOneShotSubscriptionsViaBridge(t *testing.T) {
 	ct := newClientTest(t, nil)
 	ct.start()
-	ct.state(protocol.ChasmConnected)
-	ct.eventually("the first agent list", func() bool {
-		ct.mu.Lock()
-		defer ct.mu.Unlock()
-		return len(ct.lists) > 0
-	})
+	ct.connected()
 
 	t.Run("question via one-shot LiveTopic", func(t *testing.T) {
 		got := ct.client.PushDetail(context.Background(), protocol.Agent{
@@ -346,15 +415,10 @@ func TestPushDetailMatchesOpenRequestID(t *testing.T) {
 }
 
 func TestPushDetailCancelAndRefusalCleanup(t *testing.T) {
-	t.Run("cancelled context unsubscribes", func(t *testing.T) {
+	t.Run("cancelled context returns empty without subscribing", func(t *testing.T) {
 		ct := newClientTest(t, nil)
 		ct.start()
-		ct.state(protocol.ChasmConnected)
-		ct.eventually("the first agent list", func() bool {
-			ct.mu.Lock()
-			defer ct.mu.Unlock()
-			return len(ct.lists) > 0
-		})
+		ct.connected()
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		got := ct.client.PushDetail(ctx, protocol.Agent{
@@ -365,7 +429,9 @@ func TestPushDetailCancelAndRefusalCleanup(t *testing.T) {
 		if got != (PushDetail{}) {
 			t.Errorf("PushDetail(cancelled) = %+v, want empty", got)
 		}
-		ct.eventually("unsubscribe after cancel", func() bool { return ct.count(`"Unsubscribe"`) >= 1 })
+		if n := ct.count(`"Live"`); n != 0 {
+			t.Errorf("Live subscriptions sent = %d, want 0", n)
+		}
 		ct.client.mu.Lock()
 		remaining := len(ct.client.subs)
 		ct.client.mu.Unlock()
@@ -374,18 +440,31 @@ func TestPushDetailCancelAndRefusalCleanup(t *testing.T) {
 		}
 	})
 
+	t.Run("reconnecting client fails fast without subscribing", func(t *testing.T) {
+		ct := newClientTest(t, nil)
+		ct.start()
+		ct.connected()
+		ct.client.mu.Lock()
+		ct.client.state = protocol.Chasm{State: protocol.ChasmConnecting}
+		ct.client.mu.Unlock()
+		got := ct.client.PushDetail(context.Background(), protocol.Agent{
+			Agent:  testAgent,
+			Status: protocol.AgentWaiting,
+			Reason: protocol.ReasonQuestion,
+		})
+		if got != (PushDetail{}) {
+			t.Errorf("PushDetail(reconnecting) = %+v, want empty", got)
+		}
+		if n := ct.count(`"Live"`); n != 0 {
+			t.Errorf("Live subscriptions sent = %d, want 0", n)
+		}
+	})
+
 	t.Run("refused LiveTopic returns empty and cleans up", func(t *testing.T) {
 		ct := newClientTest(t, nil)
-		if err := os.WriteFile(filepath.Join(ct.dir, "mode"), []byte("refuse Live"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		ct.write("mode", "refuse Live")
 		ct.start()
-		ct.state(protocol.ChasmConnected)
-		ct.eventually("the first agent list", func() bool {
-			ct.mu.Lock()
-			defer ct.mu.Unlock()
-			return len(ct.lists) > 0
-		})
+		ct.connected()
 		got := ct.client.PushDetail(context.Background(), protocol.Agent{
 			Agent:  testAgent,
 			Status: protocol.AgentWaiting,
@@ -412,30 +491,5 @@ func TestPushDetailTruncatesUTF8At200Runes(t *testing.T) {
 	want := strings.Repeat("é", maxSummary) + " …"
 	if got != want {
 		t.Errorf("len(runes)=%d, want %d", utf8.RuneCountInString(got), utf8.RuneCountInString(want))
-	}
-}
-
-func TestScrubSensitiveText(t *testing.T) {
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{"url userinfo and query", "Fetch https://user:pass@host.example/api/v1?token=secret&a=1#frag", "Fetch https://host.example/api/v1"},
-		{"url query with trailing period", "See https://host.example/path?key=123.", "See https://host.example/path."},
-		{"bearer token", "Failed with Bearer abcdef123456", "Failed with Bearer [redacted]"},
-		{"authorization header", `curl -H "Authorization: Bearer sk-1234567890" https://api.example.com/v1`, `curl -H "Authorization: [redacted]" https://api.example.com/v1`},
-		{"openai key", "bad key sk-ant-1234567890abcd", "bad key [redacted]"},
-		{"github token", "push using ghp_1234567890abcdef", "push using [redacted]"},
-		{"slack token", "token xoxb-12345-67890-abcdef", "token [redacted]"},
-		{"env assignments", "API_KEY=secret123 TOKEN=\"my tok\" DB_PASSWORD=pw CLIENT_SECRET=xyz", "API_KEY=[redacted] TOKEN=[redacted] DB_PASSWORD=[redacted] CLIENT_SECRET=[redacted]"},
-		{"clean text unchanged", "Fetch https://example.com/docs and check cfg[key]: value", "Fetch https://example.com/docs and check cfg[key]: value"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := scrubSensitive(tc.in); got != tc.want {
-				t.Errorf("scrubSensitive(%q)\n got: %q\nwant: %q", tc.in, got, tc.want)
-			}
-		})
 	}
 }

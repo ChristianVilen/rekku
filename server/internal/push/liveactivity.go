@@ -1,13 +1,8 @@
 package push
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -27,53 +22,6 @@ const (
 	// offline. It is the longest that a panel can run.
 	panelEndExpiry = 8 * time.Hour
 )
-
-// apnsError is an error answer from APNs.
-type apnsError struct {
-	Status int
-	Reason string
-}
-
-func (e *apnsError) Error() string {
-	if e.Reason != "" {
-		return fmt.Sprintf("APNs HTTP %d (%s)", e.Status, e.Reason)
-	}
-	return fmt.Sprintf("APNs HTTP %d", e.Status)
-}
-
-// apnsReason returns the reason of an APNs error answer, or "".
-func apnsReason(err error) string {
-	var e *apnsError
-	if errors.As(err, &e) {
-		return e.Reason
-	}
-	return ""
-}
-
-func isInvalidToken(err error) bool {
-	var e *apnsError
-	if !errors.As(err, &e) {
-		return false
-	}
-	return e.Status == http.StatusGone ||
-		(e.Status == http.StatusBadRequest && (e.Reason == "BadDeviceToken" || e.Reason == "Unregistered"))
-}
-
-// isRefusedJWT reports whether APNs refused the JWT of the request.
-func isRefusedJWT(err error) bool {
-	reason := apnsReason(err)
-	return reason == "ExpiredProviderToken" || reason == "InvalidProviderToken"
-}
-
-// isTemporary reports whether the same push can work later: APNs did not
-// answer, or it was too busy.
-func isTemporary(err error) bool {
-	var e *apnsError
-	if !errors.As(err, &e) {
-		return true
-	}
-	return e.Status == http.StatusTooManyRequests || e.Status >= http.StatusInternalServerError
-}
 
 type liveActivityPayload struct {
 	APS liveActivityAPS `json:"aps"`
@@ -190,113 +138,29 @@ func (c *Client) broadcast(ctx context.Context, channel string, sandbox bool, ap
 }
 
 func fitPanelPayload(p liveActivityPayload) ([]byte, error) {
-	body, err := json.Marshal(p)
-	if err != nil || len(body) <= maxAPNsPayloadBytes {
-		return body, err
-	}
 	p.APS.ContentState.Rows = slices.Clone(p.APS.ContentState.Rows)
-	shrinkField := func(get func(i int) *string) error {
-		for len(body) > maxAPNsPayloadBytes {
-			changed := false
-			for i := range p.APS.ContentState.Rows {
-				f := get(i)
-				if *f != "" {
-					*f = shrinkRunes(*f)
-					changed = true
-				}
-			}
-			if !changed {
-				return nil
-			}
-			var mErr error
-			body, mErr = json.Marshal(p)
-			if mErr != nil {
-				return mErr
-			}
+	rowFields := func(get func(*protocol.PanelRow) *string) func() bool {
+		fields := make([]*string, len(p.APS.ContentState.Rows))
+		for i := range p.APS.ContentState.Rows {
+			fields[i] = get(&p.APS.ContentState.Rows[i])
 		}
-		return nil
+		return shrinkStrings(fields...)
 	}
-	if err := shrinkField(func(i int) *string { return &p.APS.ContentState.Rows[i].RequestSummary }); err != nil {
-		return nil, err
+	steps := []func() bool{
+		rowFields(func(r *protocol.PanelRow) *string { return &r.RequestSummary }),
 	}
 	if p.APS.Alert != nil {
-		for _, field := range []*string{&p.APS.Alert.Body, &p.APS.Alert.Subtitle, &p.APS.Alert.Title} {
-			for len(body) > maxAPNsPayloadBytes && *field != "" {
-				*field = shrinkRunes(*field)
-				body, err = json.Marshal(p)
-				if err != nil {
-					return nil, err
-				}
-			}
-		}
+		alert := *p.APS.Alert
+		p.APS.Alert = &alert
+		steps = append(steps,
+			shrinkStrings(&alert.Body),
+			shrinkStrings(&alert.Subtitle),
+			shrinkStrings(&alert.Title),
+		)
 	}
-	if err := shrinkField(func(i int) *string { return &p.APS.ContentState.Rows[i].Branch }); err != nil {
-		return nil, err
-	}
-	if err := shrinkField(func(i int) *string { return &p.APS.ContentState.Rows[i].Project }); err != nil {
-		return nil, err
-	}
-	if len(body) > maxAPNsPayloadBytes {
-		return nil, errors.New("APNs panel payload exceeds 4096 bytes")
-	}
-	return body, nil
-}
-
-func (c *Client) deviceHost(sandbox bool) string {
-	if sandbox {
-		return c.sandboxHost
-	}
-	return c.prodHost
-}
-
-func (c *Client) post(ctx context.Context, url string, header http.Header, payload any) (http.Header, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	return c.postBytes(ctx, url, header, body)
-}
-
-// postBytes sends body as JSON with the JWT and extra headers, retrying once
-// with a fresh JWT if APNs rejects the cached token.
-func (c *Client) postBytes(ctx context.Context, url string, header http.Header, body []byte) (http.Header, error) {
-	for retry := false; ; retry = true {
-		tok, err := c.jwt(time.Now())
-		if err != nil {
-			return nil, fmt.Errorf("sign APNs JWT: %w", err)
-		}
-		answer, err := c.postOnce(ctx, url, header, body, tok)
-		if !isRefusedJWT(err) {
-			return answer, err
-		}
-		c.forgetJWT(tok)
-		if retry {
-			return nil, err
-		}
-	}
-}
-
-func (c *Client) postOnce(ctx context.Context, url string, header http.Header, body []byte, tok string) (http.Header, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	maps.Copy(req.Header, header)
-	req.Header.Set("authorization", "bearer "+tok)
-	req.Header.Set("content-type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		// A url.Error names the URL, which has the device token, and the caller
-		// logs the error.
-		return nil, fmt.Errorf("no answer from APNs: %w", errors.Unwrap(err))
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return resp.Header, nil
-	}
-	var errBody apnsErrorBody
-	_ = json.Unmarshal(respBody, &errBody)
-	return nil, &apnsError{Status: resp.StatusCode, Reason: errBody.Reason}
+	steps = append(steps,
+		rowFields(func(r *protocol.PanelRow) *string { return &r.Branch }),
+		rowFields(func(r *protocol.PanelRow) *string { return &r.Project }),
+	)
+	return shrinkToFit(&p, "panel", steps...)
 }

@@ -16,6 +16,8 @@ import (
 type Error struct {
 	Code    protocol.ErrorCode
 	Message string
+	// Raw is true when Message embeds unvetted text from Chasm or a provider.
+	Raw bool
 }
 
 func (e *Error) Error() string {
@@ -467,6 +469,7 @@ func rejection(reason variant) *Error {
 		return &Error{Code: protocol.ErrorUnknownAgent, Message: "This agent is archived."}
 	}
 	message := ""
+	raw := false
 	switch reason.name {
 	case "RunUnavailable":
 		message = "The agent cannot take this now. Try again."
@@ -482,8 +485,10 @@ func rejection(reason variant) *Error {
 		var failure worktreeFailure
 		_ = decode(reason.body, &failure)
 		message = "Chasm could not set up the worktree. " + failure.text()
+		raw = true
 	case "HarnessUnavailable":
 		message = unavailableText(reason.body)
+		raw = true
 	case "ProfileRequired":
 		message = "This project has no profile yet. Choose one in Chasm on the Mac."
 	case "Busy":
@@ -500,8 +505,9 @@ func rejection(reason variant) *Error {
 		} else {
 			message = fmt.Sprintf("Chasm refused this (%s).", cmp.Or(reason.name, "no reason given"))
 		}
+		raw = true
 	}
-	return &Error{Code: protocol.ErrorRejected, Message: message}
+	return &Error{Code: protocol.ErrorRejected, Message: message, Raw: raw}
 }
 
 // recent is a map that forgets its oldest key when it is full.

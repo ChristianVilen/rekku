@@ -3,6 +3,7 @@ package push
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -498,6 +499,168 @@ func TestClientPanelPayloadAndSizeCap(t *testing.T) {
 		}
 		if decoded.APS.ContentState.Rows[0].RequestSummary != "" {
 			t.Errorf("expected RequestSummary to be shrunk first, got len=%d", len(decoded.APS.ContentState.Rows[0].RequestSummary))
+		}
+	})
+}
+
+func TestFitPanelPayload(t *testing.T) {
+	t.Run("shrinks RequestSummary, Branch, then Project without mutating caller", func(t *testing.T) {
+		hugeProject := strings.Repeat("p", 4500)
+		hugeBranch := strings.Repeat("b", 1000)
+		hugeReq := strings.Repeat("r", 1000)
+		rows := []protocol.PanelRow{{
+			Agent: "a1", Project: hugeProject, Branch: hugeBranch,
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+			Request: "1:r1", RequestSummary: hugeReq,
+		}}
+		body, err := fitPanelPayload(liveActivityPayload{
+			APS: liveActivityAPS{
+				Timestamp:    1_796_886_000,
+				Event:        "update",
+				ContentState: protocol.PanelState{Waiting: 1, Rows: rows},
+			},
+		})
+		if err != nil {
+			t.Fatalf("fitPanelPayload: %v", err)
+		}
+		if len(body) > maxAPNsPayloadBytes {
+			t.Fatalf("len(body) = %d, want <= %d", len(body), maxAPNsPayloadBytes)
+		}
+		var decoded liveActivityPayload
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got := decoded.APS.ContentState.Rows[0]
+		if got.RequestSummary != "" {
+			t.Errorf("RequestSummary = %q, want empty", got.RequestSummary)
+		}
+		if len(got.Branch) >= len(hugeBranch) {
+			t.Errorf("Branch len = %d, want shrunk from %d", len(got.Branch), len(hugeBranch))
+		}
+		if len(got.Project) >= len(hugeProject) {
+			t.Errorf("Project len = %d, want shrunk from %d", len(got.Project), len(hugeProject))
+		}
+		if rows[0].RequestSummary != hugeReq || rows[0].Branch != hugeBranch || rows[0].Project != hugeProject {
+			t.Error("caller Rows slice was mutated")
+		}
+	})
+
+	t.Run("shrinks StartPanel alert without mutating caller Alert pointer", func(t *testing.T) {
+		origTitle := strings.Repeat("t", 1500)
+		origSub := strings.Repeat("s", 1500)
+		origBody := strings.Repeat("b", 2000)
+		alert := apnsAlert{Title: origTitle, Subtitle: origSub, Body: origBody}
+		body, err := fitPanelPayload(liveActivityPayload{
+			APS: liveActivityAPS{
+				Timestamp: 1_796_886_000,
+				Event:     "start",
+				Alert:     &alert,
+			},
+		})
+		if err != nil {
+			t.Fatalf("fitPanelPayload: %v", err)
+		}
+		if len(body) > maxAPNsPayloadBytes {
+			t.Fatalf("len(body) = %d, want <= %d", len(body), maxAPNsPayloadBytes)
+		}
+		var decoded liveActivityPayload
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if decoded.APS.Alert == nil || len(decoded.APS.Alert.Body) >= len(origBody) {
+			t.Errorf("alert body not shrunk: %+v", decoded.APS.Alert)
+		}
+		if alert.Title != origTitle || alert.Subtitle != origSub || alert.Body != origBody {
+			t.Error("caller Alert struct was mutated")
+		}
+	})
+
+	t.Run("unshrinkable panel payload returns permanent error", func(t *testing.T) {
+		_, err := fitPanelPayload(liveActivityPayload{
+			APS: liveActivityAPS{
+				Timestamp: 1_796_886_000,
+				Event:     "update",
+				ContentState: protocol.PanelState{
+					Waiting: 1,
+					Rows: []protocol.PanelRow{{
+						Agent:  strings.Repeat("a", maxAPNsPayloadBytes+1),
+						Status: protocol.AgentWaiting,
+					}},
+				},
+			},
+		})
+		if err == nil {
+			t.Fatal("expected error for oversized panel payload")
+		}
+		if isTemporary(err) || !errors.Is(err, errPermanent) {
+			t.Errorf("err = %v, want permanent (!isTemporary)", err)
+		}
+	})
+}
+
+func TestMergePanelRowAndPanelApproval(t *testing.T) {
+	t.Run("empty Request on waiting existing prefers auto and inherits Branch and Since", func(t *testing.T) {
+		existing := protocol.PanelRow{
+			Agent: "chat-1", Project: "rekku", Branch: "feat",
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, Since: 100,
+		}
+		auto := protocol.PanelRow{
+			Agent: "chat-1", Project: "rekku", Branch: "Automation",
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+			Automation: true, Request: "1:req-1", RequestSummary: "Bash: ls",
+		}
+		got := mergePanelRow(existing, auto)
+		want := auto
+		want.Branch = "feat"
+		want.Since = 100
+		if got != want {
+			t.Errorf("mergePanelRow = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("empty Reason on waiting existing inherits auto.Reason", func(t *testing.T) {
+		existing := protocol.PanelRow{
+			Agent: "chat-1", Project: "rekku", Branch: "feat",
+			Status: protocol.AgentWaiting, Since: 100,
+		}
+		auto := protocol.PanelRow{
+			Agent: "chat-1", Project: "rekku", Branch: "Automation",
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonTurnFailed, Automation: true,
+		}
+		got := mergePanelRow(existing, auto)
+		want := existing
+		want.Reason = protocol.ReasonTurnFailed
+		if got != want {
+			t.Errorf("mergePanelRow = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("non-waiting existing replaced by auto inherits Branch and Since for defaults", func(t *testing.T) {
+		existing := protocol.PanelRow{
+			Agent: "chat-1", Project: "rekku", Branch: "feat",
+			Status: protocol.AgentWorking, Since: 200,
+		}
+		auto := protocol.PanelRow{
+			Agent: "chat-1", Project: "rekku", Branch: "Automation",
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, Automation: true,
+		}
+		got := mergePanelRow(existing, auto)
+		want := auto
+		want.Branch = "feat"
+		want.Since = 200
+		if got != want {
+			t.Errorf("mergePanelRow = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("panelApproval ignores empty Agent", func(t *testing.T) {
+		req, summary := panelApproval(protocol.Agent{
+			Reason:        protocol.ReasonApproval,
+			OpenRequestID: "1:req-1",
+			OpenRequest:   "Bash: ls",
+		})
+		if req != "" || summary != "" {
+			t.Errorf("panelApproval = (%q, %q), want empty", req, summary)
 		}
 	})
 }

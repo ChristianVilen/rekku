@@ -3,7 +3,6 @@ import RekkuProtocol
 import SwiftUI
 import WidgetKit
 
-/// The panel on the lock screen: the counts, up to 3 agents, and "+N more".
 struct AgentPanelLockScreenView: View {
   let state: PanelState
   let isStale: Bool
@@ -27,7 +26,6 @@ struct AgentPanelLockScreenView: View {
   }
 }
 
-/// The Rekku mark and the counts, or a warning when the server sent no update in time.
 struct PanelHeader: View {
   let summary: String
   let awakeUntil: Date?
@@ -83,9 +81,9 @@ struct PanelRowList: View {
   let more: Int?
 
   var body: some View {
-    let firstApprovalIndex = rows.firstIndex { $0.status == .waiting && $0.request != nil }
+    let firstApprovalIndex = rows.firstIndex { $0.approvalRequest != nil }
     let visibleRows = Self.visibleRows(from: rows, firstApprovalIndex: firstApprovalIndex)
-    let visibleApprovalIndex = visibleRows.firstIndex { $0.status == .waiting && $0.request != nil }
+    let visibleApprovalIndex = firstApprovalIndex.map { min($0, 1) }
     let effectiveMore = more.map { $0 + (rows.count - visibleRows.count) } ?? 0
     let items = visibleRows.enumerated().map { index, row in
       PanelRowItem(
@@ -99,7 +97,7 @@ struct PanelRowList: View {
           Link(destination: PanelLink(agent: item.row.agent).url) {
             PanelRowView(row: item.row)
           }
-          if item.index == visibleApprovalIndex, let request = item.row.request {
+          if item.index == visibleApprovalIndex, let request = item.row.approvalRequest {
             PanelApprovalBar(
               agent: item.row.agent,
               request: request,
@@ -158,7 +156,6 @@ struct PanelApprovalBar: View {
             Capsule()
               .strokeBorder(Theme.border, lineWidth: 1)
           }
-          .clipShape(.capsule)
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Deny \(label)")
@@ -169,7 +166,6 @@ struct PanelApprovalBar: View {
           .padding(.horizontal, 10)
           .padding(.vertical, 5)
           .background(Theme.accent, in: .capsule)
-          .clipShape(.capsule)
       }
       .buttonStyle(.plain)
       .accessibilityLabel("Allow \(label)")
@@ -187,13 +183,14 @@ struct PanelRowView: View {
   @ScaledMetric(relativeTo: .footnote) private var timeWidth = 72.0
 
   var body: some View {
+    let visuals = row.panelVisuals
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       HStack(alignment: .firstTextBaseline, spacing: 6) {
-        Image(systemName: row.panelSymbolName)
-          .foregroundStyle(row.panelColor)
+        Image(systemName: visuals.symbolName)
+          .foregroundStyle(visuals.color)
           .frame(width: symbolWidth)
           .layoutPriority(2)
-          .accessibilityLabel(row.panelAccessibilityLabel)
+          .accessibilityLabel(visuals.accessibilityLabel)
         Text(row.project)
           .fontWeight(row.status == .waiting ? .semibold : .regular)
           .foregroundStyle(Theme.strong)
@@ -202,8 +199,8 @@ struct PanelRowView: View {
           Text(row.branch)
             .foregroundStyle(Theme.muted)
         }
-        if row.status == .waiting, let tag = row.panelTag {
-          PanelStatusTag(text: tag, color: row.panelColor)
+        if row.status == .waiting, let tag = visuals.tag {
+          PanelStatusTag(text: tag, color: visuals.color)
             .layoutPriority(2)
         } else if row.status == .working, row.hasProgress {
           PanelProgressHint(added: row.added, deleted: row.deleted, subagents: row.subagents)
@@ -220,7 +217,7 @@ struct PanelRowView: View {
         .font(.footnote)
         .monospacedDigit()
         .minimumScaleFactor(0.85)
-        .foregroundStyle(row.status == .waiting ? row.panelColor : Theme.muted)
+        .foregroundStyle(row.status == .waiting ? visuals.color : Theme.muted)
         .multilineTextAlignment(.trailing)
         .frame(width: timeWidth, alignment: .trailing)
         .layoutPriority(2)
@@ -243,7 +240,7 @@ struct PanelStatusTag: View {
       .foregroundStyle(color)
       .padding(.horizontal, 5)
       .padding(.vertical, 1)
-      .background(color.opacity(0.18), in: Capsule())
+      .background(color.opacity(0.18), in: .capsule)
       .fixedSize()
   }
 }
@@ -364,6 +361,13 @@ extension View {
 extension PanelRow {
   var actionLabel: String {
     branch.isEmpty ? project : "\(project) · \(branch)"
+  }
+
+  var approvalRequest: RequestID? {
+    guard status == .waiting, !agent.rawValue.isEmpty,
+      let request, !request.rawValue.isEmpty
+    else { return nil }
+    return request
   }
 }
 

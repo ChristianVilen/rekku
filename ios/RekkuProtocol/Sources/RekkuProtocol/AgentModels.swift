@@ -86,12 +86,10 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
     self.usageLimit = usageLimit
   }
 
-  /// `since` as a `Date`.
   public var sinceDate: Date? {
     since.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }
 
-  /// `snoozedUntil` as a `Date`.
   public var snoozedUntilDate: Date? {
     snoozedUntil.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }
@@ -112,7 +110,6 @@ public struct Subagent: Codable, Equatable, Sendable {
     self.approval = approval
   }
 
-  /// `since` as a `Date`.
   public var sinceDate: Date? {
     since.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }

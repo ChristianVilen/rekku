@@ -123,19 +123,28 @@ func TestOutdatedAnswers(t *testing.T) {
 func TestWrongNumberOfAnswers(t *testing.T) {
 	state := liveState(t, `{"state":{"open_requests":[{"id":{"run":2,"provider":"a"},"req":{"Question":{"questions":[{"question":"Which?"},{"question":"Where?"}]}}}]}}`)
 	tests := []struct {
-		name    string
-		answers []protocol.QuestionAnswer
-		wantMsg string
+		name     string
+		answers  []protocol.QuestionAnswer
+		wantCode protocol.ErrorCode
+		wantMsg  string
 	}{
 		{
-			name:    "single answer to multi-question request",
-			answers: []protocol.QuestionAnswer{{Text: "x"}},
-			wantMsg: "This question has multiple parts. Open Rekku to answer it.",
+			name:     "single answer to multi-question request",
+			answers:  []protocol.QuestionAnswer{{Text: "x"}},
+			wantCode: protocol.ErrorRejected,
+			wantMsg:  "This question has multiple parts. Open Rekku to answer it.",
 		},
 		{
-			name:    "zero answers",
-			answers: nil,
-			wantMsg: "The number of answers is not the number of questions.",
+			name:     "zero answers",
+			answers:  nil,
+			wantCode: protocol.ErrorBadMessage,
+			wantMsg:  "The number of answers is not the number of questions.",
+		},
+		{
+			name:     "three answers for two questions",
+			answers:  []protocol.QuestionAnswer{{Text: "a"}, {Text: "b"}, {Text: "c"}},
+			wantCode: protocol.ErrorBadMessage,
+			wantMsg:  "The number of answers is not the number of questions.",
 		},
 	}
 	for _, tt := range tests {
@@ -145,15 +154,7 @@ func TestWrongNumberOfAnswers(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = p.fromLive(state)
-			want := protocol.ErrorBadMessage
-			if tt.name == "single answer to multi-question request" {
-				want = protocol.ErrorRejected
-			}
-			wantCode(t, err, want)
-			var e *Error
-			if errors.As(err, &e) && e.Message != tt.wantMsg {
-				t.Errorf("message = %q, want %q", e.Message, tt.wantMsg)
-			}
+			wantError(t, err, tt.wantCode, tt.wantMsg)
 		})
 	}
 }
@@ -218,27 +219,32 @@ func TestBadImagesOfAPrompt(t *testing.T) {
 }
 
 func TestRejections(t *testing.T) {
-	tests := map[string]protocol.ErrorCode{
-		`{"NotReady":{}}`:                           protocol.ErrorChasmUnavailable,
-		`{"DaemonFailed":{}}`:                       protocol.ErrorChasmUnavailable,
-		`{"InProgress":{}}`:                         protocol.ErrorChasmUnavailable,
-		`{"StopPending":{}}`:                        protocol.ErrorChasmUnavailable,
-		`{"NotFound":{}}`:                           protocol.ErrorOutdated,
-		`{"AlreadyResolved":{}}`:                    protocol.ErrorOutdated,
-		`{"Expired":{}}`:                            protocol.ErrorOutdated,
-		`{"NotCurrentTurn":{}}`:                     protocol.ErrorOutdated,
-		`{"Archived":{}}`:                           protocol.ErrorUnknownAgent,
-		`{"PayloadMismatch":{}}`:                    protocol.ErrorRejected,
-		`{"RunUnavailable":{}}`:                     protocol.ErrorRejected,
-		`{"BadAttachment":{"reason":"too big"}}`:    protocol.ErrorRejected,
-		`{"Busy":{"reason":{"Turn":{}}}}`:           protocol.ErrorRejected,
-		`{"Internal":{"message":"disk full"}}`:      protocol.ErrorRejected,
-		`{"Invented":{"reason":{"a":1},"other":2}}`: protocol.ErrorRejected,
+	tests := map[string]struct {
+		code protocol.ErrorCode
+		raw  bool
+	}{
+		`{"NotReady":{}}`:                           {protocol.ErrorChasmUnavailable, false},
+		`{"DaemonFailed":{}}`:                       {protocol.ErrorChasmUnavailable, false},
+		`{"InProgress":{}}`:                         {protocol.ErrorChasmUnavailable, false},
+		`{"StopPending":{}}`:                        {protocol.ErrorChasmUnavailable, false},
+		`{"NotFound":{}}`:                           {protocol.ErrorOutdated, false},
+		`{"AlreadyResolved":{}}`:                    {protocol.ErrorOutdated, false},
+		`{"Expired":{}}`:                            {protocol.ErrorOutdated, false},
+		`{"NotCurrentTurn":{}}`:                     {protocol.ErrorOutdated, false},
+		`{"Archived":{}}`:                           {protocol.ErrorUnknownAgent, false},
+		`{"PayloadMismatch":{}}`:                    {protocol.ErrorRejected, false},
+		`{"RunUnavailable":{}}`:                     {protocol.ErrorRejected, false},
+		`{"BadAttachment":{"reason":"too big"}}`:    {protocol.ErrorRejected, true},
+		`{"Busy":{"reason":{"Turn":{}}}}`:           {protocol.ErrorRejected, false},
+		`{"Internal":{"message":"disk full"}}`:      {protocol.ErrorRejected, true},
+		`{"Invented":{"reason":{"a":1},"other":2}}`: {protocol.ErrorRejected, true},
+		`{"WorktreeFailed":{"stage":"Plan"}}`:       {protocol.ErrorRejected, true},
+		`{"HarnessUnavailable":{}}`:                 {protocol.ErrorRejected, true},
 	}
-	for data, code := range tests {
+	for data, want := range tests {
 		err := rejection(parse(t, data))
-		if err.Code != code || err.Message == "" {
-			t.Errorf("%s gives %s %q, want %s", data, err.Code, err.Message, code)
+		if err.Code != want.code || err.Message == "" || err.Raw != want.raw {
+			t.Errorf("%s gives %+v, want code=%s raw=%v", data, err, want.code, want.raw)
 		}
 	}
 	if err := rejection(parse(t, `{"BadAttachment":{"reason":"too big"}}`)); err.Message != "Chasm refused this: too big" {
@@ -253,12 +259,12 @@ func TestRejectionsOfASetting(t *testing.T) {
 		reason string
 		want   Error
 	}{
-		{protocol.SetModel{Action: testAction, Model: "m"}, unsupported, Error{protocol.ErrorRejected, "The agent does not offer this model."}},
-		{protocol.SetEffort{Action: testAction, Effort: "e"}, unsupported, Error{protocol.ErrorRejected, "The model of the agent does not offer this effort."}},
-		{protocol.SetMode{Action: testAction, Mode: "auto"}, unsupported, Error{protocol.ErrorRejected, "This agent does not have this mode."}},
-		{protocol.StopTask{Action: testAction, Task: "1:a"}, unsupported, Error{protocol.ErrorRejected, "This agent cannot stop one task."}},
-		{protocol.StopTask{Action: testAction, Task: "1:a"}, stopped, Error{protocol.ErrorOutdated, "This task does not run any more."}},
-		{protocol.Wake{Action: testAction}, unsupported, Error{protocol.ErrorRejected, "This agent cannot do this."}},
+		{protocol.SetModel{Action: testAction, Model: "m"}, unsupported, Error{Code: protocol.ErrorRejected, Message: "The agent does not offer this model."}},
+		{protocol.SetEffort{Action: testAction, Effort: "e"}, unsupported, Error{Code: protocol.ErrorRejected, Message: "The model of the agent does not offer this effort."}},
+		{protocol.SetMode{Action: testAction, Mode: "auto"}, unsupported, Error{Code: protocol.ErrorRejected, Message: "This agent does not have this mode."}},
+		{protocol.StopTask{Action: testAction, Task: "1:a"}, unsupported, Error{Code: protocol.ErrorRejected, Message: "This agent cannot stop one task."}},
+		{protocol.StopTask{Action: testAction, Task: "1:a"}, stopped, Error{Code: protocol.ErrorOutdated, Message: "This task does not run any more."}},
+		{protocol.Wake{Action: testAction}, unsupported, Error{Code: protocol.ErrorRejected, Message: "This agent cannot do this."}},
 	} {
 		p, err := newPending(tt.msg)
 		if err != nil {

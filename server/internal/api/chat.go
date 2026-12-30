@@ -14,7 +14,7 @@ const (
 	maxPrompt = 256 << 10
 	// maxItemCount is the most items that openChat can ask for.
 	maxItemCount = 200
-	// maxRequests is how many requests to Chasm can run at once.
+	// maxRequests caps concurrent Chasm requests per WebSocket connection and across HTTP /v1/action calls.
 	maxRequests = 16
 )
 
@@ -137,7 +137,7 @@ func (c *conn) background(f func()) {
 }
 
 func (c *conn) act(id int64, agent, kind string, m protocol.ClientMessage) {
-	if err := c.hub.runAction(c.ctx, nil, c.device, "ws", agent, kind, m); err != nil {
+	if err := c.hub.runAction(c.ctx, c.device, "ws", agent, kind, m); err != nil {
 		c.replyFailure(id, err)
 		return
 	}

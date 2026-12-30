@@ -23,8 +23,9 @@ public struct PairResponse: Codable, Equatable, Sendable {
   }
 }
 
-/// The `403` or `400` body of `POST /v1/pair`. It has the fields `code` and `message` of `ServerError`.
-public struct PairError: Codable, Equatable, Sendable {
+/// The error body returned by `POST /v1/pair`, `POST /v1/images`, `GET /v1/images/<image>`, and
+/// `POST /v1/action`. It has the fields `code` and `message` of `ServerError`.
+public struct HTTPError: Codable, Equatable, Sendable {
   public var code: ErrorCode
   public var message: String
 
@@ -34,10 +35,11 @@ public struct PairError: Codable, Equatable, Sendable {
   }
 }
 
-/// The body when `POST /v1/images` or `GET /v1/images/<image>` fails. It is the same as for pairing.
-public typealias ImageError = PairError
+public typealias PairError = HTTPError
 
-public typealias ActionError = PairError
+public typealias ImageError = HTTPError
+
+public typealias ActionError = HTTPError
 
 /// One image that the Mac has. It is the `200` answer of `POST /v1/images`, and it is in the
 /// `images` of a prompt or tool item.

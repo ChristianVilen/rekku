@@ -81,7 +81,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	d, _ := DeviceFrom(ctx)
-	if err := s.hub.runAction(ctx, s.act, d.ID, "http", agent, kind, msg); err != nil {
+	if err := s.hub.runAction(ctx, d.ID, "http", agent, kind, msg); err != nil {
 		writeActionError(w, err)
 		return
 	}
@@ -108,70 +108,83 @@ func (h *Hub) classifyLockScreenAction(msg protocol.ClientMessage) (agent, kind,
 			if len(a.Text) > maxActionText {
 				return "", "", "An answer is longer than 4 KiB."
 			}
+			if len(a.Labels) > maxAnswers {
+				return "", "", "The number of labels is not allowed."
+			}
+			for _, label := range a.Labels {
+				if len(label) > maxActionText {
+					return "", "", "A label is longer than 4 KiB."
+				}
+			}
 		}
 		return m.Agent, "answer", ""
 	case protocol.Prompt:
-		return h.classifyAction(msg)
+		if len(m.Images) > 0 {
+			return "", "", "Images are not allowed from the lock screen."
+		}
+		_, agent, kind, errMsg := h.classifyAction(msg)
+		return agent, kind, errMsg
 	default:
 		return "", "", "This action is not allowed from the lock screen."
 	}
 }
 
-func (h *Hub) classifyAction(msg protocol.ClientMessage) (agent, kind, errMsg string) {
+func (h *Hub) classifyAction(msg protocol.ClientMessage) (id int64, agent, kind, errMsg string) {
 	switch m := msg.(type) {
 	case protocol.Prompt:
 		if strings.TrimSpace(m.Text) == "" && len(m.Images) == 0 {
-			return "", "", "The prompt is empty."
+			return m.ID, "", "", "The prompt is empty."
 		}
 		if len(m.Text) > maxPrompt {
-			return "", "", "The prompt is longer than 256 KiB."
+			return m.ID, "", "", "The prompt is longer than 256 KiB."
 		}
-		return m.Agent, "prompt", ""
+		return m.ID, m.Agent, "prompt", ""
 	case protocol.QueuedChange:
-		return m.Agent, "queued", ""
+		return m.ID, m.Agent, "queued", ""
 	case protocol.Approve:
-		return m.Agent, "approve", ""
+		return m.ID, m.Agent, "approve", ""
 	case protocol.Deny:
-		return m.Agent, "deny", ""
+		return m.ID, m.Agent, "deny", ""
 	case protocol.Answer:
-		return m.Agent, "answer", ""
+		return m.ID, m.Agent, "answer", ""
 	case protocol.Interrupt:
-		return m.Agent, "interrupt", ""
+		return m.ID, m.Agent, "interrupt", ""
 	case protocol.MarkSeen:
-		return m.Agent, "markSeen", ""
+		return m.ID, m.Agent, "markSeen", ""
 	case protocol.MarkAutomationSeen:
-		return "", "markAutomationSeen", ""
+		return m.ID, "", "markAutomationSeen", ""
 	case protocol.Snooze:
-		return m.Agent, "snooze", ""
+		return m.ID, m.Agent, "snooze", ""
 	case protocol.Wake:
-		return m.Agent, "wake", ""
+		return m.ID, m.Agent, "wake", ""
 	case protocol.Archive:
-		return m.Agent, "archive", ""
+		return m.ID, m.Agent, "archive", ""
 	case protocol.Unarchive:
-		return m.Agent, "unarchive", ""
+		return m.ID, m.Agent, "unarchive", ""
 	case protocol.Rename:
-		return m.Agent, "rename", ""
+		return m.ID, m.Agent, "rename", ""
 	case protocol.SetModel:
-		return m.Agent, "setModel", ""
+		return m.ID, m.Agent, "setModel", ""
 	case protocol.SetEffort:
-		return m.Agent, "setEffort", ""
+		return m.ID, m.Agent, "setEffort", ""
 	case protocol.SetMode:
-		return m.Agent, "setMode", ""
+		return m.ID, m.Agent, "setMode", ""
 	case protocol.StopTask:
-		return m.Agent, "stopTask", ""
+		return m.ID, m.Agent, "stopTask", ""
 	case protocol.NewAgent:
 		if len(m.Text) > maxPrompt {
-			return "", "", "The prompt is longer than 256 KiB."
+			return m.ID, "", "", "The prompt is longer than 256 KiB."
 		}
-		return "", "newAgent", ""
+		return m.ID, "", "newAgent", ""
 	case protocol.SetupChange:
-		return h.setupAgent(m.Setup), "setup", ""
+		return m.ID, h.setupAgent(m.Setup), "setup", ""
 	default:
-		return "", "", "The message is not an action."
+		return 0, "", "", "The message is not an action."
 	}
 }
 
-func (h *Hub) runAction(ctx context.Context, act func(context.Context, protocol.ClientMessage) error, device, transport, agent, kind string, msg protocol.ClientMessage) error {
+func (h *Hub) runAction(ctx context.Context, device, transport, agent, kind string, msg protocol.ClientMessage) error {
+	act := h.act
 	if act == nil {
 		act = h.chasm.Act
 	}
@@ -199,33 +212,20 @@ func unwrapActionError(err error) (protocol.ErrorCode, string) {
 	return protocol.ErrorChasmUnavailable, "The server could not reach Chasm."
 }
 
-var safeRejectedMessages = map[string]bool{
-	"This question has multiple parts. Open Rekku to answer it.":                        true,
-	"The agent cannot take this now. Try again.":                                        true,
-	"The agent waits on a request that only the Mac can answer.":                        true,
-	"This agent cannot do this.":                                                        true,
-	"Chasm already has another action with this ID. Try again.":                         true,
-	"Chasm works on this worktree now. Try again later.":                                true,
-	"This project has no profile yet. Choose one in Chasm on the Mac.":                  true,
-	"The agent is busy with a turn, a request, or a prompt. Try again when it is idle.": true,
-	"The agent does not offer this model.":                                              true,
-	"The model of the agent does not offer this effort.":                                true,
-	"This agent does not have this mode.":                                               true,
-	"This agent cannot stop one task.":                                                  true,
-	"This setup cannot do this.":                                                        true,
-}
-
-func safeActionErrorMessage(code protocol.ErrorCode, msg string) string {
-	switch code {
+func safeActionErrorMessage(failure *chasm.Error) string {
+	if failure == nil {
+		return "The server could not reach Chasm."
+	}
+	switch failure.Code {
 	case protocol.ErrorBadMessage,
 		protocol.ErrorUnknownAgent,
 		protocol.ErrorUnknownProject,
 		protocol.ErrorOutdated,
 		protocol.ErrorChasmUnavailable:
-		return msg
+		return failure.Message
 	case protocol.ErrorRejected:
-		if safeRejectedMessages[msg] {
-			return msg
+		if !failure.Raw && strings.TrimSpace(failure.Message) != "" {
+			return failure.Message
 		}
 		return "Chasm rejected this action."
 	default:
@@ -234,7 +234,13 @@ func safeActionErrorMessage(code protocol.ErrorCode, msg string) string {
 }
 
 func writeActionError(w http.ResponseWriter, err error) {
-	code, msg := unwrapActionError(err)
+	var failure *chasm.Error
+	code := protocol.ErrorChasmUnavailable
+	if errors.As(err, &failure) {
+		code = failure.Code
+	} else {
+		failure = nil
+	}
 	status := http.StatusInternalServerError
 	switch code {
 	case protocol.ErrorBadMessage:
@@ -250,6 +256,6 @@ func writeActionError(w http.ResponseWriter, err error) {
 	}
 	writeJSON(w, status, protocol.HTTPError{
 		Code:    code,
-		Message: safeActionErrorMessage(code, msg),
+		Message: safeActionErrorMessage(failure),
 	})
 }

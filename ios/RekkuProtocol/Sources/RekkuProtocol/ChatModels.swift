@@ -126,7 +126,6 @@ public struct ItemDetail: Codable, Equatable, Sendable {
   }
 }
 
-/// One option of a question.
 public struct QuestionOption: Codable, Equatable, Sendable {
   public var label: String
   public var description: String?
@@ -137,7 +136,6 @@ public struct QuestionOption: Codable, Equatable, Sendable {
   }
 }
 
-/// One question of a request.
 public struct Question: Codable, Equatable, Sendable {
   public var question: String
   public var header: String?
@@ -235,7 +233,6 @@ public struct RunningTask: Codable, Equatable, Identifiable, Sendable {
     self.canStop = canStop
   }
 
-  /// `since` as a `Date`.
   public var sinceDate: Date? {
     since.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }

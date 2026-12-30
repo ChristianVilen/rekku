@@ -787,7 +787,7 @@ func TestPanelFailedUpdateIsTriedAgainAfterAMinute(t *testing.T) {
 	h := newPanelHarness(t, panelRecord{}, iphone("A"))
 	h.set("a1", "working")
 	h.runUntil(10 * time.Second)
-	h.sender.channelErr = errors.New("network down")
+	h.setChannelErr(errors.New("network down"))
 	h.set("a1", "waiting")
 	h.runUntil(20 * time.Second)
 	h.set("a2", "working")
@@ -797,7 +797,7 @@ func TestPanelFailedUpdateIsTriedAgainAfterAMinute(t *testing.T) {
 		updateCall(13*time.Second, "1 needs you", true),
 	}
 	h.wantCalls(calls...)
-	h.sender.channelErr = nil
+	h.setChannelErr(nil)
 	h.runUntil(2 * time.Minute)
 	h.wantCalls(append(calls, updateCall(73*time.Second, "1 needs you · 1 working", true))...)
 }
@@ -806,7 +806,7 @@ func TestPanelLostChannelStartsAgain(t *testing.T) {
 	h := newPanelHarness(t, panelRecord{}, iphone("A"))
 	h.set("a1", "working")
 	h.runUntil(10 * time.Second)
-	h.sender.channelErr = &apnsError{Status: 400, Reason: "ChannelNotRegistered"}
+	h.setChannelErr(&apnsError{Status: 400, Reason: "ChannelNotRegistered"})
 	h.set("a1", "waiting")
 	h.runUntil(time.Minute)
 	h.wantCalls(
@@ -941,7 +941,7 @@ func TestPanelRemovedDevice(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"), iphone("B"))
 		h.set("a1", "working")
 		h.runUntil(time.Minute)
-		h.sender.channelErr = errors.New("network down")
+		h.setChannelErr(errors.New("network down"))
 		h.remove("A")
 		h.flush()
 		h.runUntil(2*time.Minute - ms)
@@ -952,7 +952,7 @@ func TestPanelRemovedDevice(t *testing.T) {
 		}
 		h.wantCalls(calls...)
 		h.wantStored("A", "B")
-		h.sender.channelErr = nil
+		h.setChannelErr(nil)
 		h.runUntil(3 * time.Minute)
 		h.wantCalls(append(calls,
 			endCall(2*time.Minute, "1 working"),
@@ -1050,7 +1050,29 @@ func TestPanelWithoutChasm(t *testing.T) {
 	})
 }
 
+func (h *panelHarness) setChannelErr(err error) {
+	h.sender.mu.Lock()
+	h.sender.channelErr = err
+	h.sender.mu.Unlock()
+}
+
+func (h *panelHarness) setAgent(a protocol.Agent) {
+	if a.Agent == "" {
+		a.Agent = "a1"
+	}
+	if a.Project == "" {
+		a.Project = "rekku"
+	}
+	if a.Branch == "" {
+		a.Branch = "feat"
+	}
+	h.s.HandleAgents([]protocol.Agent{a})
+}
+
 func TestPanelShowsOn(t *testing.T) {
+	if (*PanelScheduler)(nil).ShowsOn("A") {
+		t.Error("(*PanelScheduler)(nil).ShowsOn(\"A\") = true, want false")
+	}
 	h := newPanelHarness(t, panelRecord{}, iphone("A"), iphone("B"))
 	h.sender.startErr["B"] = errors.New("network down")
 	want := func(when string, a, b bool) {
@@ -1306,24 +1328,43 @@ func TestPanelSchedulerAwake(t *testing.T) {
 	})
 }
 
+func TestPanelEnvironmentSwitchDropsOldRecord(t *testing.T) {
+	h := newPanelHarness(t, panelRecord{}, sandboxIPhone("A"))
+	h.set("a1", "working")
+	h.runUntil(time.Minute)
+	h.wantCalls(startCall(0, "A", "1 working").on("sandbox-1"))
+
+	h.devices[0].LiveActivity.Sandbox = false
+	h.s.LiveActivityConfigChanged()
+	h.flush()
+	h.set("a1", "waiting")
+	h.runUntil(2 * time.Minute)
+	h.wantCalls(
+		startCall(0, "A", "1 working").on("sandbox-1"),
+		startCall(time.Minute, "A", "1 working"),
+		updateCall(time.Minute+3*time.Second, "1 needs you", true),
+	)
+	h.wantStored("A")
+	h.mu.Lock()
+	env := h.stored.Running.Devices["A"]
+	h.mu.Unlock()
+	if env != "production" {
+		t.Errorf("stored environment = %q, want production", env)
+	}
+}
+
 func TestPanelSchedulerProgressDebounce(t *testing.T) {
 	t.Run("progress-only changes debounce 15s and send priority 5", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 5},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
 		h.runUntil(10 * time.Second)
 		h.wantCalls(startCall(0, "A", "1 working"))
 
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 20, Deleted: 3},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 20, Deleted: 3})
 		h.runUntil(15 * time.Second)
-		h.s.HandleAgents([]protocol.Agent{
-			{
-				Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking,
-				Added: 45, Deleted: 10, Subagents: []protocol.Subagent{{Title: "helper"}},
-			},
+		h.setAgent(protocol.Agent{
+			Status: protocol.AgentWorking, Added: 45, Deleted: 10,
+			Subagents: []protocol.Subagent{{Title: "helper"}},
 		})
 		h.runUntil(25*time.Second - ms)
 		h.wantCalls(startCall(0, "A", "1 working"))
@@ -1341,19 +1382,13 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 
 	t.Run("structural change supersedes pending progress update with 3s priority 10", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 5},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
 		h.runUntil(10 * time.Second)
 
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 30},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 30})
 		h.runUntil(12 * time.Second)
 
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval})
 		h.runUntil(30 * time.Second)
 		h.wantCalls(
 			startCall(0, "A", "1 working"),
@@ -1366,35 +1401,22 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 
 	t.Run("progress revert within 15s sends nothing", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 5},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
 		h.runUntil(10 * time.Second)
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 25},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 25})
 		h.runUntil(15 * time.Second)
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 5},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
 		h.runUntil(30 * time.Second)
 		h.wantCalls(startCall(0, "A", "1 working"))
 	})
 
 	t.Run("structural revert leaving only progress preserves original timestamp", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 5},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
 		h.runUntil(10 * time.Second)
-		// Structural + progress change at 10s, structural reverts at 11s leaving only progress.
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat-2", Status: protocol.AgentWorking, Added: 25},
-		})
+		h.setAgent(protocol.Agent{Branch: "feat-2", Status: protocol.AgentWorking, Added: 25})
 		h.runUntil(11 * time.Second)
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 25},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 25})
 		h.runUntil(25*time.Second - ms)
 		h.wantCalls(startCall(0, "A", "1 working"))
 		h.runUntil(30 * time.Second)
@@ -1406,25 +1428,15 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 
 	t.Run("failed priority 5 retry upgrades to priority 10 on structural change", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 5},
-		})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
 		h.runUntil(time.Second)
-		h.sender.mu.Lock()
-		h.sender.channelErr = &apnsError{Status: 500}
-		h.sender.mu.Unlock()
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking, Added: 25},
-		})
+		h.setChannelErr(&apnsError{Status: 500})
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 25})
 		h.runUntil(20 * time.Second)
 		h.wantCalls(startCall(0, "A", "1 working"), updateCall(16*time.Second, "1 working", false))
 
-		h.sender.mu.Lock()
-		h.sender.channelErr = nil
-		h.sender.mu.Unlock()
-		h.s.HandleAgents([]protocol.Agent{
-			{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval},
-		})
+		h.setChannelErr(nil)
+		h.setAgent(protocol.Agent{Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval})
 		h.runUntil(2 * time.Minute)
 		h.wantCalls(
 			startCall(0, "A", "1 working"),
@@ -1435,18 +1447,14 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 
 	t.Run("request or summary change on waiting row triggers urgent update", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
-		h.s.HandleAgents([]protocol.Agent{
-			{
-				Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting,
-				Reason: protocol.ReasonApproval, OpenRequestID: "1:r1", OpenRequest: "Bash: ls",
-			},
+		h.setAgent(protocol.Agent{
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+			OpenRequestID: "1:r1", OpenRequest: "Bash: ls",
 		})
 		h.runUntil(10 * time.Second)
-		h.s.HandleAgents([]protocol.Agent{
-			{
-				Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting,
-				Reason: protocol.ReasonApproval, OpenRequestID: "1:r2", OpenRequest: "Bash: pwd",
-			},
+		h.setAgent(protocol.Agent{
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+			OpenRequestID: "1:r2", OpenRequest: "Bash: pwd",
 		})
 		h.runUntil(20 * time.Second)
 		h.wantCalls(
@@ -1455,6 +1463,38 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 		)
 		if got := h.state(1).Rows[0].RequestSummary; got != "Bash: pwd" {
 			t.Errorf("RequestSummary = %q, want Bash: pwd", got)
+		}
+	})
+
+	t.Run("pending progress debounce yields when heartbeat is due", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
+		h.runUntil(panelHeartbeat - 5*time.Second)
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 25})
+		h.runUntil(panelHeartbeat + 30*time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(panelHeartbeat, "1 working", false),
+		)
+		if got := h.state(1).Rows[0].Added; got != 25 {
+			t.Errorf("heartbeat Added = %d, want 25", got)
+		}
+	})
+
+	t.Run("pending progress debounce sends urgent update immediately when panel is grey", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
+		h.runUntil(time.Minute)
+		h.clock.macSleep(20 * time.Minute)
+		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 25})
+		h.flush()
+		h.runUntil(22 * time.Minute)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(21*time.Minute, "1 working", true),
+		)
+		if got := h.state(1).Rows[0].Added; got != 25 {
+			t.Errorf("grey update Added = %d, want 25", got)
 		}
 	})
 }

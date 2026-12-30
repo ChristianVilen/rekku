@@ -268,6 +268,9 @@ func (s *PanelScheduler) SetConnected(connected bool) {
 
 // ShowsOn reports whether the device has a panel.
 func (s *PanelScheduler) ShowsOn(deviceID string) bool {
+	if s == nil {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hasPanelLocked(deviceID)
@@ -338,6 +341,9 @@ func (s *PanelScheduler) run() {
 	}
 	s.sending = true
 	for {
+		if s.closed {
+			break
+		}
 		devices := s.devices()
 		if s.followDevicesLocked(devices) {
 			s.saveLocked()
@@ -466,8 +472,8 @@ func (s *PanelScheduler) nextLocked(now time.Time, devices []pair.Device) (panel
 			s.progressChangeAt = orig
 		}
 	}
-	grey := !now.Before(s.lastSendAt.Add(panelStaleAfter))
-	if !s.progressChangeAt.IsZero() && !grey {
+	heartbeatDue := !now.Before(s.lastSendAt.Add(panelHeartbeat))
+	if !s.progressChangeAt.IsZero() && !heartbeatDue {
 		if now.Before(s.progressChangeAt.Add(panelProgressDebounce)) {
 			return panelAction{}, false
 		}
@@ -476,8 +482,9 @@ func (s *PanelScheduler) nextLocked(now time.Time, devices []pair.Device) (panel
 			return s.channelActionLocked(panelUpdate, shown, s.structuralChangeLocked(), false), true
 		}
 	}
-	if !now.Before(s.lastSendAt.Add(panelHeartbeat)) {
+	if heartbeatDue {
 		s.progressChangeAt = time.Time{}
+		grey := !now.Before(s.lastSendAt.Add(panelStaleAfter))
 		// A panel that is grey already needs priority 10, because a locked
 		// phone shows a quiet update late.
 		return s.channelActionLocked(panelUpdate, shown, grey || s.structuralChangeLocked(), false), true
@@ -574,7 +581,7 @@ func (s *PanelScheduler) nextDeadlineLocked(devices []pair.Device) time.Time {
 			add(later(s.changeAt.Add(panelDebounce), s.retryAt))
 		case !s.progressChangeAt.IsZero():
 			add(later(s.progressChangeAt.Add(panelProgressDebounce), s.retryAt))
-			add(later(s.lastSendAt.Add(panelStaleAfter), s.retryAt))
+			add(later(s.lastSendAt.Add(panelHeartbeat), s.retryAt))
 		default:
 			add(later(s.lastSendAt.Add(panelHeartbeat), s.retryAt))
 		}
@@ -726,6 +733,10 @@ func (s *PanelScheduler) followDevicesLocked(devices []pair.Device) bool {
 			slog.Info("iOS removed the panel, because Live Activities are off", "device", d.ID)
 			run.drop(d.ID)
 			changed = true
+		case environment(d.LiveActivity.Sandbox) != run.Devices[d.ID]:
+			slog.Info("Live Activity environment changed; dropping old panel record", "device", d.ID, "from", run.Devices[d.ID], "to", environment(d.LiveActivity.Sandbox))
+			run.drop(d.ID)
+			changed = true
 		case token != "" && run.Tokens[d.ID] != token:
 			run.Tokens[d.ID] = token
 			changed = true
@@ -808,15 +819,15 @@ func samePanelState(a, b protocol.PanelState) bool {
 }
 
 func samePanelStructure(a, b protocol.PanelState) bool {
-	a.Rows = slices.Clone(a.Rows)
-	b.Rows = slices.Clone(b.Rows)
-	for i := range a.Rows {
-		a.Rows[i].Added, a.Rows[i].Deleted, a.Rows[i].Subagents = 0, 0, 0
-	}
-	for i := range b.Rows {
-		b.Rows[i].Added, b.Rows[i].Deleted, b.Rows[i].Subagents = 0, 0, 0
-	}
-	return samePanelState(a, b)
+	return a.Waiting == b.Waiting && a.Working == b.Working && a.Done == b.Done &&
+		a.More == b.More && a.AwakeUntil == b.AwakeUntil &&
+		slices.EqualFunc(a.Rows, b.Rows, samePanelRowStructure)
+}
+
+func samePanelRowStructure(a, b protocol.PanelRow) bool {
+	return a.Agent == b.Agent && a.Project == b.Project && a.Branch == b.Branch &&
+		a.Status == b.Status && a.Reason == b.Reason && a.Automation == b.Automation &&
+		a.Since == b.Since && a.Request == b.Request && a.RequestSummary == b.RequestSummary
 }
 
 func later(a, b time.Time) time.Time {

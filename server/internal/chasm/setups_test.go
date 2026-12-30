@@ -225,17 +225,17 @@ func TestProjects(t *testing.T) {
 
 func TestRejectionsOfANewAgent(t *testing.T) {
 	for reason, want := range map[string]Error{
-		`{"NotFound":{}}`: {protocol.ErrorUnknownProject, "This project does not exist any more."},
+		`{"NotFound":{}}`: {Code: protocol.ErrorUnknownProject, Message: "This project does not exist any more."},
 		`{"HarnessUnavailable":{"harness":"Agy","reason":"agy is not installed (agy: not found)"}}`: {
-			protocol.ErrorRejected, "The Mac cannot start Antigravity: agy is not installed (agy: not found).",
+			Code: protocol.ErrorRejected, Message: "The Mac cannot start Antigravity: agy is not installed (agy: not found).", Raw: true,
 		},
-		`{"HarnessUnavailable":{}}`:                       {protocol.ErrorRejected, "The Mac cannot start this agent."},
-		`{"ProfileRequired":{"path":"/Users/dev/notes"}}`: {protocol.ErrorRejected, "This project has no profile yet. Choose one in Chasm on the Mac."},
+		`{"HarnessUnavailable":{}}`:                       {Code: protocol.ErrorRejected, Message: "The Mac cannot start this agent.", Raw: true},
+		`{"ProfileRequired":{"path":"/Users/dev/notes"}}`: {Code: protocol.ErrorRejected, Message: "This project has no profile yet. Choose one in Chasm on the Mac."},
 		`{"WorktreeFailed":{"stage":"Plan","message":"the project moved to another profile; try again"}}`: {
-			protocol.ErrorRejected, "Chasm could not set up the worktree. The project moved to another profile; try again.",
+			Code: protocol.ErrorRejected, Message: "Chasm could not set up the worktree. The project moved to another profile; try again.", Raw: true,
 		},
 		`{"WorktreeFailed":{"stage":"Stopped","message":"naming the worktree was stopped"}}`: {
-			protocol.ErrorRejected, "Chasm could not set up the worktree. The setup was stopped.",
+			Code: protocol.ErrorRejected, Message: "Chasm could not set up the worktree. The setup was stopped.", Raw: true,
 		},
 	} {
 		p, err := newPending(newWorktreeAgent("x"))

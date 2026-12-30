@@ -201,6 +201,29 @@ func (e *example) results() []string {
 	return lines
 }
 
+// stateRequestIDs returns the unique request IDs seen in e.states, in order.
+func (e *example) stateRequestIDs() []string {
+	var ids []string
+	for _, st := range e.states {
+		for _, r := range st.Requests {
+			if r.Request != "" && !slices.Contains(ids, r.Request) {
+				ids = append(ids, r.Request)
+			}
+		}
+	}
+	return ids
+}
+
+func nonEmpty(list []string) []string {
+	var out []string
+	for _, s := range list {
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // firstRequest returns the first chat state with a request, and the request.
 func (e *example) firstRequest(t *testing.T) (protocol.ChatState, protocol.Request) {
 	t.Helper()
@@ -449,8 +472,12 @@ func TestApprovals(t *testing.T) {
 	if err != nil || id.Run != 1 || id.Provider == "" || id.String() != r.Request {
 		t.Errorf("request ID %q = %+v, %v", r.Request, id, err)
 	}
+	wantReqs := e.stateRequestIDs()
+	if len(wantReqs) != 3 {
+		t.Fatalf("state request IDs = %q, want 3", wantReqs)
+	}
 	wantLines(t, "openRequestIDs", e.openRequestIDs, []string{
-		"", "1:req-2000004", "", "1:req-2000011", "", "1:req-2000018", "",
+		"", wantReqs[0], "", wantReqs[1], "", wantReqs[2], "",
 	})
 	if got := e.agent(t).OpenRequestID; got != "" {
 		t.Errorf("final openRequestID = %q, want empty", got)
@@ -476,9 +503,11 @@ func TestQuestions(t *testing.T) {
 	if !slices.Contains(e.phone.chat(), "notice complete: Answered: ubuntu-latest, Linux, Somewhere else") {
 		t.Errorf("no notice for the answer: %q", e.phone.chat())
 	}
-	if !slices.Contains(e.openRequestIDs, "1:req-3000004") {
-		t.Errorf("openRequestIDs = %q, want 1:req-3000004", e.openRequestIDs)
+	wantReqs := e.stateRequestIDs()
+	if len(wantReqs) == 0 {
+		t.Fatal("no request IDs in chat states")
 	}
+	wantLines(t, "openRequestIDs", nonEmpty(e.openRequestIDs), wantReqs)
 }
 
 func TestQueueAndSteer(t *testing.T) {
@@ -694,6 +723,24 @@ func TestOpenRequestIDSelection(t *testing.T) {
 			name: "empty when not waiting on request reason",
 			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"TurnFailed":{}},"cause_id":"req:s1:1:req-a","cause_ms":1000}` +
 				`,"open_request_ids":[{"run":1,"provider":"req-a"}]`,
+			want: "",
+		},
+		{
+			name: "empty when cause_id names missing request on same session with single other open request",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Approval":{"tool":"Bash"}},"cause_id":"req:s1:9:missing","cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":"req-a"}]`,
+			want: "",
+		},
+		{
+			name: "empty when single open request has empty provider",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Question":{}},"cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":""}]`,
+			want: "",
+		},
+		{
+			name: "empty when cause_id is for another session and multiple requests are open",
+			extra: `,"effective_attention":{"rank":"NeedsYou","reason":{"Approval":{"tool":"Bash"}},"cause_id":"req:s2:1:req-a","cause_ms":1000}` +
+				`,"open_request_ids":[{"run":1,"provider":"req-a"},{"run":2,"provider":"req-b"}]`,
 			want: "",
 		},
 		{

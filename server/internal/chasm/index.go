@@ -476,6 +476,7 @@ func (s session) openRequestID() string {
 					return rest
 				}
 			}
+			return ""
 		}
 	}
 	if len(s.OpenRequestIDs) == 1 && s.OpenRequestIDs[0].Provider != "" {

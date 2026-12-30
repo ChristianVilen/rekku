@@ -35,16 +35,11 @@ extension AgentStatus {
 }
 
 extension PanelRow {
-  var panelSymbolName: String { panelVisuals.symbolName }
-  var panelColor: Color { panelVisuals.color }
-  var panelTag: LocalizedStringResource? { panelVisuals.tag }
-  var panelAccessibilityLabel: Text { panelVisuals.accessibilityLabel }
-
   var hasProgress: Bool {
     (added ?? 0) > 0 || (deleted ?? 0) > 0 || (subagents ?? 0) > 0
   }
 
-  private var panelVisuals: PanelRowVisuals {
+  var panelVisuals: PanelRowVisuals {
     guard status == .waiting else {
       return PanelRowVisuals(
         symbolName: status.symbolName,
@@ -84,19 +79,20 @@ extension PanelRow {
         color: Theme.failure,
         tag: "Setup",
         accessibilityLabel: automation ? Text("Automation setup stopped") : Text("Setup stopped"))
-    case .signedOut where !automation:
+    case .signedOut:
       return PanelRowVisuals(
         symbolName: "person.crop.circle.badge.exclamationmark",
         color: Theme.waiting,
         tag: "Sign in",
-        accessibilityLabel: Text("Needs sign-in"))
-    case .rateLimited where !automation:
+        accessibilityLabel: automation ? Text("Automation needs sign-in") : Text("Needs sign-in"))
+    case .rateLimited:
       return PanelRowVisuals(
         symbolName: "clock.badge.exclamationmark",
         color: Theme.waiting,
         tag: "Limit",
-        accessibilityLabel: Text("Rate limit reached"))
-    case .signedOut, .rateLimited, .other, .unknown, nil:
+        accessibilityLabel: automation
+          ? Text("Automation reached rate limit") : Text("Rate limit reached"))
+    case .other, .unknown, nil:
       if automation {
         return PanelRowVisuals(
           symbolName: "bolt.circle.fill",
@@ -113,7 +109,7 @@ extension PanelRow {
   }
 }
 
-private struct PanelRowVisuals {
+struct PanelRowVisuals {
   let symbolName: String
   let color: Color
   let tag: LocalizedStringResource?

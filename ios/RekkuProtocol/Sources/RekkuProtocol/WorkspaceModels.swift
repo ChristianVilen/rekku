@@ -68,7 +68,6 @@ public struct AutomationRun: Codable, Equatable, Identifiable, Sendable {
     self.chat = chat
   }
 
-  /// `at` as a `Date`.
   public var atDate: Date? {
     at.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }
@@ -122,7 +121,6 @@ public struct Setup: Codable, Equatable, Identifiable, Sendable {
     self.since = since
   }
 
-  /// `since` as a `Date`.
   public var sinceDate: Date? {
     since.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }
@@ -178,7 +176,6 @@ public struct ChangesTurn: Codable, Equatable, Identifiable, Sendable {
     self.at = at
   }
 
-  /// `at` as a `Date`.
   public var date: Date { Date(timeIntervalSince1970: TimeInterval(at)) }
 }
 

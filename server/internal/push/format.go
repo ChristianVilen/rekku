@@ -3,13 +3,12 @@ package push
 import (
 	"cmp"
 	"fmt"
-	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
 	"rekku/internal/pair"
 	"rekku/internal/protocol"
+	"rekku/internal/redact"
 )
 
 const (
@@ -38,6 +37,9 @@ func needsLiveFetch(a protocol.Agent) bool {
 }
 
 func notificationAction(kind pushKind, a protocol.Agent) (category, request string) {
+	if a.Agent == "" {
+		return "", ""
+	}
 	switch {
 	case kind == pushDone:
 		return CategoryDone, ""
@@ -165,7 +167,7 @@ func chatTitle(a protocol.Agent) string {
 		strings.EqualFold(title, strings.TrimSpace(a.Branch)) {
 		return ""
 	}
-	return capRunes(title, maxPushTextRunes)
+	return capRunes(redact.Sensitive(title), maxPushTextRunes)
 }
 
 func cleanOpenRequest(req string, reason protocol.AgentReason) string {
@@ -181,7 +183,7 @@ func cleanOpenRequest(req string, reason protocol.AgentReason) string {
 			return "Approve the plan"
 		}
 	}
-	return capRunes(scrubSensitive(req), maxPushTextRunes)
+	return capRunes(redact.Sensitive(req), maxPushTextRunes)
 }
 
 func formatDiff(added, deleted int) string {
@@ -201,9 +203,8 @@ func formatRateLimitDetail(ul *protocol.UsageLimit, now time.Time) string {
 	if ul == nil || ul.ResetsAt == nil || *ul.ResetsAt <= 0 {
 		return ""
 	}
-	reset := time.Unix(*ul.ResetsAt, 0).Local()
-	nowLocal := now.Local()
-	diff := reset.Sub(nowLocal)
+	reset := time.Unix(*ul.ResetsAt, 0).In(now.Location())
+	diff := reset.Sub(now)
 	var when string
 	switch {
 	case diff > 0 && diff < 3*time.Hour:
@@ -218,7 +219,7 @@ func formatRateLimitDetail(ul *protocol.UsageLimit, now time.Time) string {
 		} else {
 			when = fmt.Sprintf("in %dm", mins)
 		}
-	case reset.Year() == nowLocal.Year() && reset.YearDay() == nowLocal.YearDay():
+	case reset.Year() == now.Year() && reset.YearDay() == now.YearDay():
 		when = "at " + reset.Format("15:04 MST")
 	default:
 		when = "at " + reset.Format("Jan 2, 15:04 MST")
@@ -254,18 +255,18 @@ func formatSubtitleAndBody(kind pushKind, agent protocol.Agent, detail Detail, n
 	ct := chatTitle(agent)
 	if kind == pushDone {
 		diff := formatDiff(agent.Added, agent.Deleted)
-		preview := capRunes(scrubSensitive(strings.TrimSpace(detail.ReplyPreview)), maxPushTextRunes)
+		preview := redact.Sensitive(strings.TrimSpace(detail.ReplyPreview))
 		var bodyDetail string
 		switch {
 		case diff != "" && preview != "":
-			bodyDetail = capRunes(diff+" · "+preview, maxPushTextRunes)
+			bodyDetail = diff + " · " + preview
 		case diff != "":
 			bodyDetail = diff
 		case preview != "":
 			bodyDetail = preview
 		}
 		if bodyDetail != "" {
-			return joinSubtitle("Done", ct), bodyDetail
+			return joinSubtitle("Done", ct), capRunes(bodyDetail, maxPushTextRunes)
 		}
 		if ct != "" {
 			return "Done", ct
@@ -276,17 +277,15 @@ func formatSubtitleAndBody(kind pushKind, agent protocol.Agent, detail Detail, n
 	reasonLabel := waitingReasonLabel(agent.Reason)
 	var bodyDetail string
 	switch agent.Reason {
-	case protocol.ReasonApproval, protocol.ReasonQuestion:
-		bodyDetail = cmp.Or(scrubSensitive(strings.TrimSpace(detail.RequestDetail)), cleanOpenRequest(agent.OpenRequest, agent.Reason))
 	case protocol.ReasonTurnFailed, protocol.ReasonSetupStopped:
-		bodyDetail = scrubSensitive(strings.TrimSpace(detail.ErrorMessage))
+		bodyDetail = redact.Sensitive(strings.TrimSpace(detail.ErrorMessage))
 	case protocol.ReasonRateLimited:
 		bodyDetail = formatRateLimitDetail(agent.UsageLimit, now)
 	case protocol.ReasonSignedOut:
 		bodyDetail = "Sign in again on the Mac"
 	case protocol.ReasonRunLost:
 	default:
-		bodyDetail = cmp.Or(scrubSensitive(strings.TrimSpace(detail.RequestDetail)), cleanOpenRequest(agent.OpenRequest, agent.Reason))
+		bodyDetail = cmp.Or(redact.Sensitive(strings.TrimSpace(detail.RequestDetail)), cleanOpenRequest(agent.OpenRequest, agent.Reason))
 	}
 	bodyDetail = capRunes(bodyDetail, maxPushTextRunes)
 	if bodyDetail != "" {
@@ -296,48 +295,6 @@ func formatSubtitleAndBody(kind pushKind, agent protocol.Agent, detail Detail, n
 		return capRunes(reasonLabel, maxPushTextRunes), ct
 	}
 	return "", waitingFallbackBody(agent.Reason)
-}
-
-var (
-	urlPattern        = regexp.MustCompile("https?://[^\\s\"'`<>()\\[\\]]+")
-	authHeaderPattern = regexp.MustCompile(`(?i)\b(authorization\s*:\s*)(?:"[^"]*"|'[^']*'|(?:(?:bearer|basic|token)\s+)?[^\s"',;)]+)`)
-	bearerPattern     = regexp.MustCompile(`(?i)\b(bearer\s+)[^\s"',;)]+`)
-	secretTokenRe     = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|xox[a-zA-Z]-[A-Za-z0-9_-]{4,})`)
-	envSecretPattern  = regexp.MustCompile(`(?i)\b((?:[A-Z0-9_]+_)?(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"',;)]+)`)
-)
-
-func scrubSensitive(s string) string {
-	if s == "" {
-		return ""
-	}
-	s = urlPattern.ReplaceAllStringFunc(s, scrubURL)
-	s = authHeaderPattern.ReplaceAllString(s, "${1}[redacted]")
-	s = bearerPattern.ReplaceAllString(s, "${1}[redacted]")
-	s = secretTokenRe.ReplaceAllString(s, "[redacted]")
-	s = envSecretPattern.ReplaceAllString(s, "${1}[redacted]")
-	return s
-}
-
-func scrubURL(raw string) string {
-	trimmed := strings.TrimRight(raw, ".,;:!?")
-	suffix := raw[len(trimmed):]
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		if i := strings.IndexAny(trimmed, "?#"); i >= 0 {
-			trimmed = trimmed[:i]
-		}
-		if scheme, rest, ok := strings.Cut(trimmed, "://"); ok {
-			if _, after, hasAt := strings.Cut(rest, "@"); hasAt {
-				trimmed = scheme + "://" + after
-			}
-		}
-		return trimmed + suffix
-	}
-	u.User = nil
-	u.RawQuery = ""
-	u.ForceQuery = false
-	u.Fragment = ""
-	return u.String() + suffix
 }
 
 var waitingLabels = map[protocol.AgentReason]string{

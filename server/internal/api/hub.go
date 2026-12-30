@@ -22,9 +22,6 @@ import (
 // idle agents changed.
 const busyInterval = time.Second
 
-// Hub holds what the WebSocket connections share: the state of the connection
-// to Chasm, the latest agent list, and the open connections. It sends each
-// change to each connection. It is safe for concurrent use.
 type pushNotifier interface {
 	SetDeviceActive(deviceID string, active bool)
 	ResetAgent(agentID string)
@@ -34,11 +31,16 @@ type pushNotifier interface {
 	DeviceDisconnected(deviceID string)
 }
 
+// Hub holds what the WebSocket connections share: the state of the connection
+// to Chasm, the latest agent list, and the open connections. It sends each
+// change to each connection. It is safe for concurrent use.
 type Hub struct {
 	power *power.Manager
 	// chasm does the requests of the phones. SetClient sets it before the
 	// server starts.
 	chasm *chasm.Client
+	// act overrides chasm.Act in tests.
+	act func(context.Context, protocol.ClientMessage) error
 
 	mu          sync.Mutex
 	notifier    pushNotifier
@@ -96,8 +98,8 @@ func (h *Hub) SetNotifier(n *push.Notifier) {
 	h.mu.Unlock()
 }
 
-// SetPanel registers the Live Activity panel scheduler that receives every
-// agent and automation list.
+// SetPanel registers the Live Activity panel scheduler for agent, automation,
+// and keep-awake updates.
 func (h *Hub) SetPanel(p *push.PanelScheduler) {
 	h.mu.Lock()
 	h.panel = p
@@ -393,6 +395,10 @@ func (h *Hub) CloseDevice(id string) {
 func (h *Hub) Shutdown(ctx context.Context) error {
 	h.mu.Lock()
 	h.closed = true
+	if h.agentsTimer != nil {
+		h.agentsTimer.Stop()
+		h.agentsTimer = nil
+	}
 	for c := range h.conns {
 		go c.ws.Close(websocket.StatusGoingAway, "server stopping")
 	}
