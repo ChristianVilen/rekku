@@ -173,7 +173,8 @@ func TestHubLimitsBusyAutomationChanges(t *testing.T) {
 		if notifier.lists != 5 {
 			t.Errorf("the notifier got %d lists, want 5", notifier.lists)
 		}
-		time.Sleep(busyInterval)
+		// At exactly busyInterval, the timer of the hub may not have run yet.
+		time.Sleep(busyInterval + time.Millisecond)
 		wantAdded("after the interval", 5)
 
 		set(6)
