@@ -58,6 +58,7 @@ final class AppModel {
 
   private static let backgroundGraceDuration: Duration = .seconds(15)
   private static let signInCancelGraceDuration: Duration = .seconds(3)
+  private static let signOffLimit: Duration = .seconds(3)
 
   init(
     hosts: HostStore,
@@ -228,8 +229,9 @@ final class AppModel {
     pairing = state
   }
 
-  /// Deletes the token and the host on this device. The server keeps the device until
-  /// `rekku devices rm` removes it. Does not sign out of Tailscale.
+  /// Deletes the token and the host on this device, and stops the pushes of the Mac if it is
+  /// connected. The server keeps the device until `rekku devices rm` removes it. Does not sign out
+  /// of Tailscale.
   func unpair() {
     guard currentHost != nil else { return }
     hosts.removeAll()
@@ -339,9 +341,10 @@ final class AppModel {
     // Both can name an agent of the old Mac.
     pendingLink = nil
     unsentTexts.removeAll()
+    liveActivity.endPanels()
     endBackgroundGrace()
-    disconnectAll()
-    secondaryConnection = nil
+    if let connection { signOff(from: connection) }
+    closeSecondaryConnection()
     actions?.cancelAll()
     drafts.removeAllImages()
     let imageFiles = imageFiles
@@ -352,6 +355,36 @@ final class AppModel {
     actions = connection.map(ActionOutbox.init(connection:))
     newAgent = makeNewAgent()
     if isActive, canConnectToServer { connection?.connect() }
+  }
+
+  /// Asks the old Mac to send no more pushes to this device, and disconnects. The app does not wait
+  /// for it. Without a connection, the old Mac does not get to know.
+  private func signOff(from connection: ServerConnection) {
+    connection.onConnected = nil
+    connection.onAgentsChanged = nil
+    guard connection.state == .connected else {
+      connection.disconnect()
+      return
+    }
+    var requests = [
+      connection.sendPushConfig(
+        token: nil, sandbox: push.isSandbox, notifyAlways: push.notifyAlways,
+        notifyDone: push.notifyDone)
+    ]
+    if liveActivity.isSupported {
+      requests.append(
+        connection.sendLiveActivityConfig(
+          token: nil, sandbox: push.isSandbox, enabled: false, panelShown: false))
+    }
+    for request in requests { logFailure(of: "signOff", request) }
+    Task {
+      for request in requests { _ = await request.result }
+      connection.disconnect()
+    }
+    Task {
+      try? await Task.sleep(for: Self.signOffLimit)
+      connection.disconnect()
+    }
   }
 
   private func makeNewAgent() -> NewAgentModel? {
