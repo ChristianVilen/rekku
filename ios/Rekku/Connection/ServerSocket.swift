@@ -36,16 +36,8 @@ final class ServerSocket {
   private let transport: any ServerTransport
   private var isOpen = true
   private var nextRequestID = 1
-  private var replies: [Int: Reply] = [:]
-  /// The content of `openItem` requests. It arrives just before their `ok`.
-  private var itemDetails: [Int: ItemDetail] = [:]
-  /// The answers to `openPreview` requests. They also arrive just before their `ok`.
-  private var previews: [Int: PreviewAccess] = [:]
-  /// The answers to `loadChanges` and `loadDiff` requests, also just before their `ok`.
-  private var changes: [Int: Changes] = [:]
-  private var diffs: [Int: FileDiff] = [:]
-  /// The answers to `loadModels` requests, also just before their `ok`.
-  private var models: [Int: ModelList] = [:]
+  /// The requests without a final answer, by their number.
+  private var pending: [Int: PendingRequest] = [:]
   /// Requests that wait for the transport, in the order of the calls.
   private var queue: [(id: Int, text: String)] = []
   private var sender: Task<Void, Never>?
@@ -113,11 +105,7 @@ final class ServerSocket {
     onEnd?()
     // A request that did not go out is dropped, not sent on the next socket. `ActionOutbox` sends
     // the actions again.
-    let waiting = replies
-    replies.removeAll()
-    for case .waiting(let continuation?) in waiting.values {
-      continuation.resume(throwing: failure)
-    }
+    for id in pending.keys { finishRequest(id, with: .failure(failure)) }
   }
 
   private func nextMessage() async throws -> ServerMessage {
@@ -208,11 +196,10 @@ final class ServerSocket {
 
   // MARK: - Requests
 
-  private enum Reply {
-    /// Queued or sent, with no answer yet. The continuation is `nil` until the caller waits.
-    case waiting(CheckedContinuation<Void, any Error>?)
-    /// The answer came before the caller waited.
-    case finished(Result<Void, any Error>)
+  private struct PendingRequest {
+    let continuation: CheckedContinuation<ServerMessage, any Error>
+    /// What the request asked for. It arrives just before the `ok`.
+    var content: ServerMessage?
   }
 
   /// Longer than `answerTimeout` in `server/internal/chasm/client.go` (10 seconds), so that the
@@ -223,92 +210,88 @@ final class ServerSocket {
 
   /// Queues a request and returns at once. The task waits for the `ok` with the same number, and
   /// throws `RequestFailure` or the error of the transport.
-  func startRequest(_ makeMessage: (_ id: Int) -> ClientMessage) -> Task<Void, any Error> {
-    do {
-      let id = try enqueue(makeMessage)
-      return Task { try await reply(to: id) }
-    } catch {
-      return Task { throw error }
-    }
+  func startRequest(
+    _ makeMessage: @escaping (_ id: Int) -> ClientMessage
+  ) -> Task<Void, any Error> {
+    // Immediate, because the requests must go out in the order of these calls.
+    Task.immediate { try await request(makeMessage) { _ in () } }
   }
 
   /// Gets the full content of one item of the open chat.
   func openItem(_ item: ItemID) async throws -> ItemDetail {
-    let id = try enqueue { .openItem(OpenItem(id: $0, item: item)) }
-    defer { itemDetails[id] = nil }
-    try await reply(to: id)
-    guard let detail = itemDetails[id] else { throw RequestFailure.connectionLost }
-    return detail
+    try await request {
+      .openItem(OpenItem(id: $0, item: item))
+    } answer: {
+      if case .itemDetail(let detail) = $0 { detail } else { nil }
+    }
   }
 
   /// Opens a dev server of an agent for a web view.
   func openPreview(of agent: AgentID, port: Int) async throws -> PreviewAccess {
-    let id = try enqueue { .openPreview(OpenPreview(id: $0, agent: agent, port: port)) }
-    defer { previews[id] = nil }
-    try await reply(to: id)
-    guard let preview = previews[id] else { throw RequestFailure.connectionLost }
-    return preview
+    try await request {
+      .openPreview(OpenPreview(id: $0, agent: agent, port: port))
+    } answer: {
+      if case .preview(let preview) = $0 { preview } else { nil }
+    }
   }
 
   /// Gets the files that changed in the worktree of an agent.
   func loadChanges(
     of agent: AgentID, scope: ChangesScope, turn: ChangesTurnID?
   ) async throws -> Changes {
-    let id = try enqueue {
+    try await request {
       .loadChanges(LoadChanges(id: $0, agent: agent, scope: scope, turn: turn))
+    } answer: {
+      if case .changes(let changes) = $0 { changes } else { nil }
     }
-    defer { changes[id] = nil }
-    try await reply(to: id)
-    guard let answer = changes[id] else { throw RequestFailure.connectionLost }
-    return answer
   }
 
   /// Gets the diff of one file of `Changes`.
   func loadDiff(
     of agent: AgentID, scope: ChangesScope, turn: ChangesTurnID?, path: String, oldPath: String?
   ) async throws -> FileDiff {
-    let id = try enqueue {
+    try await request {
       .loadDiff(
         LoadDiff(id: $0, agent: agent, scope: scope, turn: turn, path: path, oldPath: oldPath))
+    } answer: {
+      if case .diff(let diff) = $0 { diff } else { nil }
     }
-    defer { diffs[id] = nil }
-    try await reply(to: id)
-    guard let diff = diffs[id] else { throw RequestFailure.connectionLost }
-    return diff
   }
 
   /// Gets the models that a new agent can start with.
   func loadModels(of project: ProjectID, kind: AgentKind) async throws -> [AgentModel] {
-    let id = try enqueue(timeout: Self.modelsTimeout) {
+    try await request(timeout: Self.modelsTimeout) {
       .loadModels(LoadModels(id: $0, project: project, kind: kind))
+    } answer: {
+      if case .models(let list) = $0 { list.models } else { nil }
     }
-    defer { models[id] = nil }
-    try await reply(to: id)
-    guard let answer = models[id] else { throw RequestFailure.connectionLost }
-    return answer.models
   }
 
-  /// Queues a request and returns its number at once. Requests go to the transport in the order
-  /// of these calls.
-  private func enqueue(
-    timeout: Duration = requestTimeout, _ makeMessage: (_ id: Int) -> ClientMessage
-  ) throws -> Int {
+  /// Queues a request before the first suspension, and waits for its `ok`. `readAnswer` gets the
+  /// content that arrived before the `ok`, or else the `ok`, and returns `nil` for a wrong type.
+  private func request<Answer>(
+    timeout: Duration = requestTimeout,
+    _ makeMessage: (_ id: Int) -> ClientMessage,
+    answer readAnswer: (ServerMessage) -> Answer?
+  ) async throws -> Answer {
     guard isOpen else { throw RequestFailure.notConnected }
     let id = nextRequestID
     nextRequestID += 1
     let text = try Self.encode(makeMessage(id))
 
-    // Register before the send: the answer can arrive while the send is in progress.
-    replies[id] = .waiting(nil)
-    Task { [weak self] in
-      try? await Task.sleep(for: timeout)
-      self?.finishRequest(id, with: .failure(RequestFailure.timedOut))
+    let message = try await withCheckedThrowingContinuation { continuation in
+      pending[id] = PendingRequest(continuation: continuation)
+      Task { [weak self] in
+        try? await Task.sleep(for: timeout)
+        self?.finishRequest(id, with: .failure(RequestFailure.timedOut))
+      }
+      queue.append((id, text))
+      if sender == nil {
+        sender = Task { await sendQueue() }
+      }
     }
-    queue.append((id, text))
-    if sender == nil {
-      sender = Task { await sendQueue() }
-    }
-    return id
+    guard let answer = readAnswer(message) else { throw RequestFailure.connectionLost }
+    return answer
   }
 
   /// Sends the queued requests one at a time. Two sends that run at the same time could
@@ -325,32 +308,16 @@ final class ServerSocket {
     sender = nil
   }
 
-  private func reply(to id: Int) async throws {
-    try await withCheckedThrowingContinuation {
-      (continuation: CheckedContinuation<Void, any Error>) in
-      switch replies.removeValue(forKey: id) {
-      case .finished(let result): continuation.resume(with: result)
-      case .waiting: replies[id] = .waiting(continuation)
-      case nil: continuation.resume(throwing: RequestFailure.notConnected)
-      }
-    }
-  }
-
   /// Returns `false` when the message does not answer a request.
   private func takeAnswer(_ message: ServerMessage) -> Bool {
     switch message {
-    case .itemDetail(let detail):
-      if replies[detail.re] != nil { itemDetails[detail.re] = detail }
-    case .preview(let preview):
-      if replies[preview.re] != nil { previews[preview.re] = preview }
-    case .changes(let answer):
-      if replies[answer.re] != nil { changes[answer.re] = answer }
-    case .diff(let diff):
-      if replies[diff.re] != nil { diffs[diff.re] = diff }
-    case .models(let answer):
-      if replies[answer.re] != nil { models[answer.re] = answer }
-    case .ok(let acknowledgement):
-      finishRequest(acknowledgement.re, with: .success(()))
+    case .itemDetail(let detail): pending[detail.re]?.content = message
+    case .preview(let preview): pending[preview.re]?.content = message
+    case .changes(let changes): pending[changes.re]?.content = message
+    case .diff(let diff): pending[diff.re]?.content = message
+    case .models(let list): pending[list.re]?.content = message
+    case .ok(let ok):
+      finishRequest(ok.re, with: .success(pending[ok.re]?.content ?? message))
     case .error(let error):
       guard let re = error.re else { return false }
       finishRequest(re, with: .failure(RequestFailure.server(error)))
@@ -360,16 +327,8 @@ final class ServerSocket {
     return true
   }
 
-  private func finishRequest(_ id: Int, with result: Result<Void, any Error>) {
-    switch replies[id] {
-    case .waiting(let continuation?):
-      replies[id] = nil
-      continuation.resume(with: result)
-    case .waiting(nil):
-      replies[id] = .finished(result)
-    case .finished, nil:
-      break
-    }
+  private func finishRequest(_ id: Int, with result: Result<ServerMessage, any Error>) {
+    pending.removeValue(forKey: id)?.continuation.resume(with: result)
   }
 
   // MARK: - Helpers

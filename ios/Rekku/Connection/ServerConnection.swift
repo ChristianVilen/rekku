@@ -333,13 +333,19 @@ final class ServerConnection {
 
   // MARK: - Requests
 
+  private func connectedSocket() throws -> ServerSocket {
+    guard state == .connected, let socket else { throw RequestFailure.notConnected }
+    return socket
+  }
+
   private func startRequest(
-    _ makeMessage: (_ id: Int) -> ClientMessage
+    _ makeMessage: @escaping (_ id: Int) -> ClientMessage
   ) -> Task<Void, any Error> {
-    guard state == .connected, let socket else {
-      return Task { throw RequestFailure.notConnected }
+    do {
+      return try connectedSocket().startRequest(makeMessage)
+    } catch {
+      return Task { throw error }
     }
-    return socket.startRequest(makeMessage)
   }
 
   /// Sends one action one time. Use `ActionOutbox`, which also sends it again.
@@ -349,29 +355,25 @@ final class ServerConnection {
 
   /// Opens a dev server of an agent for a web view.
   func openPreview(of agent: AgentID, port: Int) async throws -> PreviewAccess {
-    guard state == .connected, let socket else { throw RequestFailure.notConnected }
-    return try await socket.openPreview(of: agent, port: port)
+    try await connectedSocket().openPreview(of: agent, port: port)
   }
 
   /// Gets the files that changed in the worktree of an agent.
   func loadChanges(of agent: AgentID, _ choice: ChangesChoice) async throws -> Changes {
-    guard state == .connected, let socket else { throw RequestFailure.notConnected }
-    return try await socket.loadChanges(of: agent, scope: choice.scope, turn: choice.turn)
+    try await connectedSocket().loadChanges(of: agent, scope: choice.scope, turn: choice.turn)
   }
 
   /// Gets the diff of a file that `loadChanges` with the same choice gave.
   func loadDiff(
     of agent: AgentID, _ choice: ChangesChoice, file: ChangedFile
   ) async throws -> FileDiff {
-    guard state == .connected, let socket else { throw RequestFailure.notConnected }
-    return try await socket.loadDiff(
+    try await connectedSocket().loadDiff(
       of: agent, scope: choice.scope, turn: choice.turn, path: file.path, oldPath: file.oldPath)
   }
 
   /// Gets the models that a new agent can start with.
   func loadModels(of project: ProjectID, kind: AgentKind) async throws -> [AgentModel] {
-    guard state == .connected, let socket else { throw RequestFailure.notConnected }
-    return try await socket.loadModels(of: project, kind: kind)
+    try await connectedSocket().loadModels(of: project, kind: kind)
   }
 
   func setAwake(seconds: Int) -> Task<Void, any Error> {
@@ -444,8 +446,7 @@ final class ServerConnection {
 
   /// Gets the full content of one item of the open chat.
   func openItem(_ item: ItemID) async throws -> ItemDetail {
-    guard state == .connected, let socket else { throw RequestFailure.notConnected }
-    return try await socket.openItem(item)
+    try await connectedSocket().openItem(item)
   }
 
   private func fail(_ chat: ChatModel, message: String) {
