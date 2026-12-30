@@ -45,6 +45,9 @@ const (
 	// would silence the iPhone.
 	maxActiveWait    = 5 * time.Minute
 	maxPushTextRunes = 200
+	// reconnectWait is the time that a device has to come back after its
+	// connection closed with the app on screen, before its held pushes go out.
+	reconnectWait = 8 * time.Second
 )
 
 type stopper interface{ Stop() bool }
@@ -295,6 +298,7 @@ func (n *Notifier) ResetAutomationRun(runID string) {
 
 // DeviceDisconnected forgets appState for the device and sends any held pushes
 // because a dropped socket can leave the app on screen without showing events.
+// SetDeviceActive takes them back if the device reconnects in time.
 func (n *Notifier) DeviceDisconnected(deviceID string) {
 	if n == nil {
 		return
@@ -309,7 +313,7 @@ func (n *Notifier) DeviceDisconnected(deviceID string) {
 	}
 	for id, h := range held {
 		p := n.addOutgoingLocked(outgoingKey{agent: id, device: deviceID}, h.kind, h.target)
-		n.tryLaterLocked(p, 0)
+		n.tryLaterLocked(p, reconnectWait)
 	}
 }
 
