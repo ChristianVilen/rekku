@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"rekku/internal/pair"
 	"rekku/internal/protocol"
 	"rekku/internal/redact"
 )
@@ -69,44 +68,6 @@ func newNotification(kind pushKind, agent protocol.Agent, detail Detail, now tim
 		Request:    request,
 		Passive:    kind == pushDone,
 	}
-}
-
-type tokenKey struct {
-	token   string
-	sandbox bool
-}
-
-// deduplicateDevices returns devices with non-empty APNs tokens, keeping only
-// the most recently active record when multiple paired entries share the same
-// APNs token and environment.
-func deduplicateDevices(devices []pair.Device) []pair.Device {
-	byToken := make(map[tokenKey]int, len(devices))
-	out := make([]pair.Device, 0, len(devices))
-	for _, d := range devices {
-		if d.APNs.Token == "" {
-			continue
-		}
-		k := tokenKey{token: d.APNs.Token, sandbox: d.APNs.Sandbox}
-		if idx, exists := byToken[k]; exists {
-			if newerDevice(d, out[idx]) {
-				out[idx] = d
-			}
-			continue
-		}
-		byToken[k] = len(out)
-		out = append(out, d)
-	}
-	return out
-}
-
-func newerDevice(a, b pair.Device) bool {
-	if !a.LastSeen.Equal(b.LastSeen) {
-		return a.LastSeen.After(b.LastSeen)
-	}
-	if !a.PairedAt.Equal(b.PairedAt) {
-		return a.PairedAt.After(b.PairedAt)
-	}
-	return true
 }
 
 func formatThreadID(project string) string {

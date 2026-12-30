@@ -43,10 +43,6 @@ func (k pushKind) silent() bool {
 	return k == pushDone
 }
 
-func (k pushKind) status() protocol.AgentStatus {
-	return protocol.AgentStatus(k)
-}
-
 type pushKey struct {
 	agent string
 	kind  pushKind
@@ -67,16 +63,26 @@ func (t pushTarget) matchesAgent(agentID string) bool {
 	return t.id == agentID || (t.isAuto && t.autoNotif.Agent == agentID)
 }
 
-func (t pushTarget) withAgent(a protocol.Agent) pushTarget {
-	next := agentTarget(a)
-	if !t.isAuto &&
-		t.agent.Status == a.Status &&
-		t.agent.Reason == a.Reason &&
-		t.agent.OpenRequestID == a.OpenRequestID {
-		next.detail = t.detail
-		next.detailFetched = t.detailFetched
+// sameEvent reports whether a detail for t is also right for other.
+func (t pushTarget) sameEvent(other pushTarget) bool {
+	return t.agent.Status == other.agent.Status &&
+		t.agent.Reason == other.agent.Reason &&
+		t.agent.OpenRequestID == other.agent.OpenRequestID
+}
+
+// refresh replaces the content of t, but keeps a detail that is still right.
+func (t *pushTarget) refresh(next pushTarget) {
+	if t.sameEvent(next) {
+		next.detail, next.detailFetched = t.detail, t.detailFetched
 	}
-	return next
+	*t = next
+}
+
+func (t *pushTarget) applyDetail(f detailFetch) {
+	if t.detailFetched || !t.sameEvent(f.target) || (f.detail.empty() && needsLiveFetch(t.agent)) {
+		return
+	}
+	t.detail, t.detailFetched = f.detail, true
 }
 
 func runKey(run protocol.AutomationRun) string {

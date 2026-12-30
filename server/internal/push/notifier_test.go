@@ -1473,24 +1473,6 @@ func TestSoundCooldownPerToken(t *testing.T) {
 	)
 }
 
-func TestSameTokenGetsOnePush(t *testing.T) {
-	older, newer := phone("A"), phone("B")
-	newer.APNs.Token = older.APNs.Token
-	newer.LastSeen = testStart
-	for name, devices := range map[string][]pair.Device{
-		"newer last":  {older, newer},
-		"newer first": {newer, older},
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, devices...)
-			h.set("a1", "working")
-			h.set("a1", "waiting")
-			h.runUntil(time.Minute)
-			h.wantSent(sentPush{at: 5 * time.Second, device: "B", agent: "a1", kind: "waiting"})
-		})
-	}
-}
-
 func TestNoSendsAfterClose(t *testing.T) {
 	t.Run("pending push", func(t *testing.T) {
 		h := newHarness(t, phone("A"))
@@ -2142,6 +2124,40 @@ func TestResetAutomationRunEndsCooldown(t *testing.T) {
 		sentPush{at: 5 * time.Second, device: "A", kind: "waiting"},
 		sentPush{at: 20 * time.Second, device: "A", kind: "waiting", silent: true},
 	)
+}
+
+// The same request can get a new text, or an ID for the buttons, before the
+// push goes out.
+func TestAutomationPushHasTheLastContent(t *testing.T) {
+	asks := func(summary, request string) []protocol.AutomationRun {
+		return []protocol.AutomationRun{{
+			Automation: "auto-1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: summary,
+			Chat: &protocol.Agent{Agent: "chat-1", Reason: protocol.ReasonApproval, OpenRequestID: request},
+		}}
+	}
+	for state, tt := range map[string]struct{ hold, release func(*harness) }{
+		"settling": {func(*harness) {}, func(*harness) {}},
+		"held":     {func(h *harness) { h.n.SetDeviceActive("A", true) }, func(h *harness) { h.disconnect("A") }},
+		"missed":   {func(h *harness) { h.devices = []pair.Device{atMacPhone("A")} }, func(h *harness) { h.away = true }},
+		"retried":  {func(h *harness) { h.sendErr["A"] = errNetwork }, func(h *harness) { h.sendErr["A"] = nil }},
+	} {
+		t.Run(state, func(t *testing.T) {
+			h := newHarness(t, phone("A"))
+			tt.hold(h)
+			h.n.HandleAutomations(nil)
+			h.n.HandleAutomations(asks("Needs your approval", ""))
+			if state != "settling" {
+				h.runUntil(10 * time.Second)
+			}
+			h.n.HandleAutomations(asks("Bash: ls", "1:A"))
+			tt.release(h)
+			h.runUntil(time.Hour)
+			h.wantRequests("1:A")
+			if h.notifs[0].Body != "Bash: ls" {
+				t.Errorf("body = %q, want the last one", h.notifs[0].Body)
+			}
+		})
+	}
 }
 
 func TestMutedProjectGetsNoPush(t *testing.T) {
