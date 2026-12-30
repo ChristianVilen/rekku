@@ -53,9 +53,44 @@
       return Compose(agent: agent, draft: writing.draft, edit: writing.edit)
     }
 
+    /// The drafts in the agent list and in the chats are the same.
+    func connectWritings() {
+      for index in agents.indices {
+        let agent = agents[index].agent
+        if let text = agents[index].draft {
+          writings[agent] = Writing(draft: Draft(rev: 1, text: text))
+        } else {
+          agents[index].draft = listedDraft(of: agent)
+        }
+      }
+      for (agent, chat) in chats { chats[agent]?.state.queueNote = queueNote(of: chat.state) }
+    }
+
+    private func listedDraft(of agent: AgentID) -> String? {
+      let text = compose(of: agent).draft?.text ?? ""
+      return text.isEmpty ? nil : text
+    }
+
     private func change(_ agent: AgentID, _ change: (inout Writing) -> Void) {
       change(&writings[agent, default: Writing()])
+      if let state = chats[agent]?.state, state.queueNote != queueNote(of: state) {
+        changeState(of: agent) { _ in }
+      }
       send(.compose(compose(of: agent)), to: agent)
+      if let index = agents.firstIndex(where: { $0.agent == agent }),
+        agents[index].draft != listedDraft(of: agent)
+      {
+        agents[index].draft = listedDraft(of: agent)
+        sendAgents()
+      }
+    }
+
+    /// Why the queue waits. The reason of a stuck queue comes from the fixture.
+    func queueNote(of state: ChatState) -> String? {
+      if state.queueStuck { return state.queueNote }
+      guard let first = state.queued.first(where: { $0.state == .queued }) else { return nil }
+      if writings[state.agent]?.edit?.prompt == first.prompt { return "waits for your edit" }
+      return state.turn == nil ? nil : "runs after this turn"
     }
 
     // MARK: - Messages
@@ -112,7 +147,6 @@
         throw Refusal(code: .rejected, message: "A queued prompt cannot be empty.")
       }
       promptFiles[edit.prompt] = files
-      writings[agent]?.edit = nil
       changeState(of: agent) { state in
         guard let index = state.queued.firstIndex(where: { $0.prompt == edit.prompt }) else {
           return
@@ -120,17 +154,16 @@
         state.queued[index].text = message.text
         state.queued[index].images = message.images
       }
-      editDidEnd(of: agent)
+      endEdit(of: agent)
     }
 
     func cancelEdit(_ message: CancelEdit) throws(Refusal) {
       _ = try openEdit(message.edit, of: message.agent)
-      writings[message.agent]?.edit = nil
-      editDidEnd(of: message.agent)
+      endEdit(of: message.agent)
     }
 
-    private func editDidEnd(of agent: AgentID) {
-      send(.compose(compose(of: agent)), to: agent)
+    private func endEdit(of agent: AgentID) {
+      change(agent) { $0.edit = nil }
       // The queue waited for the edit.
       if chats[agent]?.state.turn == nil { startNextPrompt(of: agent) }
     }

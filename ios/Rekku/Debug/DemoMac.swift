@@ -121,6 +121,7 @@
         }
       }
       for (agent, tasks) in Self.makeTasks() { chats[agent]?.state.tasks = tasks }
+      connectWritings()
     }
 
     // MARK: - Connections
@@ -488,7 +489,10 @@
 
     func startTurn(with prompt: String, images: [ChatImage]?, in agent: AgentID) {
       add(.prompt, prompt, images: images, state: .complete, to: agent)
-      changeState(of: agent) { $0.turn = nil }
+      changeState(of: agent) {
+        $0.turn = nil
+        $0.queueStuck = false
+      }
       takeSettings(of: agent, at: [.nextTurn, .turnEnd])
       play(Self.answer(to: prompt), in: agent)
     }
@@ -601,6 +605,7 @@
     func changeState(of agent: AgentID, _ change: (inout ChatState) -> Void) {
       guard var state = chats[agent]?.state else { return }
       change(&state)
+      state.queueNote = queueNote(of: state)
       chats[agent]?.state = state
       send(.chatState(state), to: agent)
       endLostEdit(of: agent)

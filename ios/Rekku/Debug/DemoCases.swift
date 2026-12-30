@@ -146,7 +146,7 @@
               String(
                 repeating: "This is a long prompt that waits, with many wishes for the menu. ",
                 count: 8), .queue, .queued),
-          ], isWorking: true, queueNote: "waits for your answer"),
+          ], isWorking: true),
         chat(
           macAnswersAgent,
           [
