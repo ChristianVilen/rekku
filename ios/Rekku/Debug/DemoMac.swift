@@ -21,6 +21,7 @@
   ///   setups are there from the start, see `DemoSetups.swift`.
   /// - Some agents have changed files, see `DemoChanges.swift`.
   /// - Each agent has settings, and some have tasks in the background, see `DemoSettings.swift`.
+  /// - Each agent has a draft, and queued prompts can change, see `DemoDrafts.swift`.
   /// - The project `cookbook` has one agent for each special case, see `DemoCases.swift`.
   @MainActor
   final class DemoMac {
@@ -41,6 +42,10 @@
       var approvalAfter: Duration = .seconds(5)
       var repeatsApprovals = false
       var failsContent = false
+      var macDraftAfter: Duration?
+      var conflicts = false
+      var editsOnMac = false
+      var promptGoesAfter: Duration?
     }
 
     struct Refusal: Error {
@@ -77,6 +82,13 @@
     /// See `DemoSettings.swift`.
     var settings: [AgentID: AgentSettings] = [:]
     var modelsTries = 0
+    /// See `DemoDrafts.swift`.
+    var writings: [AgentID: Writing]
+    var promptFiles = DemoMac.makePromptFiles()
+    /// The answers to the saves.
+    var savedRevisions: [ActionID: Int] = [:]
+    /// The drafts and edits that changed "on the Mac" already.
+    var macChanged: Set<String> = []
     private var chasm = Chasm(state: .connected)
     private var manualAwakeUntil: Date?
 
@@ -99,6 +111,7 @@
 
     init(options: Options = .init()) {
       self.options = options
+      writings = Self.makeWritings(options: options)
       addProjectIDs()
       countLines()
       settings = makeSettings()
@@ -253,11 +266,12 @@
       if chat.state.turn == nil {
         startTurn(with: message.text, images: message.images, in: message.agent)
       } else {
+        promptFiles[message.action] = try files(message.files)
         changeState(of: message.agent) {
           $0.queued.append(
             QueuedPrompt(
               prompt: message.action, text: message.text, images: message.images,
-              mode: message.mode, state: .queued))
+              mode: message.mode, state: .queued, editable: true))
         }
       }
     }
@@ -267,20 +281,25 @@
       guard let prompt = chat.state.queued.first(where: { $0.prompt == message.prompt }) else {
         throw Refusal(code: .outdated, message: "The agent already has this prompt.")
       }
-      guard message.operation != .edit else {
-        throw Refusal(code: .rejected, message: "The demo cannot edit a queued prompt.")
-      }
-      changeState(of: message.agent) { $0.queued.removeAll { $0.prompt == message.prompt } }
       switch message.operation {
+      case .edit:
+        try beginEdit(of: prompt, message)
       case .sendNow, .resend:
-        if chat.state.turn == nil {
-          startTurn(with: prompt.text, images: prompt.images, in: message.agent)
-        } else {
-          add(
-            .prompt, prompt.text, images: prompt.images, state: .complete, to: message.agent)
-        }
-      case .remove, .discard, .edit, .unknown:
-        break
+        deliver(prompt, to: message.agent)
+      case .remove:
+        remove(prompt, from: message.agent)
+      case .discard, .unknown:
+        changeState(of: message.agent) { $0.queued.removeAll { $0.prompt == message.prompt } }
+      }
+    }
+
+    /// Gives a queued prompt to the agent, also during its turn.
+    func deliver(_ prompt: QueuedPrompt, to agent: AgentID) {
+      changeState(of: agent) { $0.queued.removeAll { $0.prompt == prompt.prompt } }
+      if chats[agent]?.state.turn == nil {
+        startTurn(with: prompt.text, images: prompt.images, in: agent)
+      } else {
+        add(.prompt, prompt.text, images: prompt.images, state: .complete, to: agent)
       }
     }
 
@@ -531,20 +550,22 @@
     }
 
     private func takeSteeringPrompts(of agent: AgentID) {
-      let prompts = chats[agent]?.state.queued.filter { $0.mode == .steer } ?? []
-      guard !prompts.isEmpty else { return }
-      for prompt in prompts {
-        add(.prompt, prompt.text, images: prompt.images, state: .complete, to: agent)
+      for prompt in freePrompts(of: agent) where prompt.mode == .steer {
+        deliver(prompt, to: agent)
       }
-      changeState(of: agent) { $0.queued.removeAll { $0.mode == .steer } }
+    }
+
+    /// Returns `false` when no queued prompt can go out.
+    @discardableResult
+    func startNextPrompt(of agent: AgentID) -> Bool {
+      guard let next = freePrompts(of: agent).first else { return false }
+      changeState(of: agent) { $0.queued.removeAll { $0.prompt == next.prompt } }
+      startTurn(with: next.text, images: next.images, in: agent)
+      return true
     }
 
     private func finishTurn(of agent: AgentID) {
-      if let next = chats[agent]?.state.queued.first {
-        changeState(of: agent) { $0.queued.removeFirst() }
-        startTurn(with: next.text, images: next.images, in: agent)
-        return
-      }
+      if startNextPrompt(of: agent) { return }
       changeState(of: agent) {
         $0.turn = nil
         $0.turnSince = nil
@@ -561,7 +582,7 @@
       return nextNumber
     }
 
-    private func conversation(of agent: AgentID) throws(Refusal) -> Conversation {
+    func conversation(of agent: AgentID) throws(Refusal) -> Conversation {
       guard let chat = chats[agent] else {
         throw Refusal(code: .unknownAgent, message: "This agent does not exist any more.")
       }
@@ -582,6 +603,7 @@
       change(&state)
       chats[agent]?.state = state
       send(.chatState(state), to: agent)
+      endLostEdit(of: agent)
     }
 
     func setStatus(

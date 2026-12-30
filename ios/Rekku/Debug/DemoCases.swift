@@ -221,7 +221,7 @@
     ) -> QueuedPrompt {
       QueuedPrompt(
         prompt: ActionID(rawValue: "01DEMO000000000000000000\(number)"), text: text,
-        images: images, mode: mode, state: state)
+        images: images, mode: mode, state: state, editable: state == .queued)
     }
 
     /// The requests that `macAnswersAgent` shows, one after the other. Each one takes the place of

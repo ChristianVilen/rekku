@@ -70,6 +70,13 @@
     ///   in its open chat before it asks for an approval. The normal time is 5 seconds.
     /// - `-demoRepeatApprovals`: this agent adds items and asks again and again, and the "Mac"
     ///   answers each request after 2 seconds.
+    /// - `-demoMacDraftAfter <seconds>`: the draft of each chat changes on the Mac that time after the
+    ///   chat opens. It is a conflict when the phone has a change at that moment.
+    /// - `-demoConflict`: each draft and each edit of a queued prompt changes on the Mac just before
+    ///   its first save, so that the first change on the phone is always a conflict.
+    /// - `-demoMacEdit`: the Mac already edits a queued prompt of "Plan the menu of a week"
+    ///   (`a-menu`).
+    /// - `-demoPromptGoesAfter <seconds>`: a queued prompt goes out that time after its edit begins.
     /// - `-demoDictation`: dictation "hears" invented words, because the simulator has no speech
     ///   recognition.
     static func demoIfRequested() -> AppModel? {
@@ -98,7 +105,11 @@
           failsModels: arguments.contains("-demoFailModels"),
           approvalAfter: seconds(after: "-demoApprovalAfter") ?? .seconds(5),
           repeatsApprovals: arguments.contains("-demoRepeatApprovals"),
-          failsContent: arguments.contains("-demoFailContent")),
+          failsContent: arguments.contains("-demoFailContent"),
+          macDraftAfter: seconds(after: "-demoMacDraftAfter"),
+          conflicts: arguments.contains("-demoConflict"),
+          editsOnMac: arguments.contains("-demoMacEdit"),
+          promptGoesAfter: seconds(after: "-demoPromptGoesAfter")),
         pairingTime: seconds(after: "-demoSlowPairing") ?? .zero)
       if let index = arguments.firstIndex(of: "-demoOpen"),
         let agent = arguments.dropFirst(index + 1).first
@@ -279,11 +290,11 @@
       case .liveActivityConfig(let request):
         acknowledge(request.id)
       case .saveDraft(let request):
-        refuse(request.id, .rejected, "The demo cannot save a draft.")
+        run(request.action, id: request.id, request, mac.saveDraft)
       case .finishEdit(let request):
-        refuse(request.id, .rejected, "The demo cannot edit a queued prompt.")
+        run(request.action, id: request.id, request, mac.finishEdit)
       case .cancelEdit(let request):
-        refuse(request.id, .rejected, "The demo cannot edit a queued prompt.")
+        run(request.action, id: request.id, request, mac.cancelEdit)
       }
     }
 
@@ -326,8 +337,8 @@
 
     // MARK: Requests
 
-    private func acknowledge(_ id: Int) {
-      push(.ok(Acknowledgement(re: id)))
+    private func acknowledge(_ id: Int, rev: Int? = nil) {
+      push(.ok(Acknowledgement(re: id, rev: rev)))
     }
 
     private func refuse(_ id: Int, _ code: ErrorCode, _ message: String) {
@@ -363,7 +374,7 @@
       } else if let refusal {
         refuse(id, refusal.code, refusal.message)
       } else {
-        acknowledge(id)
+        acknowledge(id, rev: mac.savedRevisions[action])
       }
     }
 
@@ -396,6 +407,8 @@
         .chat(
           Chat(agent: request.agent, items: items, older: items.count < chat.items.count)))
       push(.chatState(chat.state))
+      push(.compose(mac.compose(of: request.agent)))
+      mac.chatDidOpen(request.agent)
       if let settings = mac.settings[request.agent] { push(.settings(settings)) }
       push(.commands(CommandList(agent: request.agent, commands: DemoMac.makeCommands())))
     }
