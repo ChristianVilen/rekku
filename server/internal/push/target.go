@@ -57,6 +57,7 @@ type pushTarget struct {
 	isAuto        bool
 	autoNotif     Notification
 	agent         protocol.Agent
+	request       string // the open request, or "" if it has none or it is not known
 	detail        Detail
 	detailFetched bool
 }
@@ -100,7 +101,7 @@ func isPushableAutomation(k protocol.AutomationState) bool {
 }
 
 func agentTarget(a protocol.Agent) pushTarget {
-	return pushTarget{id: a.Agent, agent: a}
+	return pushTarget{id: a.Agent, agent: a, request: a.OpenRequestID}
 }
 
 func automationTarget(key string, run protocol.AutomationRun) pushTarget {
@@ -125,9 +126,10 @@ func automationTarget(key string, run protocol.AutomationRun) pushTarget {
 	case protocol.AutomationFinding:
 		subtitle = "Automation finding"
 	}
-	var category, request string
+	var category, request, openRequest string
 	if run.Kind == protocol.AutomationAsks && run.Chat != nil {
 		category, request = notificationAction(pushWaiting, *run.Chat)
+		openRequest = run.Chat.OpenRequestID
 	}
 	var body string
 	if run.Kind == protocol.AutomationAsks && run.Chat != nil {
@@ -139,8 +141,9 @@ func automationTarget(key string, run protocol.AutomationRun) pushTarget {
 		body = "Needs your attention"
 	}
 	return pushTarget{
-		id:     key,
-		isAuto: true,
+		id:      key,
+		isAuto:  true,
+		request: openRequest,
 		autoNotif: Notification{
 			Title:      formatTitle(run.Project, run.Name, ""),
 			Subtitle:   subtitle,

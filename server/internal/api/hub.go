@@ -42,7 +42,7 @@ func (l *busyList) stopTimer() {
 
 type pushNotifier interface {
 	SetDeviceActive(deviceID string, active bool)
-	ResetAgent(agentID string)
+	ResetAgent(agentID, requestID string)
 	ResetAutomationRun(runID string)
 	HandleAgents(list []protocol.Agent)
 	HandleAutomations(list []protocol.AutomationRun)
@@ -150,13 +150,14 @@ func (h *Hub) setDeviceActive(deviceID string, active bool) {
 }
 
 // noteInteraction cancels the pushes of an agent that are not out yet and
-// ends its cooldowns, after the owner did something with it from Rekku.
-func (h *Hub) noteInteraction(agent string) {
+// ends its cooldowns, after the owner did something with it from Rekku. If the
+// owner answered a request, the pushes for later events stay.
+func (h *Hub) noteInteraction(agent, request string) {
 	h.mu.Lock()
 	notifier := h.notifier
 	h.mu.Unlock()
 	if notifier != nil {
-		notifier.ResetAgent(agent)
+		notifier.ResetAgent(agent, request)
 	}
 }
 

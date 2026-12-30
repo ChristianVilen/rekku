@@ -69,10 +69,9 @@ type Notifier struct {
 
 	mu                sync.Mutex
 	closed            bool
-	seeded            bool
-	prevStatus        map[string]protocol.AgentStatus
+	prevAgents        map[string]event // by target ID
 	seededAutomations bool
-	prevAutomations   map[string]bool
+	prevAutomations   map[string]event // by target ID
 	pending           map[string]*pendingPush
 	nextSeq           uint64
 	outgoing          map[outgoingKey]*outgoingPush
@@ -87,10 +86,33 @@ type Notifier struct {
 	missedTimer stopper
 }
 
+// event is what the last list said about an agent, or about an automation run
+// that needs the owner.
+type event struct {
+	agent  string // the agent, or the chat of the run
+	status protocol.AgentStatus
+	// request is the last known request of this wait. A list can leave it out.
+	request string
+}
+
+func (e event) after(prev event) event {
+	if e.status == protocol.AgentWaiting && prev.status == protocol.AgentWaiting {
+		e.request = cmp.Or(e.request, prev.request)
+	}
+	return e
+}
+
+// asksAgain reports whether the agent waits for another request than in prev.
+func (e event) asksAgain(prev event) bool {
+	return e.status == protocol.AgentWaiting && prev.status == protocol.AgentWaiting &&
+		prev.request != "" && e.request != prev.request
+}
+
 type pendingPush struct {
 	seq    uint64
 	kind   pushKind
 	target pushTarget
+	since  time.Time // when the event came
 	timer  stopper
 	// worked is true if the agent was working before this push and the pushes
 	// it replaced. Only then can it turn into a done push.
@@ -162,8 +184,8 @@ func NewNotifier(client *Client, store *pair.Store, showsPanel func(deviceID str
 func newNotifier(deps notifierDeps) *Notifier {
 	return &Notifier{
 		notifierDeps:    deps,
-		prevStatus:      map[string]protocol.AgentStatus{},
-		prevAutomations: map[string]bool{},
+		prevAgents:      map[string]event{},
+		prevAutomations: map[string]event{},
 		pending:         map[string]*pendingPush{},
 		outgoing:        map[outgoingKey]*outgoingPush{},
 		cooldowns:       map[pushKey]*cooldown{},
@@ -224,16 +246,39 @@ func (n *Notifier) Close() {
 	}
 }
 
-func (n *Notifier) ResetAgent(agentID string) {
+// ResetAgent cancels the pushes of an agent that are not out yet and ends its
+// cooldowns, because the owner acted on it. If the owner answered a request,
+// requestID names it, and the pushes for later events stay.
+func (n *Notifier) ResetAgent(agentID, requestID string) {
 	if n == nil || agentID == "" {
 		return
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.pruneLocked(
-		func(t pushTarget, _ pushKind) bool { return !t.matchesAgent(agentID) },
+		func(t pushTarget, kind pushKind) bool {
+			later := requestID != "" && (kind == pushDone || (t.request != "" && t.request != requestID))
+			return later || !t.matchesAgent(agentID)
+		},
 		func(k pushKey, c *cooldown) bool { return k.agent != agentID && c.agentID != agentID },
 	)
+	// A push that waited for the cooldown is due after its dwell now.
+	now := n.now()
+	for _, p := range n.pending {
+		if p.target.matchesAgent(agentID) {
+			p.timer.Stop()
+			n.armLocked(p, now)
+		}
+	}
+	// If the lists did not name the request so far, a later one is new.
+	for _, prev := range []map[string]event{n.prevAgents, n.prevAutomations} {
+		for id, e := range prev {
+			if e.agent == agentID && e.status == protocol.AgentWaiting && e.request == "" {
+				e.request = requestID
+				prev[id] = e
+			}
+		}
+	}
 }
 
 func (n *Notifier) ResetAutomationRun(runID string) {
@@ -269,12 +314,14 @@ func (n *Notifier) DeviceDisconnected(deviceID string) {
 	}
 }
 
-// HandleAgents schedules pushes for working->done and known non-waiting->waiting transitions. The first call only seeds prevStatus.
+// HandleAgents schedules a push when an agent goes from working to done, starts
+// to wait, or waits for another request. The first call only fills prevAgents,
+// and a new agent gets no push.
 func (n *Notifier) HandleAgents(list []protocol.Agent) {
 	if n == nil {
 		return
 	}
-	next := make(map[string]protocol.AgentStatus, len(list))
+	next := make(map[string]event, len(list))
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -282,18 +329,10 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 		return
 	}
 	now := n.now()
-	if !n.seeded {
-		for _, a := range list {
-			next[a.Agent] = a.Status
-		}
-		n.prevStatus = next
-		n.seeded = true
-		return
-	}
-
 	for _, a := range list {
-		next[a.Agent] = a.Status
-		prev, known := n.prevStatus[a.Agent]
+		prev, known := n.prevAgents[a.Agent]
+		e := event{agent: a.Agent, status: a.Status, request: a.OpenRequestID}.after(prev)
+		next[a.Agent] = e
 		kind, pushes := pushKindOf(a.Status)
 
 		if m, ok := n.missed[a.Agent]; ok {
@@ -327,15 +366,15 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 			continue
 		}
 
-		worked := prev == protocol.AgentWorking
-		needsOwner := kind == pushWaiting && known && prev != protocol.AgentWaiting
+		worked := prev.status == protocol.AgentWorking
+		needsOwner := kind == pushWaiting && known && (prev.status != protocol.AgentWaiting || e.asksAgain(prev))
 		if needsOwner || (kind == pushDone && worked) {
 			n.scheduleLocked(kind, agentTarget(a), worked, now)
 		}
 	}
 
 	n.pruneLocked(
-		func(t pushTarget, kind pushKind) bool { return t.isAuto || next[t.id] == kind.status() },
+		func(t pushTarget, kind pushKind) bool { return t.isAuto || next[t.id].status == kind.status() },
 		func(k pushKey, _ *cooldown) bool {
 			if isAutoKey(k.agent) {
 				return true
@@ -344,11 +383,12 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 			return alive
 		},
 	)
-	n.prevStatus = next
+	n.prevAgents = next
 }
 
 // HandleAutomations schedules pushes when an unseen run enters asks, failed,
-// changes, or finding. The first call only seeds prevAutomations.
+// changes, or finding, or asks for another request. The first call only fills
+// prevAutomations.
 func (n *Notifier) HandleAutomations(list []protocol.AutomationRun) {
 	if n == nil {
 		return
@@ -360,8 +400,8 @@ func (n *Notifier) HandleAutomations(list []protocol.AutomationRun) {
 		return
 	}
 	now := n.now()
-	next := make(map[string]protocol.AutomationRun, len(list))
-	nextKeys := make(map[string]bool, len(list))
+	runs := make(map[string]protocol.AutomationRun, len(list))
+	next := make(map[string]event, len(list))
 	liveRuns := make(map[string]bool, len(list))
 	for _, run := range list {
 		runKey := cmp.Or(run.Run, run.Automation)
@@ -370,19 +410,25 @@ func (n *Notifier) HandleAutomations(list []protocol.AutomationRun) {
 			continue
 		}
 		key := "auto:" + runKey + ":" + string(run.Kind)
-		next[key] = run
-		nextKeys[key] = true
+		runs[key] = run
+		e := event{status: protocol.AgentWaiting}
+		if run.Chat != nil {
+			e.agent = run.Chat.Agent
+			if run.Kind == protocol.AutomationAsks {
+				e.request = run.Chat.OpenRequestID
+			}
+		}
+		next[key] = e.after(n.prevAutomations[key])
 	}
 
 	if !n.seededAutomations {
-		n.prevAutomations = nextKeys
+		n.prevAutomations = next
 		n.seededAutomations = true
 		return
 	}
 
-	for _, key := range slices.Sorted(maps.Keys(next)) {
-		run := next[key]
-		target := automationTarget(key, run)
+	for _, key := range slices.Sorted(maps.Keys(runs)) {
+		target := automationTarget(key, runs[key])
 		if m, ok := n.missed[key]; ok {
 			m.target = target
 		}
@@ -390,16 +436,21 @@ func (n *Notifier) HandleAutomations(list []protocol.AutomationRun) {
 			p.target = target
 			continue
 		}
-		if !n.prevAutomations[key] {
+		if prev, known := n.prevAutomations[key]; !known || next[key].asksAgain(prev) {
 			n.scheduleLocked(pushWaiting, target, false, now)
 		}
 	}
 
 	n.pruneLocked(
-		func(t pushTarget, _ pushKind) bool { return !t.isAuto || nextKeys[t.id] },
+		func(t pushTarget, _ pushKind) bool { return !t.isAuto || hasKey(next, t.id) },
 		func(k pushKey, _ *cooldown) bool { return !isAutoKey(k.agent) || liveRuns[autoRunKey(k.agent)] },
 	)
-	n.prevAutomations = nextKeys
+	n.prevAutomations = next
+}
+
+func hasKey[V any](m map[string]V, key string) bool {
+	_, ok := m[key]
+	return ok
 }
 
 func (n *Notifier) pruneLocked(keepTarget func(t pushTarget, kind pushKind) bool, keepCooldown func(k pushKey, c *cooldown) bool) {
@@ -438,26 +489,29 @@ func (n *Notifier) pruneLocked(keepTarget func(t pushTarget, kind pushKind) bool
 
 func (n *Notifier) stillMatchesLocked(id string, kind pushKind) bool {
 	if isAutoKey(id) {
-		return n.prevAutomations[id]
+		return hasKey(n.prevAutomations, id)
 	}
-	return n.prevStatus[id] == kind.status()
+	return n.prevAgents[id].status == kind.status()
 }
 
+// scheduleLocked starts the push for a new event. It replaces the pushes for
+// the last event of the target that some devices did not get.
 func (n *Notifier) scheduleLocked(kind pushKind, target pushTarget, worked bool, now time.Time) {
-	id := target.id
-	delay := max(kind.dwell(), n.cooldownLeftLocked(pushKey{agent: id, kind: kind}, now))
-
+	n.pruneLocked(
+		func(t pushTarget, _ pushKind) bool { return t.id != target.id },
+		func(pushKey, *cooldown) bool { return true },
+	)
 	n.nextSeq++
-	seq := n.nextSeq
-	n.pending[id] = &pendingPush{
-		seq:    seq,
-		kind:   kind,
-		target: target,
-		worked: worked,
-		timer: n.afterFunc(delay, func() {
-			n.fire(id, seq)
-		}),
-	}
+	p := &pendingPush{seq: n.nextSeq, kind: kind, target: target, since: now, worked: worked}
+	n.pending[target.id] = p
+	n.armLocked(p, now)
+}
+
+// armLocked makes p fire after its dwell and the cooldown.
+func (n *Notifier) armLocked(p *pendingPush, now time.Time) {
+	id, seq := p.target.id, p.seq
+	delay := max(timeLeft(p.since, now, p.kind.dwell()), n.cooldownLeftLocked(pushKey{agent: id, kind: p.kind}, now))
+	p.timer = n.afterFunc(delay, func() { n.fire(id, seq) })
 }
 
 func (n *Notifier) cooldownLeftLocked(k pushKey, now time.Time) time.Duration {

@@ -199,9 +199,23 @@ func (h *Hub) runAction(ctx context.Context, device, transport, agent, kind stri
 	if seen, ok := msg.(protocol.MarkAutomationSeen); ok {
 		h.noteAutomationInteraction(seen.Run)
 	} else {
-		h.noteInteraction(agent)
+		h.noteInteraction(agent, answeredRequest(msg))
 	}
 	return nil
+}
+
+// answeredRequest returns the request that msg answers, or "".
+func answeredRequest(msg protocol.ClientMessage) string {
+	switch m := msg.(type) {
+	case protocol.Approve:
+		return m.Request
+	case protocol.Deny:
+		return m.Request
+	case protocol.Answer:
+		return m.Request
+	default:
+		return ""
+	}
 }
 
 func unwrapActionError(err error) (protocol.ErrorCode, string) {

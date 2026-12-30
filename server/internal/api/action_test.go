@@ -20,7 +20,7 @@ import (
 
 type spyNotifier struct {
 	mu          sync.Mutex
-	resetAgents []string
+	resetAgents []string // "<agent> <answered request>"
 	resetRuns   []string
 }
 
@@ -28,9 +28,9 @@ func (n *spyNotifier) SetDeviceActive(string, bool)               {}
 func (n *spyNotifier) HandleAgents([]protocol.Agent)              {}
 func (n *spyNotifier) HandleAutomations([]protocol.AutomationRun) {}
 func (n *spyNotifier) DeviceDisconnected(string)                  {}
-func (n *spyNotifier) ResetAgent(id string) {
+func (n *spyNotifier) ResetAgent(id, request string) {
 	n.mu.Lock()
-	n.resetAgents = append(n.resetAgents, id)
+	n.resetAgents = append(n.resetAgents, id+" "+request)
 	n.mu.Unlock()
 }
 func (n *spyNotifier) ResetAutomationRun(id string) {
@@ -165,15 +165,18 @@ func TestActionUnavailableChasm(t *testing.T) {
 func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 	const actionID = "01REKKVTEST000000000000101"
 
-	messages := []protocol.ClientMessage{
-		protocol.Approve{Action: actionID, Agent: "a1", Request: "1:req-1"},
-		protocol.Deny{Action: actionID, Agent: "a1", Request: "1:req-1", Reason: "no"},
-		protocol.Answer{Action: actionID, Agent: "a1", Request: "1:req-2", Answers: []protocol.QuestionAnswer{{Labels: []string{}, Text: "yes"}}},
-		protocol.Prompt{Action: actionID, Agent: "a1", Text: "follow up", Mode: protocol.ModeSteer},
+	messages := []struct {
+		msg   protocol.ClientMessage
+		reset string // the call of ResetAgent
+	}{
+		{protocol.Approve{Action: actionID, Agent: "a1", Request: "1:req-1"}, "a1 1:req-1"},
+		{protocol.Deny{Action: actionID, Agent: "a1", Request: "1:req-1", Reason: "no"}, "a1 1:req-1"},
+		{protocol.Answer{Action: actionID, Agent: "a1", Request: "1:req-2", Answers: []protocol.QuestionAnswer{{Labels: []string{}, Text: "yes"}}}, "a1 1:req-2"},
+		{protocol.Prompt{Action: actionID, Agent: "a1", Text: "follow up", Mode: protocol.ModeSteer}, "a1 "},
 	}
 
-	for _, want := range messages {
-		body, err := protocol.Encode(want)
+	for _, tt := range messages {
+		body, err := protocol.Encode(tt.msg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -193,8 +196,8 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 		if !bytes.Equal(gotJSON, body) {
 			t.Errorf("act received %s, want %s", gotJSON, body)
 		}
-		if len(s.notifier.resetAgents) != 1 || s.notifier.resetAgents[0] != "a1" {
-			t.Errorf("resetAgents = %v, want [a1]", s.notifier.resetAgents)
+		if len(s.notifier.resetAgents) != 1 || s.notifier.resetAgents[0] != tt.reset {
+			t.Errorf("resetAgents = %q, want [%q]", s.notifier.resetAgents, tt.reset)
 		}
 	}
 

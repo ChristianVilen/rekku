@@ -29,6 +29,7 @@ type harness struct {
 	n        *Notifier
 	devices  []pair.Device
 	statuses map[string]string
+	requests map[string]string // agent -> its open approval
 
 	away       bool
 	awayChecks int
@@ -55,6 +56,7 @@ func newHarness(t *testing.T, devices ...pair.Device) *harness {
 		clock:    &fakeClock{now: testStart},
 		devices:  devices,
 		statuses: map[string]string{},
+		requests: map[string]string{},
 		panels:   map[string]bool{},
 		sendErr:  map[string]error{},
 	}
@@ -140,6 +142,26 @@ func (h *harness) set(agentStatus ...string) {
 	h.snapshot()
 }
 
+// ask makes the agent wait for the given approval, or for one without a known
+// ID if request is empty.
+func (h *harness) ask(agent, request string) {
+	h.t.Helper()
+	h.requests[agent] = request
+	h.set(agent, "waiting")
+}
+
+// wantRequests checks the request that the buttons of each sent push answer.
+func (h *harness) wantRequests(want ...string) {
+	h.t.Helper()
+	var got []string
+	for _, n := range h.notifs {
+		got = append(got, n.Request)
+	}
+	if !slices.Equal(got, want) {
+		h.t.Fatalf("requests of the sent pushes = %q, want %q", got, want)
+	}
+}
+
 func (h *harness) drop(id string) {
 	delete(h.statuses, id)
 	h.snapshot()
@@ -148,12 +170,17 @@ func (h *harness) drop(id string) {
 func (h *harness) snapshot() {
 	var list []protocol.Agent
 	for _, id := range slices.Sorted(maps.Keys(h.statuses)) {
-		list = append(list, protocol.Agent{
-			Agent:   id,
-			Status:  protocol.AgentStatus(h.statuses[id]),
-			Project: "rekku",
-			Branch:  "feature",
-		})
+		a := protocol.Agent{
+			Agent:         id,
+			Status:        protocol.AgentStatus(h.statuses[id]),
+			Project:       "rekku",
+			Branch:        "feature",
+			OpenRequestID: h.requests[id],
+		}
+		if a.OpenRequestID != "" {
+			a.Reason = protocol.ReasonApproval
+		}
+		list = append(list, a)
 	}
 	h.n.HandleAgents(list)
 }
@@ -388,7 +415,7 @@ func TestFailedPushIsTriedAgain(t *testing.T) {
 	t.Run("not after the owner acted", func(t *testing.T) {
 		h := start(t, phone("A"))
 		h.sendErr["A"] = nil
-		h.n.ResetAgent("a1")
+		h.n.ResetAgent("a1", "")
 		h.runUntil(time.Hour)
 		h.wantSent()
 	})
@@ -457,7 +484,7 @@ func TestFailedPushIsTriedAgain(t *testing.T) {
 		return h
 	}
 	t.Run("not when the owner acts during the away check", func(t *testing.T) {
-		h := startAway(t, func(h *harness) { h.n.ResetAgent("a1") })
+		h := startAway(t, func(h *harness) { h.n.ResetAgent("a1", "") })
 		h.runUntil(time.Hour)
 		h.wantSent()
 	})
@@ -550,7 +577,7 @@ func TestSlowSend(t *testing.T) {
 	})
 	t.Run("the owner acts: no cooldown", func(t *testing.T) {
 		h := newHarness(t, phone("A"))
-		h.duringSend = func() { h.n.ResetAgent("a1") }
+		h.duringSend = func() { h.n.ResetAgent("a1", "") }
 		h.set("a1", "working")
 		h.set("a1", "waiting")
 		h.runUntil(10 * time.Second)
@@ -693,7 +720,7 @@ func TestResetAgentEndsCooldown(t *testing.T) {
 	h.set("a1", "done")
 	h.runUntil(30 * time.Second)
 	h.set("a1", "working")
-	h.n.ResetAgent("a1")
+	h.n.ResetAgent("a1", "")
 	h.runUntil(40 * time.Second)
 	h.set("a1", "waiting")
 	h.runUntil(50 * time.Second)
@@ -709,12 +736,190 @@ func TestResetAgentEndsCooldown(t *testing.T) {
 	)
 }
 
+// askers give an agent, or the chat of an automation run, a new open request.
+// Both must get the same pushes.
+var askers = map[string]func(h *harness, request string){
+	"agent": func(h *harness, request string) { h.ask("a1", request) },
+	"automation": func(h *harness, request string) {
+		h.n.HandleAutomations([]protocol.AutomationRun{{
+			Automation: "auto-1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Bash: ls",
+			Chat: &protocol.Agent{Agent: "a1", Status: "waiting", Reason: protocol.ReasonApproval, OpenRequestID: request},
+		}})
+	},
+}
+
+func TestNextRequestGetsItsOwnPush(t *testing.T) {
+	a := sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"}
+	at := func(at time.Duration, silent bool) sentPush {
+		return sentPush{at: at, device: "A", agent: "a1", kind: "waiting", silent: silent}
+	}
+	for name, ask := range askers {
+		// start leaves the agent with request 1:A since testStart.
+		start := func(t *testing.T, d pair.Device) *harness {
+			h := newHarness(t, d)
+			h.set("a1", "working")
+			h.n.HandleAutomations(nil)
+			ask(h, "1:A")
+			return h
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Run("the owner answered the first one", func(t *testing.T) {
+				h := start(t, phone("A"))
+				h.runUntil(10 * time.Second)
+				h.n.ResetAgent("a1", "1:A")
+				ask(h, "1:B")
+				h.runUntil(time.Hour)
+				h.wantSent(a, at(15*time.Second, true))
+				h.wantRequests("1:A", "1:B")
+			})
+			t.Run("it comes before the answer to the first one returns", func(t *testing.T) {
+				h := start(t, phone("A"))
+				h.runUntil(10 * time.Second)
+				ask(h, "1:B")
+				h.runUntil(12 * time.Second)
+				h.n.ResetAgent("a1", "1:A")
+				h.runUntil(time.Hour)
+				h.wantSent(a, at(15*time.Second, true))
+				h.wantRequests("1:A", "1:B")
+			})
+			t.Run("the answer returns after the wait of the second one", func(t *testing.T) {
+				h := start(t, phone("A"))
+				h.runUntil(10 * time.Second)
+				ask(h, "1:B")
+				h.runUntil(18 * time.Second)
+				h.n.ResetAgent("a1", "1:A")
+				h.runUntil(time.Hour)
+				h.wantSent(a, at(18*time.Second, true))
+			})
+			t.Run("without an answer from Rekku, after the cooldown", func(t *testing.T) {
+				h := start(t, phone("A"))
+				h.runUntil(10 * time.Second)
+				ask(h, "1:B")
+				h.runUntil(time.Hour)
+				h.wantSent(a, at(65*time.Second, false))
+				h.wantRequests("1:A", "1:B")
+			})
+			t.Run("the first one was on its way", func(t *testing.T) {
+				h := newHarness(t, phone("A"))
+				h.sendErr["A"] = errNetwork
+				h.duringSend = func() {
+					ask(h, "1:B")
+					h.sendErr["A"] = nil
+				}
+				h.set("a1", "working")
+				h.n.HandleAutomations(nil)
+				ask(h, "1:A")
+				h.runUntil(time.Hour)
+				h.wantRequests("1:B")
+			})
+
+			// In each state, only the push for the second request goes out.
+			for state, tt := range map[string]struct {
+				hold, release func(*harness) // before the first push is due, and after 20 s
+				device        pair.Device
+				second        time.Duration // when the second request comes
+			}{
+				"settling": {device: phone("A"), second: 2 * time.Second},
+				"held": {
+					device:  phone("A"),
+					hold:    func(h *harness) { h.n.SetDeviceActive("A", true) },
+					release: func(h *harness) { h.disconnect("A") },
+				},
+				"missed": {
+					device:  atMacPhone("A"),
+					release: func(h *harness) { h.away = true },
+				},
+				"retried": {
+					device:  phone("A"),
+					hold:    func(h *harness) { h.sendErr["A"] = errNetwork },
+					release: func(h *harness) { h.sendErr["A"] = nil },
+				},
+			} {
+				t.Run("the first one is "+state, func(t *testing.T) {
+					for _, answered := range []string{"before the second", "after the second", "never"} {
+						t.Log("answered", answered)
+						h := start(t, tt.device)
+						if tt.hold != nil {
+							tt.hold(h)
+						}
+						h.runUntil(cmp.Or(tt.second, 10*time.Second))
+						if answered == "before the second" {
+							h.n.ResetAgent("a1", "1:A")
+						}
+						ask(h, "1:B")
+						if tt.second == 0 {
+							h.runUntil(20 * time.Second)
+						}
+						if answered == "after the second" {
+							h.n.ResetAgent("a1", "1:A")
+						}
+						if tt.release != nil {
+							tt.release(h)
+						}
+						h.runUntil(time.Hour)
+						h.wantRequests("1:B")
+					}
+				})
+			}
+
+			t.Run("one push when the ID of the request comes later", func(t *testing.T) {
+				h := newHarness(t, phone("A"))
+				h.set("a1", "working")
+				h.n.HandleAutomations(nil)
+				ask(h, "")
+				h.runUntil(10 * time.Second)
+				ask(h, "1:A")
+				h.runUntil(2 * time.Minute)
+				ask(h, "")
+				ask(h, "1:A")
+				h.runUntil(time.Hour)
+				h.wantSent(a)
+				ask(h, "")
+				ask(h, "1:B")
+				h.runUntil(2 * time.Hour)
+				h.wantRequests("", "1:B")
+			})
+			t.Run("the owner answered a request without a known ID", func(t *testing.T) {
+				h := newHarness(t, phone("A"))
+				h.set("a1", "working")
+				h.n.HandleAutomations(nil)
+				ask(h, "")
+				h.runUntil(10 * time.Second)
+				h.n.ResetAgent("a1", "1:A")
+				ask(h, "1:A") // a list from before the answer
+				ask(h, "1:B")
+				h.runUntil(time.Hour)
+				h.wantSent(a, at(15*time.Second, true))
+				h.wantRequests("", "1:B")
+			})
+		})
+	}
+}
+
+// An answer cancels only the pushes that it makes old.
+func TestAnswerKeepsADonePush(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.set("a1", "working")
+	h.ask("a1", "1:A")
+	h.runUntil(10 * time.Second)
+	h.requests["a1"] = ""
+	h.set("a1", "working")
+	h.set("a1", "done")
+	h.runUntil(12 * time.Second)
+	h.n.ResetAgent("a1", "1:A")
+	h.runUntil(time.Hour)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"},
+		sentPush{at: 18 * time.Second, device: "A", agent: "a1", kind: "done", silent: true},
+	)
+}
+
 func TestResetAgentCancelsPendingPush(t *testing.T) {
 	h := newHarness(t, phone("A"))
 	h.set("a1", "working")
 	h.set("a1", "waiting")
 	h.runUntil(2 * time.Second)
-	h.n.ResetAgent("a1")
+	h.n.ResetAgent("a1", "")
 	h.runUntil(time.Minute)
 	h.wantSent()
 }
@@ -842,7 +1047,7 @@ func TestActiveDeviceKeepsOtherDevicesQuiet(t *testing.T) {
 	for name, stop := range map[string]func(*harness){
 		"not for a new status":        func(h *harness) { h.set("a1", "working") },
 		"not after the agent is gone": func(h *harness) { h.drop("a1") },
-		"not after the owner acted":   func(h *harness) { h.n.ResetAgent("a1") },
+		"not after the owner acted":   func(h *harness) { h.n.ResetAgent("a1", "") },
 		"not after the app showed the event": func(h *harness) {
 			h.n.SetDeviceActive("B", true)
 			h.n.SetDeviceActive("B", false)
@@ -1094,7 +1299,7 @@ func TestWaitingPushAfterTheOwnerLeavesTheMac(t *testing.T) {
 	for name, stop := range map[string]func(*harness){
 		"not for a new status":        func(h *harness) { h.set("a1", "working") },
 		"not after the agent is gone": func(h *harness) { h.drop("a1") },
-		"not after the owner acted":   func(h *harness) { h.n.ResetAgent("a1") },
+		"not after the owner acted":   func(h *harness) { h.n.ResetAgent("a1", "") },
 		"not after the app showed the event": func(h *harness) {
 			h.n.SetDeviceActive("A", true)
 			h.n.SetDeviceActive("A", false)
@@ -1572,6 +1777,9 @@ func TestDetailFetchedOnlyWhenPushGoesOut(t *testing.T) {
 	t.Run("checkMissed discards stale detail when OpenRequestID changes mid-fetch", func(t *testing.T) {
 		h := newHarness(t, atMacPhone("A"))
 		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+			if ag.OpenRequestID != "1:r-old" {
+				return Detail{}
+			}
 			h.n.HandleAgents([]protocol.Agent{{
 				Agent: "a1", Project: "rekku", Branch: "feat",
 				Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
@@ -1769,7 +1977,7 @@ func TestResetAgentCancelsAutomationChatPush(t *testing.T) {
 			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
 		})
 		h.runUntil(2 * time.Second)
-		h.n.ResetAgent("chat-1")
+		h.n.ResetAgent("chat-1", "")
 		h.runUntil(time.Minute)
 		h.wantSent()
 	})
@@ -1781,7 +1989,7 @@ func TestResetAgentCancelsAutomationChatPush(t *testing.T) {
 			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
 		})
 		h.runUntil(10 * time.Second)
-		h.n.ResetAgent("chat-1")
+		h.n.ResetAgent("chat-1", "")
 		h.away = true
 		h.runUntil(time.Minute)
 		h.wantSent()
@@ -1795,7 +2003,7 @@ func TestResetAgentCancelsAutomationChatPush(t *testing.T) {
 			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
 		})
 		h.runUntil(10 * time.Second)
-		h.n.ResetAgent("chat-1")
+		h.n.ResetAgent("chat-1", "")
 		h.sendErr["A"] = nil
 		h.runUntil(2 * time.Minute)
 		h.wantSent()
@@ -1809,7 +2017,7 @@ func TestResetAgentCancelsAutomationChatPush(t *testing.T) {
 			{Automation: "a2", Run: "r2", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
 		})
 		h.runUntil(20 * time.Second)
-		h.n.ResetAgent("chat-1")
+		h.n.ResetAgent("chat-1", "")
 		h.disconnect("A")
 		h.runUntil(time.Minute)
 		h.wantSent()
@@ -1828,7 +2036,7 @@ func TestResetAgentCancelsAutomationChatPush(t *testing.T) {
 		h.runUntil(10 * time.Second)
 		h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"})
 
-		h.n.ResetAgent("chat-1")
+		h.n.ResetAgent("chat-1", "")
 		h.n.HandleAutomations(working)
 		h.runUntil(15 * time.Second)
 		h.n.HandleAutomations(asks)
