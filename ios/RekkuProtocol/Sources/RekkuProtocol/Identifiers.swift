@@ -41,6 +41,12 @@ public struct AttemptID: StringValue {
   public init(rawValue: String) { self.rawValue = rawValue }
 }
 
+/// The ID of a past chat in the history of Chasm. An open chat has one too, beside its `AgentID`.
+public struct PastChatID: StringValue {
+  public let rawValue: String
+  public init(rawValue: String) { self.rawValue = rawValue }
+}
+
 /// The ID of a chat item.
 public struct ItemID: StringValue {
   public let rawValue: String

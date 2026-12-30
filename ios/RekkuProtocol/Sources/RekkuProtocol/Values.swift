@@ -617,6 +617,53 @@ public enum DiffState: StringValue {
   }
 }
 
+/// Where a found chat is. The app shows an unknown value like `past`.
+public enum PastChatState: StringValue {
+  /// In the agent list, archived, or only in the history.
+  case open, archived, past
+  case unknown(String)
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "open": self = .open
+    case "archived": self = .archived
+    case "past": self = .past
+    default: self = .unknown(rawValue)
+    }
+  }
+
+  public var rawValue: String {
+    switch self {
+    case .open: "open"
+    case .archived: "archived"
+    case .past: "past"
+    case .unknown(let value): value
+    }
+  }
+}
+
+/// Who wrote the message of a search result.
+public enum SnippetAuthor: StringValue {
+  case prompt, reply
+  case unknown(String)
+
+  public init(rawValue: String) {
+    switch rawValue {
+    case "prompt": self = .prompt
+    case "reply": self = .reply
+    default: self = .unknown(rawValue)
+    }
+  }
+
+  public var rawValue: String {
+    switch self {
+    case .prompt: "prompt"
+    case .reply: "reply"
+    case .unknown(let value): value
+    }
+  }
+}
+
 /// The media type of an image.
 public enum ImageType: StringValue {
   case jpeg, png, gif, webp
@@ -663,4 +710,6 @@ public struct ErrorCode: StringValue {
   public static let rejected = ErrorCode(rawValue: "rejected")
   /// The draft or the edit changed elsewhere since the `rev` that the phone gave.
   public static let draftConflict = ErrorCode(rawValue: "draft_conflict")
+  /// The history of Chasm does not have the past chat.
+  public static let unknownChat = ErrorCode(rawValue: "unknown_chat")
 }

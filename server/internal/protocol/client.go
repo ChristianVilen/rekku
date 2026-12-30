@@ -21,6 +21,9 @@ type CloseChat struct {
 
 type LoadOlder struct {
 	ID int64 `json:"id"`
+	// Until is the Pos that the loaded items must reach. The server can stop
+	// before it, and the phone then asks again.
+	Until *int64 `json:"until,omitempty"`
 }
 
 type OpenItem struct {
@@ -286,6 +289,69 @@ type LiveActivityConfig struct {
 	// does not report it (an older app).
 	PanelShown *bool `json:"panelShown,omitempty"`
 }
+
+// Search searches the past chats of all profiles. An empty Query gives the
+// latest ones.
+type Search struct {
+	ID    int64  `json:"id"`
+	Query string `json:"query"`
+}
+
+// LoadHistory reads the messages of a past chat before the Pos in Before, or
+// its newest ones. Until is a Pos that the messages must reach. The server can
+// stop before it, and the phone then asks again.
+type LoadHistory struct {
+	ID     int64  `json:"id"`
+	Chat   string `json:"chat"`
+	Before *int64 `json:"before,omitempty"`
+	Until  *int64 `json:"until,omitempty"`
+}
+
+// LoadPrompts lists the owner's prompts before the Pos in Before, or the newest
+// ones.
+type LoadPrompts struct {
+	ID     int64  `json:"id"`
+	Agent  string `json:"agent"`
+	Before *int64 `json:"before,omitempty"`
+}
+
+// FindMessage finds the chat item of a message of a past chat. Chat is the past
+// chat, Message and Find are those of the Snippet.
+type FindMessage struct {
+	ID      int64    `json:"id"`
+	Agent   string   `json:"agent"`
+	Chat    string   `json:"chat"`
+	Message int64    `json:"message"`
+	Find    []string `json:"find,omitempty"`
+}
+
+// RestoreChat brings an archived agent back to the list.
+type RestoreChat struct {
+	ID     int64  `json:"id"`
+	Action string `json:"action"`
+	Agent  string `json:"agent"`
+}
+
+// ContinueChat opens a past chat as a new agent, in the folder where it ran.
+type ContinueChat struct {
+	ID     int64  `json:"id"`
+	Action string `json:"action"`
+	Chat   string `json:"chat"`
+}
+
+func (Search) messageType() string       { return "search" }
+func (LoadHistory) messageType() string  { return "loadHistory" }
+func (LoadPrompts) messageType() string  { return "loadPrompts" }
+func (FindMessage) messageType() string  { return "findMessage" }
+func (RestoreChat) messageType() string  { return "restoreChat" }
+func (ContinueChat) messageType() string { return "continueChat" }
+
+func (Search) clientMessage()       {}
+func (LoadHistory) clientMessage()  {}
+func (LoadPrompts) clientMessage()  {}
+func (FindMessage) clientMessage()  {}
+func (RestoreChat) clientMessage()  {}
+func (ContinueChat) clientMessage() {}
 
 func (Hello) messageType() string              { return "hello" }
 func (OpenChat) messageType() string           { return "openChat" }

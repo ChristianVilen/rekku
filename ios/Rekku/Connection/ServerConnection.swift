@@ -309,7 +309,8 @@ final class ServerConnection {
       )
       // An error that answers no request means that the server cannot follow the open chat.
       if let chat { fail(chat, message: error.message) }
-    case .welcome, .ok, .itemDetail, .preview, .changes, .diff, .models, .unknown:
+    case .welcome, .ok, .itemDetail, .preview, .changes, .diff, .models, .searchResults, .history,
+      .prompts, .found, .unknown:
       break
     }
   }

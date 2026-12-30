@@ -39,7 +39,13 @@ public struct CloseChat: Codable, Equatable, Sendable {
 /// Ask for the items before the oldest item that the phone has.
 public struct LoadOlder: Codable, Equatable, Sendable {
   public var id: Int
-  public init(id: Int) { self.id = id }
+  /// The `pos` that the loaded items must reach. The server can stop before it. Then ask again.
+  public var until: Int?
+
+  public init(id: Int, until: Int? = nil) {
+    self.id = id
+    self.until = until
+  }
 }
 
 /// Ask for the full content of one item of the open chat.
@@ -658,6 +664,12 @@ public enum ClientMessage: Equatable, Sendable {
   case saveDraft(SaveDraft)
   case finishEdit(FinishEdit)
   case cancelEdit(CancelEdit)
+  case search(Search)
+  case loadHistory(LoadHistory)
+  case loadPrompts(LoadPrompts)
+  case findMessage(FindMessage)
+  case restoreChat(RestoreChat)
+  case continueChat(ContinueChat)
 }
 
 extension ClientMessage: Codable {
@@ -704,6 +716,12 @@ extension ClientMessage: Codable {
     case "saveDraft": self = .saveDraft(try SaveDraft(from: decoder))
     case "finishEdit": self = .finishEdit(try FinishEdit(from: decoder))
     case "cancelEdit": self = .cancelEdit(try CancelEdit(from: decoder))
+    case "search": self = .search(try Search(from: decoder))
+    case "loadHistory": self = .loadHistory(try LoadHistory(from: decoder))
+    case "loadPrompts": self = .loadPrompts(try LoadPrompts(from: decoder))
+    case "findMessage": self = .findMessage(try FindMessage(from: decoder))
+    case "restoreChat": self = .restoreChat(try RestoreChat(from: decoder))
+    case "continueChat": self = .continueChat(try ContinueChat(from: decoder))
     default:
       throw DecodingError.dataCorruptedError(
         forKey: .type, in: container, debugDescription: "Unknown type \(type)")
@@ -817,6 +835,24 @@ extension ClientMessage: Codable {
       try m.encode(to: encoder)
     case .cancelEdit(let m):
       try container.encode("cancelEdit", forKey: .type)
+      try m.encode(to: encoder)
+    case .search(let m):
+      try container.encode("search", forKey: .type)
+      try m.encode(to: encoder)
+    case .loadHistory(let m):
+      try container.encode("loadHistory", forKey: .type)
+      try m.encode(to: encoder)
+    case .loadPrompts(let m):
+      try container.encode("loadPrompts", forKey: .type)
+      try m.encode(to: encoder)
+    case .findMessage(let m):
+      try container.encode("findMessage", forKey: .type)
+      try m.encode(to: encoder)
+    case .restoreChat(let m):
+      try container.encode("restoreChat", forKey: .type)
+      try m.encode(to: encoder)
+    case .continueChat(let m):
+      try container.encode("continueChat", forKey: .type)
       try m.encode(to: encoder)
     }
   }

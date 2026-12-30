@@ -4,6 +4,8 @@ type Welcome struct {
 	Protocol int    `json:"protocol"`
 	Server   string `json:"server"`
 	Hostname string `json:"hostname"`
+	// Features names the parts that a server of an older version does not have.
+	Features []string `json:"features,omitempty"`
 }
 
 type Chasm struct {
@@ -379,6 +381,75 @@ type OK struct {
 	Re int64 `json:"re"`
 	// Rev is the new revision after saveDraft.
 	Rev *int `json:"rev,omitempty"`
+	// Agent is the agent of the chat after continueChat.
+	Agent string `json:"agent,omitempty"`
+}
+
+// SearchResults answers Search, best result first, or the latest first for an
+// empty query. Indexing means that Chasm still reads old chats, so the same
+// search can find more later.
+type SearchResults struct {
+	Re       int64          `json:"re"`
+	Results  []SearchResult `json:"results"`
+	Indexing bool           `json:"indexing,omitempty"`
+}
+
+type SearchResult struct {
+	// Chat is opaque for the phone.
+	Chat  string    `json:"chat"`
+	Kind  AgentKind `json:"kind"`
+	Title string    `json:"title"`
+	// TitleMatches are the UTF-8 byte offsets [start, end) of the found text in Title.
+	TitleMatches [][2]int      `json:"titleMatches,omitempty"`
+	At           int64         `json:"at"`
+	Place        string        `json:"place,omitempty"`
+	Profile      *Profile      `json:"profile,omitempty"`
+	State        PastChatState `json:"state"`
+	// Agent is empty for PastChatPast.
+	Agent       string   `json:"agent,omitempty"`
+	CanContinue bool     `json:"canContinue,omitempty"`
+	Snippet     *Snippet `json:"snippet,omitempty"`
+}
+
+type Snippet struct {
+	Text string `json:"text"`
+	// Matches are the UTF-8 byte offsets [start, end) of the found text in Text.
+	Matches [][2]int      `json:"matches,omitempty"`
+	By      SnippetAuthor `json:"by"`
+	// Message is the Pos of the message in History.
+	Message *int64 `json:"message,omitempty"`
+	// Find goes back in FindMessage.
+	Find []string `json:"find,omitempty"`
+}
+
+// History has messages of a past chat, oldest first. The ID of an item is its
+// Pos as text.
+type History struct {
+	Re    int64  `json:"re"`
+	Items []Item `json:"items"`
+	Older bool   `json:"older"`
+}
+
+// Prompts has the owner's prompts of a chat, oldest first.
+type Prompts struct {
+	Re      int64        `json:"re"`
+	Prompts []SentPrompt `json:"prompts"`
+	Older   bool         `json:"older"`
+}
+
+// SentPrompt has the start of a prompt. Item and Pos are those of its chat item.
+type SentPrompt struct {
+	Item   string  `json:"item"`
+	Pos    int64   `json:"pos"`
+	At     int64   `json:"at"`
+	Text   string  `json:"text"`
+	Images []Image `json:"images,omitempty"`
+}
+
+type Found struct {
+	Re   int64  `json:"re"`
+	Item string `json:"item"`
+	Pos  int64  `json:"pos"`
 }
 
 // Error carries a pointer Re because 0 is a valid request ID.
@@ -428,6 +499,16 @@ func (Preview) messageType() string     { return "preview" }
 func (Awake) messageType() string       { return "awake" }
 func (OK) messageType() string          { return "ok" }
 func (Error) messageType() string       { return "error" }
+
+func (SearchResults) messageType() string { return "searchResults" }
+func (History) messageType() string       { return "history" }
+func (Prompts) messageType() string       { return "prompts" }
+func (Found) messageType() string         { return "found" }
+
+func (SearchResults) serverMessage() {}
+func (History) serverMessage()       {}
+func (Prompts) serverMessage()       {}
+func (Found) serverMessage()         {}
 
 func (Welcome) serverMessage()     {}
 func (Chasm) serverMessage()       {}

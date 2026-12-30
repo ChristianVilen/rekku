@@ -136,6 +136,26 @@ struct Fixture: Sendable, CustomTestStringConvertible {
     Fixture("chat_state_queue", ServerMessage.self),
     Fixture("compose", ServerMessage.self),
     Fixture("compose_empty", ServerMessage.self),
+    Fixture("search", ClientMessage.self),
+    Fixture("search_latest", ClientMessage.self),
+    Fixture("load_history", ClientMessage.self),
+    Fixture("load_history_until", ClientMessage.self),
+    Fixture("load_prompts", ClientMessage.self),
+    Fixture("load_prompts_before", ClientMessage.self),
+    Fixture("find_message", ClientMessage.self),
+    Fixture("load_older_until", ClientMessage.self),
+    Fixture("restore_chat", ClientMessage.self),
+    Fixture("continue_chat", ClientMessage.self),
+    Fixture("welcome_features", ServerMessage.self),
+    Fixture("search_results", ServerMessage.self),
+    Fixture("search_results_empty", ServerMessage.self),
+    Fixture("history", ServerMessage.self),
+    Fixture("prompts", ServerMessage.self),
+    Fixture("prompts_empty", ServerMessage.self),
+    Fixture("found", ServerMessage.self),
+    Fixture("ok_agent", ServerMessage.self),
+    Fixture("error_unknown_chat", ServerMessage.self),
+    Fixture("error_unknown_item", ServerMessage.self),
     Fixture("pair_request", PairRequest.self),
     Fixture("pair_response", PairResponse.self),
     Fixture("pair_error", PairError.self),
@@ -173,7 +193,8 @@ struct Fixture: Sendable, CustomTestStringConvertible {
   /// the server.
   @Test(arguments: [
     ("error", ErrorCode.outdated), ("error_chasm_unavailable", .chasmUnavailable),
-    ("error_draft_conflict", .draftConflict),
+    ("error_draft_conflict", .draftConflict), ("error_unknown_chat", .unknownChat),
+    ("error_unknown_item", .unknownItem),
   ])
   func `Fixture has the error code of the package`(name: String, code: ErrorCode) throws {
     let error = try JSONDecoder().decode(ServerError.self, from: loadFixture(name))

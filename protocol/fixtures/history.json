@@ -1,0 +1,32 @@
+{
+  "type": "history",
+  "re": 63,
+  "items": [
+    {
+      "id": "117748531200000001",
+      "pos": 117748531200000001,
+      "at": 1796700000,
+      "kind": "prompt",
+      "state": "complete",
+      "text": "Compare the harvest of the last two years."
+    },
+    {
+      "id": "117748531200000002",
+      "pos": 117748531200000002,
+      "at": 1796700000,
+      "kind": "tool",
+      "state": "complete",
+      "text": "Read harvest.csv"
+    },
+    {
+      "id": "117748531200000003",
+      "pos": 117748531200000003,
+      "at": 1796700000,
+      "kind": "reply",
+      "state": "complete",
+      "text": "The second year has more apples.",
+      "cut": true
+    }
+  ],
+  "older": true
+}

@@ -151,6 +151,27 @@ var fixtureCases = map[string]func(data []byte) ([]byte, error){
 	"compose":                 roundTripServer,
 	"compose_empty":           roundTripServer,
 
+	"search":               roundTripClient,
+	"search_latest":        roundTripClient,
+	"load_history":         roundTripClient,
+	"load_history_until":   roundTripClient,
+	"load_prompts":         roundTripClient,
+	"load_prompts_before":  roundTripClient,
+	"find_message":         roundTripClient,
+	"load_older_until":     roundTripClient,
+	"restore_chat":         roundTripClient,
+	"continue_chat":        roundTripClient,
+	"welcome_features":     roundTripServer,
+	"search_results":       roundTripServer,
+	"search_results_empty": roundTripServer,
+	"history":              roundTripServer,
+	"prompts":              roundTripServer,
+	"prompts_empty":        roundTripServer,
+	"found":                roundTripServer,
+	"ok_agent":             roundTripServer,
+	"error_unknown_chat":   roundTripServer,
+	"error_unknown_item":   roundTripServer,
+
 	"pair_request":  roundTripPlain[PairRequest],
 	"pair_response": roundTripPlain[PairResponse],
 	"pair_error":    roundTripPlain[HTTPError],
@@ -498,6 +519,69 @@ func TestDecodeSettings(t *testing.T) {
 	}
 }
 
+// The round trip compares numbers as floats, which cannot see an error in the
+// last digits of a message ID.
+func TestDecodeSearch(t *testing.T) {
+	const pastChat = "claude:9a4e2c70-3b1d-4e8f-a6c5-7d2f1e0b8c44"
+	before, until, untilPos, beforePos := int64(117748531200000004), int64(117748531200000001), int64(100), int64(100)
+	for fixture, want := range map[string]ClientMessage{
+		"search":              Search{ID: 60, Query: "harvest"},
+		"load_history_until":  LoadHistory{ID: 63, Chat: pastChat, Before: &before, Until: &until},
+		"load_prompts_before": LoadPrompts{ID: 65, Agent: "agent-orchard-1", Before: &beforePos},
+		"find_message": FindMessage{
+			ID: 66, Agent: "agent-orchard-1", Chat: "claude:5f0c1b1e-6f0a-4c55-9b51-0d7f3f0c9a11",
+			Message: 117760720896000003, Find: []string{"Sort the päron by harvest week"},
+		},
+		"load_older_until": LoadOlder{ID: 67, Until: &untilPos},
+		"restore_chat":     RestoreChat{ID: 68, Action: "01KD5F0A4N7R2VW9QXB6HTM3CE", Agent: "agent-orchard-9"},
+		"continue_chat":    ContinueChat{ID: 69, Action: "01KD5F1B5P8S3WX0RYC7JVN4DF", Chat: pastChat},
+	} {
+		msg, err := DecodeClient(readFixture(t, fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(msg, want) {
+			t.Errorf("%s = %+v, want %+v", fixture, msg, want)
+		}
+	}
+
+	results := decodeServer[SearchResults](t, "search_results")
+	message := int64(117760720896000003)
+	wantOpen := SearchResult{
+		Chat: "claude:5f0c1b1e-6f0a-4c55-9b51-0d7f3f0c9a11", Kind: KindClaude, Title: "Add the harvest report",
+		TitleMatches: [][2]int{{8, 15}}, At: 1796886808, Place: "orchard › main",
+		Profile: &Profile{Label: "Work", Color: "#4f8ef7"}, State: PastChatOpen, Agent: "agent-orchard-1",
+		Snippet: &Snippet{
+			Text: "Sort the päron by harvest week", Matches: [][2]int{{19, 26}}, By: ByPrompt,
+			Message: &message, Find: []string{"Sort the päron by harvest week"},
+		},
+	}
+	if !results.Indexing || !reflect.DeepEqual(results.Results[0], wantOpen) {
+		t.Errorf("results = %+v, want %+v first", results, wantOpen)
+	}
+	if got := results.Results[1]; got.State != PastChatArchived || got.Snippet.By != ByReply {
+		t.Errorf("archived = %+v", got)
+	}
+	if got := results.Results[2]; got.State != PastChatPast || !got.CanContinue {
+		t.Errorf("past = %+v", got)
+	}
+
+	items := decodeServer[History](t, "history").Items
+	if got := items[2].Pos; got != 117748531200000003 {
+		t.Errorf("pos = %d", got)
+	}
+	prompts := decodeServer[Prompts](t, "prompts")
+	if want := (SentPrompt{Item: "item-100", Pos: 100, At: 1796886000, Text: "Add a harvest report."}); !prompts.Older || !reflect.DeepEqual(prompts.Prompts[0], want) {
+		t.Errorf("prompts = %+v, want %+v first", prompts, want)
+	}
+	if got, want := decodeServer[Found](t, "found"), (Found{Re: 66, Item: "item-100", Pos: 100}); got != want {
+		t.Errorf("found = %+v, want %+v", got, want)
+	}
+	if got := decodeServer[Welcome](t, "welcome_features").Features; !reflect.DeepEqual(got, []string{FeatureSearch}) {
+		t.Errorf("features = %q", got)
+	}
+}
+
 func TestCodeOfAnUnknownImage(t *testing.T) {
 	var body HTTPError
 	if err := json.Unmarshal(readFixture(t, "image_error"), &body); err != nil {
@@ -537,6 +621,8 @@ func TestErrorCodesOfTheFixtures(t *testing.T) {
 		"error":                   ErrorOutdated,
 		"error_chasm_unavailable": ErrorChasmUnavailable,
 		"error_draft_conflict":    ErrorDraftConflict,
+		"error_unknown_chat":      ErrorUnknownChat,
+		"error_unknown_item":      ErrorUnknownItem,
 	} {
 		if got := decodeServer[Error](t, fixture).Code; got != want {
 			t.Errorf("%s: code = %q, want %q", fixture, got, want)
@@ -634,6 +720,31 @@ func TestOptionalFieldsAbsent(t *testing.T) {
 			Agents{Agents: []Agent{{Agent: "a", Project: "p", Worktree: "w", Status: AgentWaiting, Kind: KindClaude, UsageLimit: &UsageLimit{}}}},
 			`{"type":"agents","agents":[{"agent":"a","project":"p","worktree":"w","status":"waiting","kind":"claude","usageLimit":{}}]}`,
 		},
+		"welcome": {
+			Welcome{Protocol: 2, Server: "s", Hostname: "h"},
+			`{"type":"welcome","protocol":2,"server":"s","hostname":"h"}`,
+		},
+		"load older": {LoadOlder{ID: 1}, `{"type":"loadOlder","id":1}`},
+		"load history": {
+			LoadHistory{ID: 1, Chat: "c"},
+			`{"type":"loadHistory","id":1,"chat":"c"}`,
+		},
+		"load prompts": {
+			LoadPrompts{ID: 1, Agent: "a"},
+			`{"type":"loadPrompts","id":1,"agent":"a"}`,
+		},
+		"find message": {
+			FindMessage{ID: 1, Agent: "a", Chat: "c", Message: 2},
+			`{"type":"findMessage","id":1,"agent":"a","chat":"c","message":2}`,
+		},
+		"search result": {
+			SearchResults{Re: 1, Results: []SearchResult{{Chat: "c", Kind: KindClaude, State: PastChatPast, Snippet: &Snippet{Text: "s", By: ByReply}}}},
+			`{"type":"searchResults","re":1,"results":[{"chat":"c","kind":"claude","title":"","at":0,"state":"past","snippet":{"text":"s","by":"reply"}}]}`,
+		},
+		"sent prompt": {
+			Prompts{Re: 1, Prompts: []SentPrompt{{Item: "i"}}},
+			`{"type":"prompts","re":1,"prompts":[{"item":"i","pos":0,"at":0,"text":""}],"older":false}`,
+		},
 		"tool image": {
 			ChatUpdate{Agent: "a", Items: []Item{{ID: "i", Kind: ItemTool, State: StateComplete, Images: []Image{{Image: "abc", Width: 10, Height: 20}}}}},
 			`{"type":"chatUpdate","agent":"a","items":[{"id":"i","pos":0,"at":0,"kind":"tool","state":"complete","text":"","images":[{"image":"abc","width":10,"height":20}]}]}`,
@@ -669,6 +780,8 @@ func TestEmptyArraysEncodeAsArrays(t *testing.T) {
 		"answers":     Answer{},
 		"labels":      Answer{Answers: []QuestionAnswer{{}}},
 		"options":     ChatState{Requests: []Request{{Questions: []Question{{}}}}},
+		"results":     SearchResults{},
+		"prompts":     Prompts{},
 	}
 	for key, msg := range cases {
 		out, err := Encode(msg)
@@ -679,7 +792,7 @@ func TestEmptyArraysEncodeAsArrays(t *testing.T) {
 			t.Errorf("%s: got %s", key, out)
 		}
 	}
-	for _, msg := range []Message{ChatOlder{}, ChatUpdate{}} {
+	for _, msg := range []Message{ChatOlder{}, ChatUpdate{}, History{}} {
 		out, err := Encode(msg)
 		if err != nil {
 			t.Fatal(err)

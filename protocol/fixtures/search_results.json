@@ -1,0 +1,63 @@
+{
+  "type": "searchResults",
+  "re": 60,
+  "results": [
+    {
+      "chat": "claude:5f0c1b1e-6f0a-4c55-9b51-0d7f3f0c9a11",
+      "kind": "claude",
+      "title": "Add the harvest report",
+      "titleMatches": [
+        [8, 15]
+      ],
+      "at": 1796886808,
+      "place": "orchard › main",
+      "profile": {
+        "label": "Work",
+        "color": "#4f8ef7"
+      },
+      "state": "open",
+      "agent": "agent-orchard-1",
+      "snippet": {
+        "text": "Sort the päron by harvest week",
+        "matches": [
+          [19, 26]
+        ],
+        "by": "prompt",
+        "message": 117760720896000003,
+        "find": [
+          "Sort the päron by harvest week"
+        ]
+      }
+    },
+    {
+      "chat": "agy:0c9d6a52-1f8e-4d0b-8a43-2b6f7e5d4c33",
+      "kind": "agy",
+      "title": "Plan the picking",
+      "at": 1796800000,
+      "place": "orchard › picking",
+      "state": "archived",
+      "agent": "agent-orchard-9",
+      "snippet": {
+        "text": "The harvest starts in week 34.",
+        "matches": [
+          [4, 11]
+        ],
+        "by": "reply",
+        "message": 117755084800000001
+      }
+    },
+    {
+      "chat": "claude:9a4e2c70-3b1d-4e8f-a6c5-7d2f1e0b8c44",
+      "kind": "claude",
+      "title": "Compare the harvest years",
+      "titleMatches": [
+        [12, 19]
+      ],
+      "at": 1796700000,
+      "place": "~/notes/harvest",
+      "state": "past",
+      "canContinue": true
+    }
+  ],
+  "indexing": true
+}

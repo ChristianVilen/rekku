@@ -123,6 +123,24 @@ func (m Models) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(m))
 }
 
+func (r SearchResults) MarshalJSON() ([]byte, error) {
+	type plain SearchResults
+	r.Results = orEmpty(r.Results)
+	return json.Marshal(plain(r))
+}
+
+func (h History) MarshalJSON() ([]byte, error) {
+	type plain History
+	h.Items = orEmpty(h.Items)
+	return json.Marshal(plain(h))
+}
+
+func (p Prompts) MarshalJSON() ([]byte, error) {
+	type plain Prompts
+	p.Prompts = orEmpty(p.Prompts)
+	return json.Marshal(plain(p))
+}
+
 func (p PanelState) MarshalJSON() ([]byte, error) {
 	type plain PanelState
 	p.Rows = orEmpty(p.Rows)
@@ -243,6 +261,18 @@ func DecodeClient(data []byte) (ClientMessage, error) {
 		return decodeInto[FinishEdit](data)
 	case "cancelEdit":
 		return decodeInto[CancelEdit](data)
+	case "search":
+		return decodeInto[Search](data)
+	case "loadHistory":
+		return decodeInto[LoadHistory](data)
+	case "loadPrompts":
+		return decodeInto[LoadPrompts](data)
+	case "findMessage":
+		return decodeInto[FindMessage](data)
+	case "restoreChat":
+		return decodeInto[RestoreChat](data)
+	case "continueChat":
+		return decodeInto[ContinueChat](data)
 	}
 	return nil, fmt.Errorf("%w: %q", ErrUnknownType, typ)
 }
@@ -293,6 +323,14 @@ func DecodeServer(data []byte) (ServerMessage, error) {
 		return decodeInto[Settings](data)
 	case "models":
 		return decodeInto[Models](data)
+	case "searchResults":
+		return decodeInto[SearchResults](data)
+	case "history":
+		return decodeInto[History](data)
+	case "prompts":
+		return decodeInto[Prompts](data)
+	case "found":
+		return decodeInto[Found](data)
 	case "awake":
 		return decodeInto[Awake](data)
 	case "ok":

@@ -295,6 +295,18 @@
         run(request.action, id: request.id, request, mac.finishEdit)
       case .cancelEdit(let request):
         run(request.action, id: request.id, request, mac.cancelEdit)
+      case .search(let request):
+        refuseSearch(request.id)
+      case .loadHistory(let request):
+        refuseSearch(request.id)
+      case .loadPrompts(let request):
+        refuseSearch(request.id)
+      case .findMessage(let request):
+        refuseSearch(request.id)
+      case .restoreChat(let request):
+        refuseSearch(request.id)
+      case .continueChat(let request):
+        refuseSearch(request.id)
       }
     }
 
@@ -343,6 +355,11 @@
 
     private func refuse(_ id: Int, _ code: ErrorCode, _ message: String) {
       push(.error(ServerError(re: id, code: code, message: message)))
+    }
+
+    /// The welcome message of the demo Mac does not have the feature `search`.
+    private func refuseSearch(_ id: Int) {
+      refuse(id, .badMessage, "The demo Mac has no search.")
     }
 
     /// Sends the message that a request asks for, and then `ok`.

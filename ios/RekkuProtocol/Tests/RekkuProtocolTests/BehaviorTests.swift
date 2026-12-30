@@ -72,6 +72,10 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
       #"{"type":"automations","automations":[{"automation":"a","name":"n","project":"p","kind":"x1","summary":"s"}]}"#,
       1
     ),
+    (
+      #"{"type":"searchResults","re":1,"results":[{"chat":"c","kind":"x1","title":"t","at":1,"state":"x2","snippet":{"text":"t","by":"x3"}}]}"#,
+      3
+    ),
   ])
   func `Unknown values decode as unknown and keep their raw values`(json: String, count: Int)
     throws
@@ -155,6 +159,39 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     #expect(tasks.map(\.canStop) == [true, true, false])
     #expect(tasks.first?.sinceDate == Date(timeIntervalSince1970: 1_796_886_000))
     #expect(tasks.last?.sinceDate == nil)
+  }
+
+  /// The app sends the chat, the message, and the texts of a result back to find the message.
+  @Test func `A search result has what the search for its message needs`() throws {
+    let decoder = JSONDecoder()
+    guard
+      case .searchResults(let found) = try decoder.decode(
+        ServerMessage.self, from: loadFixture("search_results")),
+      case .findMessage(let request) = try decoder.decode(
+        ClientMessage.self, from: loadFixture("find_message"))
+    else {
+      Issue.record("Not the messages of a search")
+      return
+    }
+    #expect(found.indexing)
+    #expect(found.results.map(\.state) == [.open, .archived, .past])
+    #expect(found.results.map(\.canContinue) == [false, false, true])
+    let result = try #require(found.results.first)
+    #expect(result.titleMatches == [TextMatch(start: 8, end: 15)])
+    #expect(result.agent == request.agent)
+    #expect(result.chat == request.chat)
+    let snippet = try #require(result.snippet)
+    #expect(snippet.by == .prompt)
+    #expect(snippet.message == request.message)
+    #expect(request.message == 117_760_720_896_000_003)
+    #expect(snippet.find == request.find)
+  }
+
+  @Test func `A server without the list of features has no search`() throws {
+    let old = try JSONDecoder().decode(Welcome.self, from: loadFixture("welcome"))
+    #expect(!old.hasSearch)
+    let new = try JSONDecoder().decode(Welcome.self, from: loadFixture("welcome_features"))
+    #expect(new.hasSearch)
   }
 
   @Test func `Unknown error code decodes`() throws {
@@ -343,6 +380,24 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
 
     let usageLimit = try encodedObject(UsageLimit())
     #expect(usageLimit.isEmpty)
+
+    let welcome = try encodedObject(Welcome(server: "s", hostname: "h"))
+    #expect(Set(welcome.keys) == ["protocol", "server", "hostname"])
+
+    let ok = try encodedObject(Acknowledgement(re: 1))
+    #expect(Set(ok.keys) == ["re"])
+
+    let older = try encodedObject(ClientMessage.loadOlder(LoadOlder(id: 1)))
+    #expect(Set(older.keys) == ["type", "id"])
+
+    let history = try encodedObject(
+      ClientMessage.loadHistory(LoadHistory(id: 1, chat: PastChatID(rawValue: "c"))))
+    #expect(Set(history.keys) == ["type", "id", "chat"])
+
+    let result = try encodedObject(
+      SearchResult(
+        chat: PastChatID(rawValue: "c"), kind: .claude, title: "t", at: 1, state: .past))
+    #expect(Set(result.keys) == ["chat", "kind", "title", "at", "state"])
 
     let toolImage = try encodedObject(
       ChatImage(image: ImageID(rawValue: "abc"), width: 100, height: 200))

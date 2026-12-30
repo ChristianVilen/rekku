@@ -1,0 +1,10 @@
+{
+  "type": "findMessage",
+  "id": 66,
+  "agent": "agent-orchard-1",
+  "chat": "claude:5f0c1b1e-6f0a-4c55-9b51-0d7f3f0c9a11",
+  "message": 117760720896000003,
+  "find": [
+    "Sort the päron by harvest week"
+  ]
+}

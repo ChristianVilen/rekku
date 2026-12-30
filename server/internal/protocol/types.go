@@ -224,6 +224,27 @@ const (
 	RequestUnsupported RequestKind = "unsupported"
 )
 
+// FeatureSearch means that the server can search past chats and find the
+// prompts and messages of an open chat.
+const FeatureSearch = "search"
+
+type PastChatState string
+
+const (
+	// PastChatOpen means that the chat is in the agent list.
+	PastChatOpen     PastChatState = "open"
+	PastChatArchived PastChatState = "archived"
+	// PastChatPast means that the chat is only in the history of its program.
+	PastChatPast PastChatState = "past"
+)
+
+type SnippetAuthor string
+
+const (
+	ByPrompt SnippetAuthor = "prompt"
+	ByReply  SnippetAuthor = "reply"
+)
+
 type ErrorCode string
 
 const (
@@ -243,4 +264,6 @@ const (
 	// ErrorDraftConflict means that the draft or the edit changed elsewhere
 	// since the revision that the phone gave.
 	ErrorDraftConflict ErrorCode = "draft_conflict"
+	// ErrorUnknownChat means that Chasm's history does not have the past chat.
+	ErrorUnknownChat ErrorCode = "unknown_chat"
 )

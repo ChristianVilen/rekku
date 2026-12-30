@@ -5,16 +5,26 @@ public struct Welcome: Codable, Equatable, Sendable {
   public var protocolVersion: Int
   public var server: String
   public var hostname: String
+  /// The parts that a server of an older version does not have.
+  public var features: [String]?
 
-  public init(protocolVersion: Int = RekkuProtocol.version, server: String, hostname: String) {
+  public init(
+    protocolVersion: Int = RekkuProtocol.version, server: String, hostname: String,
+    features: [String]? = nil
+  ) {
     self.protocolVersion = protocolVersion
     self.server = server
     self.hostname = hostname
+    self.features = features
   }
+
+  /// `true` when the server takes `search`, `loadHistory`, `loadPrompts`, `findMessage`,
+  /// `restoreChat`, `continueChat`, and the `until` of `loadOlder`.
+  public var hasSearch: Bool { features?.contains("search") ?? false }
 
   private enum CodingKeys: String, CodingKey {
     case protocolVersion = "protocol"
-    case server, hostname
+    case server, hostname, features
   }
 }
 
@@ -121,10 +131,13 @@ public struct Acknowledgement: Codable, Equatable, Sendable {
   public var re: Int
   /// The new revision after `saveDraft`.
   public var rev: Int?
+  /// The agent of the chat after `continueChat`. `nil` when the server does not know it yet.
+  public var agent: AgentID?
 
-  public init(re: Int, rev: Int? = nil) {
+  public init(re: Int, rev: Int? = nil, agent: AgentID? = nil) {
     self.re = re
     self.rev = rev
+    self.agent = agent
   }
 }
 
@@ -168,6 +181,10 @@ public enum ServerMessage: Equatable, Sendable {
   case preview(PreviewAccess)
   case changes(Changes)
   case diff(FileDiff)
+  case searchResults(SearchResults)
+  case history(History)
+  case prompts(PromptList)
+  case found(FoundMessage)
   case awake(Awake)
   case ok(Acknowledgement)
   case error(ServerError)
@@ -202,6 +219,10 @@ extension ServerMessage: Codable {
     case "preview": self = .preview(try PreviewAccess(from: decoder))
     case "changes": self = .changes(try Changes(from: decoder))
     case "diff": self = .diff(try FileDiff(from: decoder))
+    case "searchResults": self = .searchResults(try SearchResults(from: decoder))
+    case "history": self = .history(try History(from: decoder))
+    case "prompts": self = .prompts(try PromptList(from: decoder))
+    case "found": self = .found(try FoundMessage(from: decoder))
     case "awake": self = .awake(try Awake(from: decoder))
     case "ok": self = .ok(try Acknowledgement(from: decoder))
     case "error": self = .error(try ServerError(from: decoder))
@@ -272,6 +293,18 @@ extension ServerMessage: Codable {
       try m.encode(to: encoder)
     case .diff(let m):
       try container.encode("diff", forKey: .type)
+      try m.encode(to: encoder)
+    case .searchResults(let m):
+      try container.encode("searchResults", forKey: .type)
+      try m.encode(to: encoder)
+    case .history(let m):
+      try container.encode("history", forKey: .type)
+      try m.encode(to: encoder)
+    case .prompts(let m):
+      try container.encode("prompts", forKey: .type)
+      try m.encode(to: encoder)
+    case .found(let m):
+      try container.encode("found", forKey: .type)
       try m.encode(to: encoder)
     case .awake(let m):
       try container.encode("awake", forKey: .type)
