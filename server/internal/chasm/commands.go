@@ -138,7 +138,8 @@ func Act(id string, action json.RawMessage) json.RawMessage {
 }
 
 // ActionOf converts an action message of the phone. liveState is the JSON of
-// the agent's live state, which only an answer and a resend or discard need.
+// the agent's live state, which only an answer, a resend or discard, and a text
+// with attachments need.
 func ActionOf(msg protocol.ClientMessage, liveState json.RawMessage) (json.RawMessage, error) {
 	p, err := newPending(msg)
 	if err != nil {
@@ -147,12 +148,17 @@ func ActionOf(msg protocol.ClientMessage, liveState json.RawMessage) (json.RawMe
 	if p.fromProject != nil {
 		return nil, errors.New("this action needs the path of its project")
 	}
-	if p.fromLive == nil {
+	if p.payload != nil {
 		return p.payload, nil
 	}
 	l := &live{}
 	if err := decode(liveState, l); err != nil {
 		return nil, err
+	}
+	if p.fromKept != nil {
+		kept := newKeptAttachments()
+		kept.keep(p.agent, l)
+		return p.fromKept(kept)
 	}
 	return p.fromLive(l)
 }

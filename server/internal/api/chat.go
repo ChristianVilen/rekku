@@ -11,7 +11,7 @@ import (
 
 const (
 	// maxPrompt is the most bytes of prompt text.
-	maxPrompt = 256 << 10
+	maxPrompt = chasm.MaxPromptText
 	// maxItemCount is the most items that openChat can ask for.
 	maxItemCount = 200
 	// maxRequests caps concurrent Chasm requests per WebSocket connection and across HTTP /v1/action calls.
@@ -137,11 +137,12 @@ func (c *conn) background(f func()) {
 }
 
 func (c *conn) act(id int64, agent, kind string, m protocol.ClientMessage) {
-	if err := c.hub.runAction(c.ctx, c.device, "ws", agent, kind, m); err != nil {
+	rev, err := c.hub.runAction(c.ctx, c.device, "ws", agent, kind, m)
+	if err != nil {
 		c.replyFailure(id, err)
 		return
 	}
-	c.replyOK(id)
+	c.send(protocol.OK{Re: id, Rev: rev})
 }
 
 func (c *conn) replyFailure(id int64, err error) {

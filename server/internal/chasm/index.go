@@ -45,6 +45,7 @@ type index struct {
 	phoneActions *recent[struct{}]
 	startedBy    *recent[string]
 	toolImages   *recent[toolImageRef]
+	attachments  *keptAttachments
 }
 
 type profileRow struct {
@@ -153,7 +154,7 @@ func newIndex(log *onceLog) *index {
 	x := &index{
 		log: log, workspace: newWorkspace(log), jobs: newJobs(log),
 		phoneActions: newRecent[struct{}](keptActions), startedBy: newRecent[string](keptActions),
-		toolImages: newRecent[toolImageRef](keptToolImages),
+		toolImages: newRecent[toolImageRef](keptToolImages), attachments: newKeptAttachments(),
 	}
 	x.clear()
 	return x

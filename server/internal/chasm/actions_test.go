@@ -3,6 +3,7 @@ package chasm
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,6 +75,16 @@ func TestActionPayloads(t *testing.T) {
 		{"mark automation seen", protocol.MarkAutomationSeen{Action: testAction, Run: testPrompt}, `{"MarkAutomationRunSeen":{"run":"` + testPrompt + `"}}`},
 		{"send now", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "sendNow"}, `{"SendQueuedNow":{` + session + `,"prompt":"` + testPrompt + `"}}`},
 		{"remove", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "remove"}, `{"RemoveQueued":{` + session + `,"prompt":"` + testPrompt + `"}}`},
+		{"edit", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "edit"}, `{"EditQueued":{` + session + `,"prompt":"` + testPrompt + `"}}`},
+		{"save the draft", protocol.SaveDraft{Action: testAction, Agent: testAgent, Rev: 4, Text: "a <b>"}, `{"SetDraft":{` + session + `,"text":"a <b>","base_rev":4}}`},
+		{"clear the draft", protocol.SaveDraft{Action: testAction, Agent: testAgent}, `{"SetDraft":{` + session + `,"text":"","base_rev":0}}`},
+		{
+			"save a draft with a new image", protocol.SaveDraft{Action: testAction, Agent: testAgent, Rev: 4, Images: []protocol.Image{testImage}},
+			`{"SetDraft":{` + session + `,"text":"","attachments":[` + testAttachment + `],"base_rev":4}}`,
+		},
+		{"save an edit", protocol.SaveDraft{Action: testAction, Agent: testAgent, Edit: testEdit, Rev: 1, Text: "x"}, `{"SetQueuedEdit":{` + session + `,"edit":"` + testEdit + `","text":"x","base_rev":1}}`},
+		{"finish an edit", protocol.FinishEdit{Action: testAction, Agent: testAgent, Edit: testEdit, Rev: 2, Text: "x"}, `{"SaveQueuedEdit":{` + session + `,"edit":"` + testEdit + `","text":"x","base_rev":2}}`},
+		{"cancel an edit", protocol.CancelEdit{Action: testAction, Agent: testAgent, Edit: testEdit}, `{"CancelQueuedEdit":{` + session + `,"edit":"` + testEdit + `"}}`},
 		{"resend", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "resend"}, `{"Resend":{` + session + `,"intent_id":"dispatch:x:2:` + testPrompt + `"}}`},
 		{"discard", protocol.QueuedChange{Action: testAction, Agent: testAgent, Prompt: testPrompt, Do: "discard"}, `{"Discard":{` + session + `,"intent_id":"dispatch:x:2:` + testPrompt + `"}}`},
 		{
@@ -95,6 +106,11 @@ func TestActionPayloads(t *testing.T) {
 			}
 			if p.fromLive != nil {
 				if p.payload, err = p.fromLive(state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if p.fromKept != nil {
+				if p.payload, err = p.fromKept(newKeptAttachments()); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -181,6 +197,18 @@ func TestBadActions(t *testing.T) {
 		protocol.StopTask{Action: testAction, Agent: testAgent, Task: "1:"},
 		protocol.StopTask{Action: testAction, Agent: testAgent, Task: "x:b12000003"},
 		protocol.MarkAutomationSeen{Action: testAction, Run: "not-a-ulid"},
+		protocol.SaveDraft{Action: "x", Agent: testAgent, Text: "x"},
+		protocol.SaveDraft{Action: testAction, Agent: testAgent, Text: "x", Rev: -1},
+		protocol.SaveDraft{Action: testAction, Agent: testAgent, Text: "x", Edit: "x"},
+		protocol.SaveDraft{Action: testAction, Agent: testAgent, Images: slices.Repeat([]protocol.Image{testImage}, 11)},
+		protocol.SaveDraft{Action: testAction, Agent: testAgent, Files: slices.Repeat([]string{testImage.Image}, 21)},
+		protocol.SaveDraft{Action: testAction, Agent: testAgent, Images: slices.Repeat([]protocol.Image{testImage}, 10), Files: slices.Repeat([]string{testImage.Image}, 11)},
+		protocol.SaveDraft{Action: testAction, Agent: testAgent, Files: []string{"/etc/passwd"}},
+		protocol.Prompt{Action: testAction, Agent: testAgent, Mode: "steer", Files: []string{"x"}},
+		protocol.FinishEdit{Action: testAction, Agent: testAgent, Text: "x"},
+		protocol.FinishEdit{Action: testAction, Agent: testAgent, Edit: testEdit, Text: "x", Rev: -1},
+		protocol.FinishEdit{Action: testAction, Agent: testAgent, Edit: testEdit, Text: " \n"},
+		protocol.CancelEdit{Action: testAction, Agent: testAgent, Edit: "x"},
 		protocol.OpenChat{},
 	} {
 		_, err := newPending(msg)
@@ -273,6 +301,44 @@ func TestRejectionsOfASetting(t *testing.T) {
 		if got := p.rejection(parse(t, tt.reason)); *got != tt.want {
 			t.Errorf("%T: %s gives %+v, want %+v", tt.msg, tt.reason, *got, tt.want)
 		}
+	}
+}
+
+func TestRejectionsOfADraft(t *testing.T) {
+	const conflict = `{"DraftConflict":{"current":{"rev":3}}}`
+	for _, tt := range []struct {
+		msg    protocol.ClientMessage
+		reason string
+		want   Error
+	}{
+		{protocol.SaveDraft{Action: testAction}, conflict, Error{Code: protocol.ErrorDraftConflict, Message: "The draft changed on the Mac."}},
+		{protocol.SaveDraft{Action: testAction, Edit: testEdit}, conflict, Error{Code: protocol.ErrorDraftConflict, Message: "This edit changed on the Mac."}},
+		{protocol.FinishEdit{Action: testAction, Edit: testEdit, Text: "x"}, conflict, Error{Code: protocol.ErrorDraftConflict, Message: "This edit changed on the Mac."}},
+		{protocol.FinishEdit{Action: testAction, Edit: testEdit, Text: "x"}, `{"NotFound":{}}`, Error{Code: protocol.ErrorOutdated, Message: "This is not there any more."}},
+		{protocol.CancelEdit{Action: testAction, Edit: testEdit}, `{"NotFound":{}}`, Error{Code: protocol.ErrorOutdated, Message: "This is not there any more."}},
+		{protocol.QueuedChange{Action: testAction, Prompt: testPrompt, Do: "edit"}, `{"Unsupported":{}}`, Error{Code: protocol.ErrorRejected, Message: "The Mac cannot edit this prompt."}},
+	} {
+		p, err := newPending(tt.msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.rejection(parse(t, tt.reason)); *got != tt.want {
+			t.Errorf("%+v: %s gives %+v, want %+v", tt.msg, tt.reason, *got, tt.want)
+		}
+	}
+}
+
+func TestRenewedKeyStays(t *testing.T) {
+	s := newRecent[int](2)
+	s.renew("a", 1)
+	s.renew("b", 2)
+	s.renew("a", 3)
+	s.renew("c", 4)
+	if v, ok := s.get("a"); !ok || v != 3 {
+		t.Errorf("a = %d, %v; want its last value", v, ok)
+	}
+	if _, ok := s.get("b"); ok {
+		t.Error("the oldest key is still there")
 	}
 }
 

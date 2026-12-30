@@ -555,45 +555,84 @@ func (c *Client) unsubscribeLocked(id uint32) {
 }
 
 // Act runs an action of the phone and waits for its result. An error for the
-// phone is an *Error.
-func (c *Client) Act(ctx context.Context, msg protocol.ClientMessage) error {
+// phone is an *Error. rev is the new revision after a SaveDraft, or nil if Chasm
+// gives none.
+func (c *Client) Act(ctx context.Context, msg protocol.ClientMessage) (rev *int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, c.answerTimeout)
 	defer cancel()
 	p, err := newPending(msg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	c.mu.Lock()
 	err = c.actionReadyLocked(p)
 	if err == nil && p.payload == nil {
-		p.payload, _ = c.payloads.get(p.id)
-		if p.payload == nil && p.fromProject != nil {
-			p.payload = p.fromProject(c.index.projects[p.project])
-			c.payloads.put(p.id, p.payload)
-		}
+		p.payload, err = c.payloadLocked(p, nil)
 	}
 	c.mu.Unlock()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if p.payload == nil {
 		l, err := c.liveState(ctx, p.agent)
 		if err != nil {
-			return err
-		}
-		if p.payload, err = p.fromLive(l); err != nil {
-			return err
+			return nil, err
 		}
 		c.mu.Lock()
-		c.payloads.put(p.id, p.payload)
-		p.payload, _ = c.payloads.get(p.id)
+		p.payload, err = c.payloadLocked(p, l)
 		c.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
 	}
 	result, err := c.sendAction(ctx, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return p.actError(result)
+	if err := p.actError(result); err != nil {
+		return nil, err
+	}
+	if p.savesDraft {
+		rev = draftRev(result)
+	}
+	return rev, nil
+}
+
+// payloadLocked returns the payload of an action that needs more than its
+// message, the same one for each retry. l is the live state of the agent, or
+// nil if the client did not ask for it yet. The payload is nil if the action
+// needs it.
+func (c *Client) payloadLocked(p *pending, l *live) (json.RawMessage, error) {
+	if payload, ok := c.payloads.get(p.id); ok {
+		return payload, nil
+	}
+	if l != nil {
+		c.index.attachments.keep(p.agent, l)
+	}
+	var payload json.RawMessage
+	var err error
+	switch {
+	case p.fromProject != nil:
+		payload = p.fromProject(c.index.projects[p.project])
+	case p.fromKept != nil && c.index.attachments.knows(p.agent):
+		payload, err = p.fromKept(c.index.attachments)
+	case p.fromLive != nil && l != nil:
+		payload, err = p.fromLive(l)
+	}
+	if payload != nil {
+		c.payloads.put(p.id, payload)
+	}
+	return payload, err
+}
+
+// draftRev returns the revision of the draft in the result of an action, or nil
+// if it has none.
+func draftRev(result variant) *int {
+	var done struct {
+		DraftRev *int `json:"draft_rev"`
+	}
+	_ = decode(result.body, &done)
+	return done.DraftRev
 }
 
 // actError returns the error for the phone in the result of an Ack, or nil.

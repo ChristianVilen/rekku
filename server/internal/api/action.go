@@ -81,7 +81,7 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	d, _ := DeviceFrom(ctx)
-	if err := s.hub.runAction(ctx, d.ID, "http", agent, kind, msg); err != nil {
+	if _, err := s.hub.runAction(ctx, d.ID, "http", agent, kind, msg); err != nil {
 		writeActionError(w, err)
 		return
 	}
@@ -119,8 +119,8 @@ func (h *Hub) classifyLockScreenAction(msg protocol.ClientMessage) (agent, kind,
 		}
 		return m.Agent, "answer", ""
 	case protocol.Prompt:
-		if len(m.Images) > 0 {
-			return "", "", "Images are not allowed from the lock screen."
+		if len(m.Images) > 0 || len(m.Files) > 0 {
+			return "", "", "Images and files are not allowed from the lock screen."
 		}
 		_, agent, kind, errMsg := h.classifyAction(msg)
 		return agent, kind, errMsg
@@ -132,13 +132,25 @@ func (h *Hub) classifyLockScreenAction(msg protocol.ClientMessage) (agent, kind,
 func (h *Hub) classifyAction(msg protocol.ClientMessage) (id int64, agent, kind, errMsg string) {
 	switch m := msg.(type) {
 	case protocol.Prompt:
-		if strings.TrimSpace(m.Text) == "" && len(m.Images) == 0 {
+		if strings.TrimSpace(m.Text) == "" && len(m.Images) == 0 && len(m.Files) == 0 {
 			return m.ID, "", "", "The prompt is empty."
 		}
 		if len(m.Text) > maxPrompt {
 			return m.ID, "", "", "The prompt is longer than 256 KiB."
 		}
 		return m.ID, m.Agent, "prompt", ""
+	case protocol.SaveDraft:
+		if len(m.Text) > maxPrompt {
+			return m.ID, "", "", "The draft is longer than 256 KiB."
+		}
+		return m.ID, m.Agent, "saveDraft", ""
+	case protocol.FinishEdit:
+		if len(m.Text) > maxPrompt {
+			return m.ID, "", "", "The prompt is longer than 256 KiB."
+		}
+		return m.ID, m.Agent, "finishEdit", ""
+	case protocol.CancelEdit:
+		return m.ID, m.Agent, "cancelEdit", ""
 	case protocol.QueuedChange:
 		return m.ID, m.Agent, "queued", ""
 	case protocol.Approve:
@@ -178,37 +190,39 @@ func (h *Hub) classifyAction(msg protocol.ClientMessage) (id int64, agent, kind,
 		return m.ID, "", "newAgent", ""
 	case protocol.SetupChange:
 		return m.ID, h.setupAgent(m.Setup), "setup", ""
-	// Not handled yet. These cases only keep the ID for the re of the error.
-	case protocol.SaveDraft:
-		return m.ID, "", "", "The message is not an action."
-	case protocol.FinishEdit:
-		return m.ID, "", "", "The message is not an action."
-	case protocol.CancelEdit:
-		return m.ID, "", "", "The message is not an action."
 	default:
 		return 0, "", "", "The message is not an action."
 	}
 }
 
-func (h *Hub) runAction(ctx context.Context, device, transport, agent, kind string, msg protocol.ClientMessage) error {
+// runAction returns the new revision of a draft that it saved, or nil.
+func (h *Hub) runAction(ctx context.Context, device, transport, agent, kind string, msg protocol.ClientMessage) (*int, error) {
 	act := h.act
 	if act == nil {
 		act = h.chasm.Act
 	}
 	// Never log prompt, answer, reason text, or raw provider error strings.
 	attrs := []any{"device", device, "agent", agent, "kind", kind, "transport", transport}
-	if err := act(ctx, msg); err != nil {
+	rev, err := act(ctx, msg)
+	if err != nil {
 		code, _ := unwrapActionError(err)
 		slog.Warn("action", append(attrs, "code", code)...)
-		return err
+		return nil, err
 	}
-	slog.Info("action", append(attrs, "result", "ok")...)
-	if seen, ok := msg.(protocol.MarkAutomationSeen); ok {
-		h.noteAutomationInteraction(seen.Run)
-	} else {
+	attrs = append(attrs, "result", "ok")
+	switch m := msg.(type) {
+	case protocol.SaveDraft:
+		// The phone does this by itself after each pause in typing, and when
+		// the owner leaves the chat. So it must not cancel a push of the agent.
+		slog.Debug("action", attrs...)
+		return rev, nil
+	case protocol.MarkAutomationSeen:
+		h.noteAutomationInteraction(m.Run)
+	default:
 		h.noteInteraction(agent, answeredRequest(msg))
 	}
-	return nil
+	slog.Info("action", attrs...)
+	return rev, nil
 }
 
 // answeredRequest returns the request that msg answers, or "".
@@ -242,6 +256,7 @@ func safeActionErrorMessage(failure *chasm.Error) string {
 		protocol.ErrorUnknownAgent,
 		protocol.ErrorUnknownProject,
 		protocol.ErrorOutdated,
+		protocol.ErrorDraftConflict,
 		protocol.ErrorChasmUnavailable:
 		return failure.Message
 	case protocol.ErrorRejected:
@@ -268,7 +283,7 @@ func writeActionError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case protocol.ErrorUnknownAgent, protocol.ErrorUnknownProject:
 		status = http.StatusNotFound
-	case protocol.ErrorOutdated:
+	case protocol.ErrorOutdated, protocol.ErrorDraftConflict:
 		status = http.StatusConflict
 	case protocol.ErrorRejected:
 		status = http.StatusUnprocessableEntity

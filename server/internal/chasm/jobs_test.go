@@ -1,7 +1,6 @@
 package chasm
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -193,7 +192,7 @@ func TestClientKeepsPreviewsOverRestart(t *testing.T) {
 	ct.say(jobsLine(jobsSub, 1, job(ownedByAgent, "", "vite", webPage(5173))))
 	ct.eventually("the preview", func() bool { _, p := ct.previews(); return len(p) == 1 })
 	before, _ := ct.previews()
-	_ = ct.client.Act(context.Background(), prompt(testAction, "crash first"))
+	_ = ct.run(prompt(testAction, "crash first"))
 	ct.eventually("a new subscription", func() bool { return ct.count(`"Jobs"`) == 2 })
 	ct.eventually("the connection", func() bool { return ct.client.CheckPreview(testAgent, 5173) == nil })
 	if after, p := ct.previews(); after != before || len(p) != 1 {
@@ -209,7 +208,7 @@ func TestClientDropsPreviewsWithoutJobs(t *testing.T) {
 	ct.eventually("the preview", func() bool { _, p := ct.previews(); return len(p) == 1 })
 	// An older bridge can take the place of the one that knew the topic.
 	ct.write("mode", "refuse Jobs")
-	_ = ct.client.Act(context.Background(), prompt(testAction, "crash first"))
+	_ = ct.run(prompt(testAction, "crash first"))
 	ct.eventually("a list without the preview", func() bool { _, p := ct.previews(); return len(p) == 0 })
 }
 
@@ -224,7 +223,7 @@ func TestClientWithoutJobs(t *testing.T) {
 		return failure != nil && failure.Code == protocol.ErrorUnknownPreview
 	})
 	ct.open().Close()
-	if err := ct.client.Act(context.Background(), prompt(testAction, "hello")); err != nil {
+	if err := ct.run(prompt(testAction, "hello")); err != nil {
 		t.Error(err)
 	}
 	if len(ct.lines("starts")) != 1 {

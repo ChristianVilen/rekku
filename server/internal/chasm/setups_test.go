@@ -4,7 +4,6 @@ package chasm
 // that the fake agents do not make.
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -285,7 +284,7 @@ func (ct *clientTest) act(msg protocol.ClientMessage, action string) <-chan erro
 	ct.t.Helper()
 	before := ct.count(action)
 	result := make(chan error, 1)
-	go func() { result <- ct.client.Act(context.Background(), msg) }()
+	go func() { result <- ct.run(msg) }()
 	ct.eventually("the action", func() bool { return ct.count(action) == before+1 })
 	return result
 }
@@ -321,7 +320,7 @@ func TestNewAgentIsOKWhenItsSetupStarts(t *testing.T) {
 
 	// The phone did not get the ok. Chasm would answer only at the end of
 	// the setup.
-	if err := ct.client.Act(context.Background(), msg); err != nil {
+	if err := ct.run(msg); err != nil {
 		t.Error(err)
 	}
 	ct.say(indexDelta(upsertRow(op(testAction, testAction, hookFailure, ""))),
@@ -332,7 +331,7 @@ func TestNewAgentIsOKWhenItsSetupStarts(t *testing.T) {
 		last := ct.setups[len(ct.setups)-1]
 		return len(last) == 1 && last[0].State == protocol.SetupStopped
 	})
-	if err := ct.client.Act(context.Background(), msg); err != nil {
+	if err := ct.run(msg); err != nil {
 		t.Errorf("the setup shows the failure, but the action gives %v", err)
 	}
 	// Another attempt does not change that this message started the setup.
@@ -343,7 +342,7 @@ func TestNewAgentIsOKWhenItsSetupStarts(t *testing.T) {
 		last := ct.setups[len(ct.setups)-1]
 		return len(last) == 1 && last[0].Attempt == testAttempt
 	})
-	if err := ct.client.Act(context.Background(), msg); err != nil {
+	if err := ct.run(msg); err != nil {
 		t.Error(err)
 	}
 	if n := ct.count("CreateWorktree"); n != 1 {
@@ -354,9 +353,9 @@ func TestNewAgentIsOKWhenItsSetupStarts(t *testing.T) {
 func TestNewAgentRetriesBeforeItsSetupStarts(t *testing.T) {
 	ct := startSetupTest(t, func(c *Client) { c.answerTimeout = 50 * time.Millisecond })
 	msg := newWorktreeAgent("never answered")
-	wantCode(t, ct.client.Act(context.Background(), msg), protocol.ErrorChasmUnavailable)
+	wantCode(t, ct.run(msg), protocol.ErrorChasmUnavailable)
 	ct.say(indexDelta(upsertRow(op(testAction, testAction, running, ""))))
-	ct.eventually("the retry", func() bool { return ct.client.Act(context.Background(), msg) == nil })
+	ct.eventually("the retry", func() bool { return ct.run(msg) == nil })
 	if n := ct.count("CreateWorktree"); n != 1 {
 		t.Errorf("the bridge got the action %d times", n)
 	}
@@ -424,7 +423,7 @@ func TestStartedByOfASetupThatIsThereAlready(t *testing.T) {
 		defer ct.mu.Unlock()
 		return len(ct.setups[len(ct.setups)-1]) == 1
 	})
-	if err := ct.client.Act(context.Background(), newWorktreeAgent("x")); err != nil {
+	if err := ct.run(newWorktreeAgent("x")); err != nil {
 		t.Fatal(err)
 	}
 	if by := ct.startedBy(); by != testAction {
@@ -438,7 +437,7 @@ func TestStartedByOfASetupThatIsThereAlready(t *testing.T) {
 func TestNewAgentInTheMainCheckout(t *testing.T) {
 	ct := startSetupTest(t, nil)
 	msg := protocol.NewAgent{Action: testAction, Project: "f", Kind: protocol.KindAgy, Place: protocol.PlaceMain}
-	if err := ct.client.Act(context.Background(), msg); err != nil {
+	if err := ct.run(msg); err != nil {
 		t.Fatal(err)
 	}
 	const payload = `{"NewSession":{"cwd":"/Users/dev/notes","harness":"Agy"}}`
@@ -452,7 +451,7 @@ func TestNewAgentInTheMainCheckout(t *testing.T) {
 		defer ct.mu.Unlock()
 		return ct.lists[len(ct.lists)-1][0].Title == "moved"
 	})
-	if err := ct.client.Act(context.Background(), msg); err != nil {
+	if err := ct.run(msg); err != nil {
 		t.Errorf("retry: %v", err)
 	}
 	ct.say(ackLine(testAction, `{"Done":{"created":{"Session":{"session":"`+testAgent+`"}}}}`))
@@ -462,7 +461,7 @@ func TestNewAgentInTheMainCheckout(t *testing.T) {
 func TestNewAgentWithoutItsProject(t *testing.T) {
 	ct := startSetupTest(t, nil)
 	act := func(project string, place protocol.AgentPlace, text string) error {
-		return ct.client.Act(context.Background(), protocol.NewAgent{Action: testAction, Project: project, Kind: protocol.KindClaude, Place: place, Text: text})
+		return ct.run(protocol.NewAgent{Action: testAction, Project: project, Kind: protocol.KindClaude, Place: place, Text: text})
 	}
 	wantCode(t, act("gone", protocol.PlaceWorktree, "x"), protocol.ErrorUnknownProject)
 	wantCode(t, act("", protocol.PlaceMain, ""), protocol.ErrorUnknownProject)
@@ -479,7 +478,7 @@ func TestSetupChanges(t *testing.T) {
 	ct := startSetupTest(t, nil)
 	change := protocol.SetupChange{Action: testAction, Setup: testSetup, Attempt: testSetup, Do: protocol.SetupStop}
 	// The fake bridge answers this at once.
-	if err := ct.client.Act(context.Background(), change); err != nil {
+	if err := ct.run(change); err != nil {
 		t.Fatal(err)
 	}
 

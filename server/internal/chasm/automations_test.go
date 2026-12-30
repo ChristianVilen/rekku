@@ -1,7 +1,6 @@
 package chasm
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -333,7 +332,7 @@ func TestClientAutomationsAndMarkSeen(t *testing.T) {
 		return len(got) > 0 && len(got[len(got)-1]) == 1
 	})
 
-	if err := ct.client.Act(context.Background(), protocol.MarkAutomationSeen{Action: testAction, Run: runID}); err != nil {
+	if err := ct.run(protocol.MarkAutomationSeen{Action: testAction, Run: runID}); err != nil {
 		t.Fatalf("MarkAutomationSeen: %v", err)
 	}
 	if ct.count(`"MarkAutomationRunSeen":{"run":"`+runID+`"}`) != 1 {
@@ -345,7 +344,7 @@ func TestClientAutomationsAndMarkSeen(t *testing.T) {
 		t.Fatalf("OpenChat(autoSess): %v", err)
 	}
 	chat.Close()
-	if err := ct.client.Act(context.Background(), protocol.Prompt{Action: testPrompt, Agent: autoSess, Text: "follow up", Mode: protocol.ModeSteer}); err != nil {
+	if err := ct.run(protocol.Prompt{Action: testPrompt, Agent: autoSess, Text: "follow up", Mode: protocol.ModeSteer}); err != nil {
 		t.Fatalf("Act on autoSess: %v", err)
 	}
 	ct.say(jobsLine(jobsSub, 1, job(`{"Agent":{"session":"`+autoSess+`"}}`, "", "vite", webPage(5173))))

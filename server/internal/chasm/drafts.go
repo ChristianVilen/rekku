@@ -1,8 +1,6 @@
 package chasm
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -16,8 +14,6 @@ const (
 	MaxPromptText = 256 << 10
 	// maxAttachments is Chasm's limit for one prompt.
 	maxAttachments = 20
-	// maxFileName is the most characters of a file name for the phone.
-	maxFileName = 100
 )
 
 // draft is a text with attachments that is not sent yet.
@@ -81,66 +77,85 @@ func (l *live) compose(agent string) protocol.Compose {
 	return c
 }
 
-// sharedAttachment is an attachment as the phone knows it: an image, or a file
-// with only a name.
-type sharedAttachment struct {
-	id    string
-	raw   json.RawMessage
-	image *protocol.Image
-	name  string
+// draftPayload is the body of the actions that save a text.
+type draftPayload struct {
+	target
+	Edit        string            `json:"edit,omitempty"`
+	Text        string            `json:"text"`
+	Attachments []json.RawMessage `json:"attachments,omitempty"`
+	BaseRev     int               `json:"base_rev"`
 }
 
-func shareAttachments(list []variant) []sharedAttachment {
-	var shared []sharedAttachment
-	images := map[string]string{}
-	for _, a := range list {
-		raw := a.raw()
-		if img, ok := imageOf(a); ok {
-			// The phone knows an image only by its blob. So a second one with
-			// the same blob and, for example, another name is a file.
-			if first, seen := images[img.Image]; !seen || first == string(raw) {
-				images[img.Image] = string(raw)
-				shared = append(shared, sharedAttachment{id: img.Image, raw: raw, image: &img})
-				continue
+func pendingSaveDraft(m protocol.SaveDraft) (*pending, error) {
+	p := &pending{id: m.Action, agent: m.Agent, savesDraft: true}
+	name, from := "SetDraft", ofDraft
+	if m.Edit != "" {
+		if !ulid.MatchString(m.Edit) {
+			return nil, errEditID
+		}
+		name, from, p.ofEdit = "SetQueuedEdit", ofEdit, true
+	}
+	return p, p.setDraft(name, from, m.Images, m.Files, draftPayload{target: target{m.Agent}, Edit: m.Edit, Text: m.Text, BaseRev: m.Rev})
+}
+
+func pendingFinishEdit(m protocol.FinishEdit) (*pending, error) {
+	if !ulid.MatchString(m.Edit) {
+		return nil, errEditID
+	}
+	if strings.TrimSpace(m.Text) == "" && len(m.Images)+len(m.Files) == 0 {
+		return nil, badMessage("The prompt is empty.")
+	}
+	p := &pending{id: m.Action, agent: m.Agent, ofEdit: true}
+	return p, p.setDraft("SaveQueuedEdit", ofEdit, m.Images, m.Files, draftPayload{target: target{m.Agent}, Edit: m.Edit, Text: m.Text, BaseRev: m.Rev})
+}
+
+func (p *pending) setDraft(name string, from attachmentOwner, images []protocol.Image, files []string, body draftPayload) error {
+	if body.BaseRev < 0 {
+		return badMessage("The revision of the draft is not valid.")
+	}
+	return p.attach(from, images, files, func(list []json.RawMessage) json.RawMessage {
+		body.Attachments = list
+		return action(name, body)
+	})
+}
+
+// attach gives p the payload that build makes from the attachments of a
+// message. The phone has only a part of each attachment, so the payload needs
+// the kept ones. A message without attachments needs nothing else.
+func (p *pending) attach(from attachmentOwner, images []protocol.Image, files []string, build func([]json.RawMessage) json.RawMessage) error {
+	uploaded, err := newAttachments(images)
+	if err != nil {
+		return err
+	}
+	if len(images)+len(files) > maxAttachments {
+		return badMessage(fmt.Sprintf("There are more than %d attachments.", maxAttachments))
+	}
+	for _, id := range files {
+		if !fileHash.MatchString(id) {
+			return badMessage("The ID of an attachment is not valid.")
+		}
+	}
+	if len(images)+len(files) == 0 {
+		p.payload = build(nil)
+		return nil
+	}
+	p.fromKept = func(kept *keptAttachments) (json.RawMessage, error) {
+		var list []json.RawMessage
+		for i, img := range images {
+			raw, ok := kept.find(p.agent, from, img.Image)
+			if !ok {
+				raw = encode(uploaded[i])
 			}
+			list = append(list, raw)
 		}
-		shared = append(shared, sharedAttachment{id: attachmentID(raw), raw: raw, name: attachmentName(a)})
-	}
-	return shared
-}
-
-// attachmentID returns the ID of a file for the phone. It is a hash, because
-// the phone must not see a path.
-func attachmentID(raw json.RawMessage) string {
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
-}
-
-func attachmentName(a variant) string {
-	var body struct {
-		Name     string    `json:"name"`
-		Path     string    `json:"path"`
-		Lines    int64     `json:"lines"`
-		Terminal *struct{} `json:"terminal"`
-	}
-	_ = decode(a.body, &body)
-	switch a.name {
-	case "Text":
-		kind := "Pasted text"
-		if body.Terminal != nil {
-			kind = "Terminal output"
+		for _, id := range files {
+			raw, ok := kept.find(p.agent, from, id)
+			if !ok {
+				return nil, outdated("An attachment is not on the Mac any more. Take it out, or open the chat again.")
+			}
+			list = append(list, raw)
 		}
-		switch {
-		case body.Lines == 1:
-			return kind + ", 1 line"
-		case body.Lines > 1:
-			return fmt.Sprintf("%s, %d lines", kind, body.Lines)
-		}
-		return kind
-	case "Image":
-		return strings.TrimSpace("Image " + cutRunes(body.Name, maxFileName))
-	case "Video", "File":
-		return strings.TrimSpace(a.name + " " + cutRunes(baseName(body.Path), maxFileName))
+		return build(list), nil
 	}
-	return "Attachment"
+	return nil
 }

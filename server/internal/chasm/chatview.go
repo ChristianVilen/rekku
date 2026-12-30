@@ -182,6 +182,7 @@ func (v *chatView) op(op variant) {
 func (v *chatView) live(msg variant) {
 	if l := liveOf(msg, v.log); l != nil {
 		v.state = l
+		v.index.attachments.keep(v.agent, l)
 		v.handedMode = v.handedMode.after(reportedMode(l.State.Mode))
 		v.handedEffort = v.handedEffort.after(l.State.Effort)
 		v.stateChanged = true

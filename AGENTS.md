@@ -73,7 +73,7 @@ macOS, from `macos/`:
 - Protocol wire rules: camelCase JSON with a `type` discriminator; omit absent optional fields (no `null`); ignore unknown fields and unknown message/enum values; Unix timestamps in seconds; action messages carry a client-generated ULID `action` ID so retries are idempotent; HTTP requests require the owner's Tailscale login plus a Bearer device token (except `POST /v1/pair` and dev-server previews which use a per-port `rekku_preview` cookie).
 - Keep all code that knows Chasm's JSON inside `server/internal/chasm`.
 - Decode Chasm's JSON tolerantly. Ignore unknown fields, allow missing fields, and skip and log a row that the server cannot read.
-- An action's payload must come only from the phone's message, because Chasm rejects a repeated action ID with a different payload. `answer` and `queued` also need live state, so `internal/chasm` remembers their payloads for a retry.
+- An action's payload must come only from the phone's message, because Chasm rejects a repeated action ID with a different payload. `answer`, `queued`, and a prompt or draft with attachments also need live state, so `internal/chasm` remembers their payloads for a retry.
 - Never run a test or an experiment on the owner's live Chasm (channel `stable`). Use a throwaway channel and a temporary `HOME`, as `scripts/chasm-examples` does. Unset all `CHASM_*` variables first, because inside Chasm they point at the live channel.
 - Never save output of the owner's real chats. The files in `server/internal/chasm/testdata` come only from fake agents.
 

@@ -157,6 +157,9 @@ func fakeSnapshot(dir string, id uint32, topic string) {
 			request = ""
 		}
 		body = `{"live":{"state":{"turn":{"Idle":{}},"open_requests":[` + request + `]},"queued":[],"outbox":[]}}`
+		if data, err := os.ReadFile(filepath.Join(dir, "live")); err == nil {
+			body = `{"live":` + string(data) + `}`
+		}
 	}
 	fmt.Printf(`{"Topic":{"id":%d,"msg":{"Snapshot":{"sub":0,"seq":0,"body":{%q:%s}}}}}`+"\n", id, topic, body)
 }
@@ -165,6 +168,10 @@ func fakeAct(dir, id string, action json.RawMessage) {
 	ack := func(result string) {
 		fmt.Printf(`{"Ack":{"action_id":%q,"result":%s}}`+"\n", id, result)
 	}
+	result := `{"Done":{}}`
+	if data, err := os.ReadFile(filepath.Join(dir, "result")); err == nil {
+		result = string(data)
+	}
 	receipt := filepath.Join(dir, "receipt-"+id)
 	stored, err := os.ReadFile(receipt)
 	if err == nil {
@@ -172,7 +179,7 @@ func fakeAct(dir, id string, action json.RawMessage) {
 			ack(`{"Rejected":{"reason":{"PayloadMismatch":{}}}}`)
 			return
 		}
-		ack(`{"Done":{}}`)
+		ack(result)
 		return
 	}
 	if strings.Contains(string(action), "never answered") {
@@ -192,7 +199,7 @@ func fakeAct(dir, id string, action json.RawMessage) {
 	if strings.Contains(string(action), "crash first") {
 		os.Exit(1)
 	}
-	ack(`{"Done":{}}`)
+	ack(result)
 }
 
 func record(dir, file, text string) {
@@ -374,6 +381,16 @@ func (ct *clientTest) connected() {
 	})
 }
 
+// run runs an action of the phone that gives no revision.
+func (ct *clientTest) run(msg protocol.ClientMessage) error {
+	ct.t.Helper()
+	rev, err := ct.client.Act(context.Background(), msg)
+	if rev != nil {
+		ct.t.Errorf("%T gives the revision %d", msg, *rev)
+	}
+	return err
+}
+
 func prompt(action, text string) protocol.Prompt {
 	return protocol.Prompt{Action: action, Agent: testAgent, Text: text, Mode: protocol.ModeSteer}
 }
@@ -409,14 +426,14 @@ func TestClientKeepsAgentsOverRestart(t *testing.T) {
 	ct := newClientTest(t, nil)
 	ct.start()
 	ct.connected()
-	err := ct.client.Act(context.Background(), prompt(testAction, "crash first"))
+	err := ct.run(prompt(testAction, "crash first"))
 	wantCode(t, err, protocol.ErrorChasmUnavailable)
 	ct.eventually("a second start", func() bool { return len(ct.lines("starts")) == 2 })
 	ct.connected()
 
 	// The retry has the same action, and Chasm has its result.
 	ct.eventually("the retry", func() bool {
-		return ct.client.Act(context.Background(), prompt(testAction, "crash first")) == nil
+		return ct.run(prompt(testAction, "crash first")) == nil
 	})
 	ct.mu.Lock()
 	defer ct.mu.Unlock()
@@ -442,7 +459,7 @@ func TestClientSubscriptionIDsAreNew(t *testing.T) {
 		receive(t, chat)
 		chat.Close()
 	}
-	_ = ct.client.Act(context.Background(), prompt(testAction, "crash first"))
+	_ = ct.run(prompt(testAction, "crash first"))
 	ct.eventually("a new jobs subscription, which is the last one", func() bool { return ct.count(`"Jobs"`) == 2 })
 	seen := map[uint32]bool{}
 	for _, l := range ct.lines("commands") {
@@ -506,7 +523,7 @@ func testOutdated(t *testing.T, message string) {
 	if st := ct.client.State(); st != want {
 		t.Errorf("state = %+v", st)
 	}
-	wantCode(t, ct.client.Act(context.Background(), prompt(testAction, "x")), protocol.ErrorChasmUnavailable)
+	wantCode(t, ct.run(prompt(testAction, "x")), protocol.ErrorChasmUnavailable)
 	_, err := ct.client.OpenChat(testAgent, 30)
 	wantCode(t, err, protocol.ErrorChasmUnavailable)
 	ct.write("mode", "")
@@ -544,13 +561,13 @@ func TestClientAckTimeout(t *testing.T) {
 	})
 	ct.start()
 	ct.connected()
-	wantCode(t, ct.client.Act(context.Background(), prompt(testAction, "never answered")), protocol.ErrorChasmUnavailable)
+	wantCode(t, ct.run(prompt(testAction, "never answered")), protocol.ErrorChasmUnavailable)
 	// The bridge would send the action to a later chasmd, long after the
 	// phone gave up on it.
 	ct.eventually("a new bridge", func() bool { return len(ct.lines("starts")) == 2 })
 	ct.connected()
 	ct.client.answerTimeout, ct.client.actionLife = waitLimit, waitLimit
-	if err := ct.client.Act(context.Background(), prompt(testPrompt, "x")); err != nil {
+	if err := ct.run(prompt(testPrompt, "x")); err != nil {
 		t.Fatal(err)
 	}
 	if n := ct.count(`"Act"`); n != 2 {
@@ -569,11 +586,11 @@ func TestClientFollowsPhase(t *testing.T) {
 		daemon(`{"Recovering":{"done":1,"total":3}}`), daemon(`{"Recovering":{"done":2,"total":3}}`),
 		daemon(`{"Failed":{"errors":["disk"]}}`), `{"Topic":{"id":2,"msg":{"Delta":{"ops":[{"Upsert":{"Daemon":{}}}]}}}}`)
 	ct.eventually("the failure", func() bool { return strings.Contains(ct.client.State().Message, "has a problem") })
-	wantCode(t, ct.client.Act(context.Background(), prompt(testAction, "x")), protocol.ErrorChasmUnavailable)
+	wantCode(t, ct.run(prompt(testAction, "x")), protocol.ErrorChasmUnavailable)
 
 	ct.say(daemon(`{"ShuttingDown":{}}`), daemon(`{"Ready":{}}`), `{"DaemonReady":{}}`)
 	ct.state(protocol.ChasmConnected)
-	if err := ct.client.Act(context.Background(), prompt(testAction, "x")); err != nil {
+	if err := ct.run(prompt(testAction, "x")); err != nil {
 		t.Error(err)
 	}
 	ct.mu.Lock()
@@ -594,7 +611,7 @@ func TestClientFollowsPhaseOfNewConnection(t *testing.T) {
 	chat := ct.open()
 	ct.say(`{"Disconnected":{}}`)
 	ct.state(protocol.ChasmConnecting)
-	wantCode(t, ct.client.Act(context.Background(), prompt(testAction, "x")), protocol.ErrorChasmUnavailable)
+	wantCode(t, ct.run(prompt(testAction, "x")), protocol.ErrorChasmUnavailable)
 	// The other topics can arrive before the Index has the new phase.
 	ct.say(strings.Replace(welcome, `"Ready":{}`, `"Recovering":{"done":0,"total":1}`, 1),
 		`{"Topic":{"id":4,"msg":{"Snapshot":{"body":{"Timeline":{"rows":[`+reply(9, "Complete", "after the restart")+`]}}}}}}`)
@@ -638,7 +655,7 @@ func TestClientRefusedCommands(t *testing.T) {
 	ct.write("mode", "refuse refused by the bridge")
 	ct.start()
 	ct.connected()
-	wantCode(t, ct.client.Act(context.Background(), prompt(testAction, "refused by the bridge")), protocol.ErrorRejected)
+	wantCode(t, ct.run(prompt(testAction, "refused by the bridge")), protocol.ErrorRejected)
 
 	// The chat goes on if the bridge refuses a later command for it.
 	chat := ct.open()
@@ -667,7 +684,7 @@ func TestClientRefusedLiveState(t *testing.T) {
 	ct.start()
 	ct.connected()
 	start := time.Now()
-	wantCode(t, ct.client.Act(context.Background(), firstAnswer), protocol.ErrorChasmUnavailable)
+	wantCode(t, ct.run(firstAnswer), protocol.ErrorChasmUnavailable)
 	if time.Since(start) >= waitLimit {
 		t.Error("the answer waited for a live state that cannot come")
 	}
@@ -679,7 +696,7 @@ func TestClientJoinsRepeatedAction(t *testing.T) {
 	ct.connected()
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { results <- ct.client.Act(context.Background(), prompt(testAction, "never answered")) }()
+		go func() { results <- ct.run(prompt(testAction, "never answered")) }()
 	}
 	ct.eventually("two waiters", func() bool {
 		ct.client.mu.Lock()
@@ -761,7 +778,7 @@ func TestClientLeavesOrphanBehind(t *testing.T) {
 	ct.write("mode", "orphan")
 	ct.start()
 	ct.connected()
-	wantCode(t, ct.client.Act(context.Background(), prompt(testAction, "crash first")), protocol.ErrorChasmUnavailable)
+	wantCode(t, ct.run(prompt(testAction, "crash first")), protocol.ErrorChasmUnavailable)
 	ct.eventually("a second start", func() bool { return len(ct.lines("starts")) == 2 })
 	ct.connected()
 	ct.stop()
@@ -771,10 +788,10 @@ func TestClientRejection(t *testing.T) {
 	ct := newClientTest(t, nil)
 	ct.start()
 	ct.connected()
-	wantCode(t, ct.client.Act(context.Background(), prompt(testAction, "too late")), protocol.ErrorOutdated)
+	wantCode(t, ct.run(prompt(testAction, "too late")), protocol.ErrorOutdated)
 	other := prompt(testAction, "x")
 	other.Agent = testPrompt
-	wantCode(t, ct.client.Act(context.Background(), other), protocol.ErrorUnknownAgent)
+	wantCode(t, ct.run(other), protocol.ErrorUnknownAgent)
 }
 
 func TestClientActsOnArchivedAgent(t *testing.T) {
@@ -784,7 +801,7 @@ func TestClientActsOnArchivedAgent(t *testing.T) {
 		`,{"Session":{"id":"`+codex+`","harness":"Codex","status":{"Idle":{}}}}]}`)
 	ct.start()
 	ct.connected()
-	act := func(msg protocol.ClientMessage) error { return ct.client.Act(context.Background(), msg) }
+	act := func(msg protocol.ClientMessage) error { return ct.run(msg) }
 	if err := act(protocol.Unarchive{Action: testAction, Agent: testAgent, Archive: testPrompt}); err != nil {
 		t.Errorf("unarchive: %v", err)
 	}
@@ -808,12 +825,12 @@ func TestClientReplaysAnswer(t *testing.T) {
 	answer := firstAnswer
 	for i := range 2 {
 		// The second time, the question is not open any more.
-		if err := ct.client.Act(context.Background(), answer); err != nil {
+		if err := ct.run(answer); err != nil {
 			t.Fatalf("answer %d: %v", i+1, err)
 		}
 	}
 	answer.Action = testPrompt
-	wantCode(t, ct.client.Act(context.Background(), answer), protocol.ErrorOutdated)
+	wantCode(t, ct.run(answer), protocol.ErrorOutdated)
 	ct.eventually("the end of both live states", func() bool { return ct.count(`"Unsubscribe"`) == 2 })
 }
 
@@ -828,7 +845,7 @@ func TestClientAnswersFromOpenChat(t *testing.T) {
 	ct.start()
 	ct.connected()
 	ct.open()
-	if err := ct.client.Act(context.Background(), firstAnswer); err != nil {
+	if err := ct.run(firstAnswer); err != nil {
 		t.Fatal(err)
 	}
 	if n := ct.count(`"Live"`); n != 1 {
@@ -871,7 +888,7 @@ func TestClientChat(t *testing.T) {
 	wantCode(t, err, protocol.ErrorUnknownItem)
 
 	// A new bridge gives the open chat again.
-	_ = ct.client.Act(context.Background(), prompt(testAction, "crash first"))
+	_ = ct.run(prompt(testAction, "crash first"))
 	if msg, ok := receive(t, chat).(protocol.Chat); !ok || len(msg.Items) != 2 {
 		t.Errorf("message after the restart = %+v", msg)
 	}

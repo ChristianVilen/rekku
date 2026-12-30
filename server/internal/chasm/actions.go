@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -45,9 +46,10 @@ var ulid = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 // Chasm runs an action ID one time, and refuses the same ID with another
 // payload. So the payload comes from the message alone, and a retry makes the
 // same one. An answer, and the resend and discard of a queued prompt, need the
-// live state, and a new agent in the main checkout needs the path of the
-// project. They have fromLive or fromProject, and the client keeps the payload
-// that it returns for a retry.
+// live state, a text with attachments needs the kept ones, and a new agent in
+// the main checkout needs the path of the project. They have fromLive,
+// fromKept, or fromProject, and the client keeps the payload that it returns
+// for a retry.
 type pending struct {
 	id          string
 	on          actionTarget
@@ -55,6 +57,7 @@ type pending struct {
 	project     string // for onProject
 	payload     json.RawMessage
 	fromLive    func(*live) (json.RawMessage, error)
+	fromKept    func(*keptAttachments) (json.RawMessage, error)
 	fromProject func(project) json.RawMessage
 	// needsGit means that the project must be a git repository.
 	needsGit bool
@@ -62,6 +65,9 @@ type pending struct {
 	// not in the agent list. An archive has it for its retry: the agent left
 	// the list if Chasm ran the first try.
 	archivedToo bool
+	// savesDraft means that the phone needs the new revision. ofEdit means
+	// that the text is an edit of a queued prompt.
+	savesDraft, ofEdit bool
 	// unsupported, if set, is the text for Chasm's rejection Unsupported.
 	unsupported string
 }
@@ -76,7 +82,10 @@ const (
 	onAutomation
 )
 
-var errUnknownProject = &Error{Code: protocol.ErrorUnknownProject, Message: "This project does not exist any more."}
+var (
+	errUnknownProject = &Error{Code: protocol.ErrorUnknownProject, Message: "This project does not exist any more."}
+	errEditID         = badMessage("The ID of the edit is not valid.")
+)
 
 // maxTitle is the most characters of a title. Chasm would cut a longer one.
 const maxTitle = 200
@@ -106,14 +115,27 @@ func newPending(msg protocol.ClientMessage) (*pending, error) {
 		if mode == "" {
 			return nil, badMessage("The mode of the prompt is not steer or queue.")
 		}
-		var files []attachment
-		files, err = newAttachments(m.Images)
-		p = &pending{id: m.Action, agent: m.Agent, payload: action("Send", struct {
+		p = &pending{id: m.Action, agent: m.Agent}
+		err = p.attach(ofDraft, m.Images, m.Files, func(list []json.RawMessage) json.RawMessage {
+			return action("Send", struct {
+				target
+				Text        string            `json:"text"`
+				Attachments []json.RawMessage `json:"attachments,omitempty"`
+				Mode        string            `json:"mode"`
+			}{target{m.Agent}, m.Text, list, mode})
+		})
+	case protocol.SaveDraft:
+		p, err = pendingSaveDraft(m)
+	case protocol.FinishEdit:
+		p, err = pendingFinishEdit(m)
+	case protocol.CancelEdit:
+		if !ulid.MatchString(m.Edit) {
+			return nil, errEditID
+		}
+		p = &pending{id: m.Action, agent: m.Agent, ofEdit: true, payload: action("CancelQueuedEdit", struct {
 			target
-			Text        string       `json:"text"`
-			Attachments []attachment `json:"attachments,omitempty"`
-			Mode        string       `json:"mode"`
-		}{target{m.Agent}, m.Text, files, mode})}
+			Edit string `json:"edit"`
+		}{target{m.Agent}, m.Edit})}
 	case protocol.QueuedChange:
 		p, err = pendingQueued(m)
 	case protocol.Approve:
@@ -281,6 +303,9 @@ func pendingQueued(m protocol.QueuedChange) (*pending, error) {
 		p.payload = byPrompt("SendQueuedNow")
 	case protocol.DoRemove:
 		p.payload = byPrompt("RemoveQueued")
+	case protocol.DoEdit:
+		p.payload = byPrompt("EditQueued")
+		p.unsupported = "The Mac cannot edit this prompt."
 	case protocol.DoResend:
 		p.fromLive = byIntent("Resend")
 	case protocol.DoDiscard:
@@ -430,6 +455,8 @@ func (p *pending) rejection(reason variant) *Error {
 		return &Error{Code: protocol.ErrorRejected, Message: "This setup cannot do this."}
 	case p.unsupported != "" && reason.name == "Unsupported":
 		return &Error{Code: protocol.ErrorRejected, Message: p.unsupported}
+	case p.ofEdit && reason.name == "DraftConflict":
+		return &Error{Code: protocol.ErrorDraftConflict, Message: "This edit changed on the Mac."}
 	}
 	return rejection(reason)
 }
@@ -469,6 +496,8 @@ func rejection(reason variant) *Error {
 		return outdated("This task does not run any more.")
 	case "Archived":
 		return &Error{Code: protocol.ErrorUnknownAgent, Message: "This agent is archived."}
+	case "DraftConflict":
+		return &Error{Code: protocol.ErrorDraftConflict, Message: "The draft changed on the Mac."}
 	}
 	message := ""
 	raw := false
@@ -539,4 +568,13 @@ func (r *recent[V]) put(key string, value V) {
 		delete(r.values, r.order[0])
 		r.order = r.order[1:]
 	}
+}
+
+// renew sets the value of a key, and makes the key the newest one.
+func (r *recent[V]) renew(key string, value V) {
+	if i := slices.Index(r.order, key); i >= 0 {
+		r.order = slices.Delete(r.order, i, i+1)
+		delete(r.values, key)
+	}
+	r.put(key, value)
 }

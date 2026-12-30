@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,7 +45,7 @@ type actionServer struct {
 	notifier *spyNotifier
 }
 
-func newActionServer(t *testing.T, act func(context.Context, protocol.ClientMessage) error) *actionServer {
+func newActionServer(t *testing.T, act func(context.Context, protocol.ClientMessage) (*int, error)) *actionServer {
 	t.Helper()
 	hub := NewHub(nil)
 	hub.SetClient(chasm.New(chasm.Config{}))
@@ -103,9 +104,9 @@ func TestActionRefusals(t *testing.T) {
 	}
 
 	called := false
-	s := newActionServer(t, func(context.Context, protocol.ClientMessage) error {
+	s := newActionServer(t, func(context.Context, protocol.ClientMessage) (*int, error) {
 		called = true
-		return nil
+		return nil, nil
 	})
 
 	const noContentType = "none"
@@ -130,6 +131,11 @@ func TestActionRefusals(t *testing.T) {
 		{name: "disallowed newAgent", body: []byte(`{"type":"newAgent","action":"` + actionID + `","project":"p1","kind":"claude","place":"worktree","text":"hi"}`)},
 		{name: "disallowed archive", body: []byte(`{"type":"archive","action":"` + actionID + `","agent":"a1"}`)},
 		{name: "disallowed markAutomationSeen", body: []byte(`{"type":"markAutomationSeen","action":"` + actionID + `","run":"` + runID + `"}`)},
+		{name: "disallowed saveDraft", body: []byte(`{"type":"saveDraft","action":"` + actionID + `","agent":"a1","rev":1,"text":"x"}`)},
+		{name: "disallowed finishEdit", body: []byte(`{"type":"finishEdit","action":"` + actionID + `","agent":"a1","edit":"` + runID + `","rev":1,"text":"x"}`)},
+		{name: "disallowed cancelEdit", body: []byte(`{"type":"cancelEdit","action":"` + actionID + `","agent":"a1","edit":"` + runID + `"}`)},
+		{name: "disallowed edit of a queued prompt", body: []byte(`{"type":"queued","action":"` + actionID + `","agent":"a1","prompt":"` + runID + `","do":"edit"}`)},
+		{name: "disallowed prompt with a file", body: []byte(`{"type":"prompt","action":"` + actionID + `","agent":"a1","text":"x","mode":"steer","files":["` + strings.Repeat("0", 64) + `"]}`)},
 		{name: "empty prompt", body: []byte(`{"type":"prompt","action":"` + actionID + `","agent":"a1","text":"   ","mode":"steer"}`)},
 		{name: "oversized prompt", body: tooLongPrompt},
 		{name: "oversized deny reason", body: tooLongReason},
@@ -181,9 +187,9 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got protocol.ClientMessage
-		s := newActionServer(t, func(_ context.Context, msg protocol.ClientMessage) error {
+		s := newActionServer(t, func(_ context.Context, msg protocol.ClientMessage) (*int, error) {
 			got = msg
-			return nil
+			return nil, nil
 		})
 		res, respBody := s.post("application/json", body)
 		if res.StatusCode != http.StatusNoContent || len(respBody) != 0 {
@@ -202,8 +208,8 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 	}
 
 	t.Run("chasm error does not reset agent", func(t *testing.T) {
-		s := newActionServer(t, func(context.Context, protocol.ClientMessage) error {
-			return &chasm.Error{Code: protocol.ErrorRejected, Message: "This question has multiple parts. Open Rekku to answer it."}
+		s := newActionServer(t, func(context.Context, protocol.ClientMessage) (*int, error) {
+			return nil, &chasm.Error{Code: protocol.ErrorRejected, Message: "This question has multiple parts. Open Rekku to answer it."}
 		})
 		body := []byte(`{"type":"answer","action":"` + actionID + `","agent":"a1","request":"1:req-1","answers":[{"labels":[],"text":"x"}]}`)
 		res, respBody := s.post("application/json", body)
@@ -214,8 +220,8 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 	})
 
 	t.Run("non-chasm error does not reset agent", func(t *testing.T) {
-		s := newActionServer(t, func(context.Context, protocol.ClientMessage) error {
-			return errors.New("pipe broken")
+		s := newActionServer(t, func(context.Context, protocol.ClientMessage) (*int, error) {
+			return nil, errors.New("pipe broken")
 		})
 		body := []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:req-1"}`)
 		res, respBody := s.post("application/json", body)
@@ -225,13 +231,36 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 		}
 	})
 
+	// The phone saves a draft by itself, also when the owner leaves the chat.
+	t.Run("only the end of an edit resets agent", func(t *testing.T) {
+		hub := NewHub(nil)
+		rev := 8
+		hub.act = func(context.Context, protocol.ClientMessage) (*int, error) { return &rev, nil }
+		spy := &spyNotifier{}
+		hub.notifier = spy
+		for _, msg := range []protocol.ClientMessage{
+			protocol.SaveDraft{Action: actionID, Agent: "a1"},
+			protocol.SaveDraft{Action: actionID, Agent: "a1", Edit: actionID},
+			protocol.FinishEdit{Action: actionID, Agent: "a2", Edit: actionID},
+			protocol.CancelEdit{Action: actionID, Agent: "a3", Edit: actionID},
+		} {
+			_, agent, kind, _ := hub.classifyAction(msg)
+			if got, err := hub.runAction(context.Background(), "d1", "ws", agent, kind, msg); err != nil || got != &rev {
+				t.Errorf("%T: rev = %v, %v", msg, got, err)
+			}
+		}
+		if want := []string{"a2 ", "a3 "}; !slices.Equal(spy.resetAgents, want) {
+			t.Errorf("resetAgents = %q, want %q", spy.resetAgents, want)
+		}
+	})
+
 	t.Run("markAutomationSeen resets automation run", func(t *testing.T) {
 		const runID = "01REKKVTEST000000000000102"
 		hub := NewHub(nil)
-		hub.act = func(context.Context, protocol.ClientMessage) error { return nil }
+		hub.act = func(context.Context, protocol.ClientMessage) (*int, error) { return nil, nil }
 		spy := &spyNotifier{}
 		hub.notifier = spy
-		err := hub.runAction(context.Background(), "d1", "ws", "", "markAutomationSeen", protocol.MarkAutomationSeen{
+		_, err := hub.runAction(context.Background(), "d1", "ws", "", "markAutomationSeen", protocol.MarkAutomationSeen{
 			Action: actionID, Run: runID,
 		})
 		if err != nil {
@@ -250,13 +279,13 @@ func TestActionConcurrencyLimit(t *testing.T) {
 	const actionID = "01REKKVTEST000000000000101"
 	started := make(chan struct{}, maxRequests)
 	release := make(chan struct{})
-	s := newActionServer(t, func(ctx context.Context, _ protocol.ClientMessage) error {
+	s := newActionServer(t, func(ctx context.Context, _ protocol.ClientMessage) (*int, error) {
 		started <- struct{}{}
 		select {
 		case <-release:
-			return nil
+			return nil, nil
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 	})
 	body := []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:req-1"}`)
@@ -338,6 +367,19 @@ func TestClassifyAction(t *testing.T) {
 			wantAgent: "a1",
 			wantKind:  "prompt",
 		},
+		{
+			name:      "prompt with files and empty text",
+			msg:       protocol.Prompt{ID: 3, Agent: "a1", Files: []string{strings.Repeat("0", 64)}},
+			wantID:    3,
+			wantAgent: "a1",
+			wantKind:  "prompt",
+		},
+		{name: "empty draft", msg: protocol.SaveDraft{ID: 4, Agent: "a1"}, wantID: 4, wantAgent: "a1", wantKind: "saveDraft"},
+		{name: "longest draft", msg: protocol.SaveDraft{ID: 4, Agent: "a1", Text: strings.Repeat("a", maxPrompt)}, wantID: 4, wantAgent: "a1", wantKind: "saveDraft"},
+		{name: "draft over maxPrompt", msg: protocol.SaveDraft{ID: 4, Agent: "a1", Text: strings.Repeat("a", maxPrompt+1)}, wantID: 4, wantErr: true},
+		{name: "finishEdit", msg: protocol.FinishEdit{ID: 5, Agent: "a1", Text: "x"}, wantID: 5, wantAgent: "a1", wantKind: "finishEdit"},
+		{name: "finishEdit over maxPrompt", msg: protocol.FinishEdit{ID: 5, Agent: "a1", Text: strings.Repeat("a", maxPrompt+1)}, wantID: 5, wantErr: true},
+		{name: "cancelEdit", msg: protocol.CancelEdit{ID: 6, Agent: "a1"}, wantID: 6, wantAgent: "a1", wantKind: "cancelEdit"},
 		{
 			name:      "setupChange resolves setup agent",
 			msg:       protocol.SetupChange{ID: 42, Setup: "s1", Do: protocol.SetupRetry},
@@ -445,6 +487,13 @@ func TestWriteActionError(t *testing.T) {
 			wantCode: http.StatusConflict,
 			wantErr:  protocol.ErrorOutdated,
 			wantMsg:  "old",
+		},
+		{
+			name:     "draft_conflict",
+			err:      &chasm.Error{Code: protocol.ErrorDraftConflict, Message: "changed"},
+			wantCode: http.StatusConflict,
+			wantErr:  protocol.ErrorDraftConflict,
+			wantMsg:  "changed",
 		},
 		{
 			name:     "rejected non-raw message passes through",

@@ -1,6 +1,7 @@
 package chasm
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"slices"
@@ -184,5 +185,156 @@ func TestComposeFollowsChatState(t *testing.T) {
 	wantLines(t, "messages after the end of the edit", v.drain(), []string{"chatState", "compose"})
 	if v.phone.compose.Edit != nil || len(v.phone.state.Queued) != 0 {
 		t.Errorf("compose = %+v with the state %+v", v.phone.compose, v.phone.state)
+	}
+}
+
+// fileIDs returns the IDs of the files of a draft, as the phone sends them.
+func fileIDs(d protocol.Draft) []string {
+	var ids []string
+	for _, f := range d.Files {
+		ids = append(ids, f.File)
+	}
+	return ids
+}
+
+// What the phone does not know of an attachment comes back word for word, but
+// the images go first.
+func TestAttachmentsSurviveTheirWayOverThePhone(t *testing.T) {
+	const editImage = `{"Image":{"blob":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb","media_type":"image/jpeg","width":1176,"height":1568,"bytes":412803,"layout":"Row"}}`
+	uploaded := testImage
+	uploaded.Image = strings.Repeat("0", 64)
+	uploadedRaw := strings.Replace(testAttachment, testImage.Image, uploaded.Image, 1)
+	draft := draftWith(7, "x", pastedText, namedAttachment, `{"Invented":{"a":1.50}}`)
+	state := `{"draft":` + draft + `,"queued":[{"action":"` + testPrompt + `","text":"y","attachments":[` + videoFile + `],"editable":true}],` +
+		`"edit":{"id":"` + testEdit + `","prompt":"` + testPrompt + `","draft":` + draftWith(2, "y", otherFile, editImage) + `}}`
+	c := liveState(t, state).compose(testAgent)
+	inDraft := []string{namedAttachment, pastedText, `{"Invented":{"a":1.50}}`}
+	inEdit := []string{editImage, otherFile}
+	tests := []struct {
+		name string
+		msg  protocol.ClientMessage
+		want []string
+	}{
+		{"draft", protocol.SaveDraft{Action: testAction, Agent: testAgent, Images: c.Draft.Images, Files: fileIDs(*c.Draft)}, inDraft},
+		{"draft with another image", protocol.SaveDraft{Action: testAction, Agent: testAgent, Images: []protocol.Image{uploaded, testImage}}, []string{uploadedRaw, namedAttachment}},
+		{"edit", protocol.SaveDraft{Action: testAction, Agent: testAgent, Edit: testEdit, Images: c.Edit.Draft.Images, Files: fileIDs(c.Edit.Draft)}, inEdit},
+		{"end of the edit", protocol.FinishEdit{Action: testAction, Agent: testAgent, Edit: testEdit, Images: c.Edit.Draft.Images, Files: fileIDs(c.Edit.Draft)}, inEdit},
+		{"prompt", protocol.Prompt{Action: testAction, Agent: testAgent, Mode: "steer", Images: c.Draft.Images, Files: fileIDs(*c.Draft)}, inDraft},
+		{"file of the queue in the draft", protocol.SaveDraft{Action: testAction, Agent: testAgent, Files: []string{fileID(t, videoFile)}}, []string{videoFile}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payload, err := ActionOf(tt.msg, []byte(state))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := `"attachments":[` + strings.Join(tt.want, ",") + `]`; !strings.Contains(string(payload), want) {
+				t.Errorf("payload = %s\nwant %s", payload, want)
+			}
+		})
+	}
+}
+
+func TestUnknownFileOfADraft(t *testing.T) {
+	save := protocol.SaveDraft{Action: testAction, Agent: testAgent, Text: "x", Files: []string{fileID(t, videoFile)}}
+	_, err := ActionOf(save, []byte(`{"draft":`+draftWith(1, "x", otherFile)+`}`))
+	wantError(t, err, protocol.ErrorOutdated, "An attachment is not on the Mac any more. Take it out, or open the chat again.")
+}
+
+func TestAttachmentsInUseAreKept(t *testing.T) {
+	kept := newKeptAttachments()
+	state := func(draftFile, queued string) *live {
+		return liveState(t, `{"draft":`+draftWith(1, "", draftFile)+`,"queued":[`+queued+`]}`)
+	}
+	file := func(i int) string { return fmt.Sprintf(`{"File":{"path":"/f/%d"}}`, i) }
+	for i := range 2 * keptPerAgent {
+		kept.keep(testAgent, state(videoFile, `{"action":"q","text":"x","editable":true,"attachments":[`+file(i)+`]}`))
+	}
+	if _, ok := kept.find(testAgent, ofDraft, fileID(t, videoFile)); !ok {
+		t.Error("the file of the draft is lost")
+	}
+	if _, ok := kept.find(testAgent, ofDraft, fileID(t, file(0))); ok {
+		t.Error("the memory of an agent has no limit")
+	}
+
+	other := func(i int) string { return fmt.Sprintf("other %d", i) }
+	for i := range 2 * keptAgents {
+		kept.keep(other(i), state(otherFile, ""))
+		kept.keep(testAgent, state(videoFile, ""))
+	}
+	if !kept.knows(testAgent) || kept.knows(other(0)) || !kept.knows(other(2*keptAgents-1)) {
+		t.Error("the memory did not forget the agent that it saw the longest time ago")
+	}
+}
+
+func TestClientSavesADraftWithoutALiveState(t *testing.T) {
+	ct := newClientTest(t, nil)
+	ct.write("result", `{"Done":{"draft_rev":8}}`)
+	ct.start()
+	ct.connected()
+	save := protocol.SaveDraft{Action: testAction, Agent: testAgent, Rev: 7, Text: "x"}
+	for range 2 {
+		rev, err := ct.client.Act(context.Background(), save)
+		if err != nil || rev == nil || *rev != 8 {
+			t.Errorf("rev = %v, %v; want 8", rev, err)
+		}
+	}
+	if n := ct.count(`"Live"`); n != 0 {
+		t.Errorf("%d subscriptions of the live state, want none", n)
+	}
+	// Chasm answers other actions with the revision too.
+	if err := ct.run(protocol.QueuedChange{Action: testPrompt, Agent: testAgent, Prompt: testPrompt, Do: protocol.DoRemove}); err != nil {
+		t.Error(err)
+	}
+	ct.write("result", `{"Done":{}}`)
+	save.Action = testEdit
+	if err := ct.run(save); err != nil {
+		t.Error(err)
+	}
+	ct.write("result", `{"Rejected":{"reason":{"DraftConflict":{"current":{"rev":9,"text":"secret"}}}}}`)
+	save.Action = testSetup
+	wantError(t, ct.run(save), protocol.ErrorDraftConflict, "The draft changed on the Mac.")
+}
+
+func TestClientKeepsAttachmentsOfADraft(t *testing.T) {
+	log := captureLog(t)
+	for _, open := range []bool{true, false} {
+		t.Run(fmt.Sprintf("open chat %v", open), func(t *testing.T) {
+			ct := newClientTest(t, nil)
+			ct.write("live", `{"state":{},"draft":`+draftWith(7, "x", namedAttachment, pastedText)+`}`)
+			ct.start()
+			ct.connected()
+			if open {
+				ct.open()
+			}
+			save := protocol.SaveDraft{Action: testAction, Agent: testAgent, Rev: 7, Text: "xy", Images: []protocol.Image{testImage}, Files: []string{fileID(t, pastedText)}}
+			if err := ct.run(save); err != nil {
+				t.Fatal(err)
+			}
+			if n := ct.count(`"attachments":[` + namedAttachment + `,` + pastedText + `]`); n != 1 {
+				t.Errorf("commands = %q", ct.lines("commands"))
+			}
+
+			// Chasm refuses the retry if its payload is another one.
+			ct.client.mu.Lock()
+			ct.client.index.attachments = newKeptAttachments()
+			ct.client.mu.Unlock()
+			if err := ct.run(save); err != nil {
+				t.Errorf("the retry: %v", err)
+			}
+			if n := ct.count(`"Live"`); n != 1 {
+				t.Errorf("%d subscriptions of the live state, want 1", n)
+			}
+
+			acts := ct.count(`"Act"`)
+			save.Action, save.Files = testPrompt, []string{fileID(t, videoFile)}
+			wantCode(t, ct.run(save), protocol.ErrorOutdated)
+			if n := ct.count(`"Act"`); n != acts {
+				t.Error("the draft went to Chasm without its file")
+			}
+		})
+	}
+	if text := log.String(); strings.Contains(text, "callouts") || strings.Contains(text, "a <b>") {
+		t.Errorf("the log has the content of a draft: %s", text)
 	}
 }
