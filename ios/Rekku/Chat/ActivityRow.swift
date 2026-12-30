@@ -6,7 +6,8 @@ import SwiftUI
 struct ActivityRow: View {
   let model: ChatItemModel
   let onToggle: () -> Void
-  let onLoadDetail: () -> Void
+  /// `nil` when the server has no more than the text of the item.
+  let onLoadDetail: (() -> Void)?
   let onOpenImage: (ChatImage) -> Void
 
   @ScaledMetric(relativeTo: .subheadline) private var iconWidth = 24.0
@@ -14,8 +15,11 @@ struct ActivityRow: View {
 
   var body: some View {
     let item = model.item
+    let loadsDetail = onLoadDetail != nil && (item.detail || item.cut)
+    // The server sends the text of the reasoning in `text`, without `detail`.
+    let canOpen = loadsDetail || (item.kind == .reasoning && !item.text.isEmpty)
     VStack(alignment: .leading, spacing: 8) {
-      if item.canOpen {
+      if canOpen {
         Button {
           onToggle()
           isOpen.toggle()
@@ -38,8 +42,8 @@ struct ActivityRow: View {
         PromptImages(images: images, onOpen: onOpenImage)
           .padding(.leading, iconWidth + 8)
       }
-      if isOpen, item.canOpen {
-        if item.loadsDetail {
+      if isOpen, canOpen {
+        if loadsDetail, let onLoadDetail {
           ActivityDetail(model: model, detail: model.detail, onLoadDetail: onLoadDetail)
             // The model forgets the content when the item changes.
             .onChange(of: model.detail == nil, initial: true) { _, isMissing in
@@ -50,7 +54,7 @@ struct ActivityRow: View {
             model: model,
             detail: .loaded(
               sections: [DetailSection(format: .markdown, text: item.text)], isCut: false),
-            onLoadDetail: onLoadDetail)
+            onLoadDetail: {})
         }
       }
     }
@@ -58,14 +62,6 @@ struct ActivityRow: View {
 }
 
 extension ChatItem {
-  /// `true` when `openItem` has more than `text`.
-  fileprivate var loadsDetail: Bool { detail || cut }
-
-  /// The server sends the text of the reasoning in `text`, without `detail`.
-  fileprivate var canOpen: Bool {
-    loadsDetail || (kind == .reasoning && !text.isEmpty)
-  }
-
   fileprivate var lineText: String {
     guard kind == .reasoning else { return text }
     return state == .running ? String(localized: "Thinking") : String(localized: "Reasoning")

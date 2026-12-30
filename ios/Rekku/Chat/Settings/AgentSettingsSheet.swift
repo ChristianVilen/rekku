@@ -2,41 +2,54 @@ import RekkuProtocol
 import SwiftUI
 
 /// The model, the effort, and the mode of one agent. Each has a page with its values, where one tap
-/// changes it. Below them are the limits of the plan.
+/// changes it. Above them is the list of the owner's prompts, and below them are the limits of the
+/// plan.
 struct AgentSettingsSheet: View {
   let settings: AgentSettingsModel
   let agentTitle: String
   let kind: AgentKind?
   let usage: PlanUsage?
   let canAct: Bool
+  /// `nil` when the server cannot list the prompts of a chat.
+  let onLoadPrompts: PromptListModel.Load?
+  let onOpenPrompt: (SentPrompt) -> Void
 
   @State private var path: [SettingPage] = []
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     NavigationStack(path: $path) {
-      SettingsOverview(settings: settings, usage: usage, canAct: canAct)
-        .navigationTitle("Agent settings")
-        .navigationSubtitle(Text(verbatim: agentTitle))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .cancellationAction) {
-            Button("Close", systemImage: "xmark") { dismiss() }
-          }
+      SettingsOverview(
+        settings: settings, usage: usage, canAct: canAct, hasPrompts: onLoadPrompts != nil
+      )
+      .navigationTitle("Agent settings")
+      .navigationSubtitle(Text(verbatim: agentTitle))
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) {
+          Button("Close", systemImage: "xmark") { dismiss() }
         }
-        .navigationDestination(for: SettingPage.self) { page in
-          Group {
-            switch page {
-            case .model: ModelPage(settings: settings) { path = [] }
-            case .effort: EffortPage(settings: settings) { path = [] }
-            case .mode:
-              ModePage(settings: settings, restartsForBypass: kind == .agy) { path = [] }
+      }
+      .navigationDestination(for: SettingPage.self) { page in
+        Group {
+          switch page {
+          case .model: ModelPage(settings: settings) { path = [] }
+          case .effort: EffortPage(settings: settings) { path = [] }
+          case .mode:
+            ModePage(settings: settings, restartsForBypass: kind == .agy) { path = [] }
+          case .prompts:
+            if let onLoadPrompts {
+              PromptsPage(load: onLoadPrompts) { prompt in
+                dismiss()
+                onOpenPrompt(prompt)
+              }
             }
           }
-          .disabled(!canAct)
-          .navigationTitle(page.title)
-          .navigationBarTitleDisplayMode(.inline)
         }
+        .disabled(!canAct && page != .prompts)
+        .navigationTitle(page.title)
+        .navigationBarTitleDisplayMode(.inline)
+      }
     }
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
@@ -48,13 +61,14 @@ struct AgentSettingsSheet: View {
 }
 
 private enum SettingPage {
-  case model, effort, mode
+  case model, effort, mode, prompts
 
   var title: LocalizedStringKey {
     switch self {
     case .model: "Model"
     case .effort: "Effort"
     case .mode: "Mode"
+    case .prompts: "Your prompts"
     }
   }
 }
@@ -65,9 +79,19 @@ private struct SettingsOverview: View {
   let settings: AgentSettingsModel
   let usage: PlanUsage?
   let canAct: Bool
+  let hasPrompts: Bool
 
   var body: some View {
     List {
+      if hasPrompts {
+        Section {
+          NavigationLink(value: SettingPage.prompts) {
+            Label(SettingPage.prompts.title, systemImage: "text.bubble")
+              .foregroundStyle(Theme.strong)
+          }
+        }
+        .themedRows()
+      }
       if settings.reported == nil {
         ProgressView("Loading the settings")
           .frame(maxWidth: .infinity)

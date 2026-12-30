@@ -5,7 +5,8 @@ import SwiftUI
 struct ChatItemRow: View {
   let model: ChatItemModel
   let onToggle: () -> Void
-  let onLoadDetail: () -> Void
+  /// `nil` in a past chat, where the server has no more than the text of an item.
+  let onLoadDetail: (() -> Void)?
   let onOpenImage: (ChatImage) -> Void
 
   var body: some View {
@@ -37,8 +38,12 @@ struct ChatItemRow: View {
 
   @ViewBuilder
   private func fullTextButton(_ item: ChatItem) -> some View {
-    if item.cut || item.detail {
-      FullTextButton(model: model, onLoadDetail: onLoadDetail)
+    if let onLoadDetail {
+      if item.cut || item.detail {
+        FullTextButton(model: model, onLoadDetail: onLoadDetail)
+      }
+    } else if item.cut {
+      CutNotice()
     }
   }
 }

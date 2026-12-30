@@ -19,16 +19,9 @@ final class ChatModel {
 
   // MARK: Content
 
-  /// The items in the order of the chat. This array changes only when items come, go, or move.
-  /// A view that shows one item reads its `ChatItemModel`.
-  private(set) var items: [ChatItemModel] = []
-  /// `true` after the first `chat` message. Before that, an empty `items` means "loading".
+  let transcript = TranscriptModel()
+  /// `true` after the first `chat` message. Before that, an empty `transcript` means "loading".
   private(set) var hasLoaded = false
-  /// `true` when the server has items before the first one.
-  private(set) var hasOlder = false
-  private(set) var isLoadingOlder = false
-  /// `true` after `loadOlder` failed, until the next try or the next `chat`.
-  private(set) var hasOlderFailed = false
   /// Why the chat did not open, for example because the agent does not exist any more. `nil` while
   /// this device archives the agent: then the chat closes, and the error would show for a moment.
   var problem: String? { actions.isArchiving(agent) ? nil : openProblem }
@@ -66,7 +59,9 @@ final class ChatModel {
 
   @ObservationIgnored private let connection: ServerConnection
   @ObservationIgnored private let actions: ActionOutbox
-  @ObservationIgnored private var itemsByID: [ItemID: ChatItemModel] = [:]
+  /// Counts the loads of older items and the ends of the stream, so that a late failure of an older
+  /// load does nothing.
+  @ObservationIgnored private var loadNumber = 0
   /// `true` between `openChat` and the `chat` that answers it. Until then, changes belong to an
   /// old stream.
   @ObservationIgnored private var waitsForChat = true
@@ -91,6 +86,7 @@ final class ChatModel {
     self.actions = actions
     self.compose = compose
     settings = AgentSettingsModel(agent: agent, actions: actions)
+    transcript.onLoad = { [weak self] in self?.loadOlder(until: $0.until) }
   }
 
   // MARK: - Follow the chat
@@ -108,26 +104,48 @@ final class ChatModel {
   /// How many items to ask for. After a reconnect it covers the older items that the owner
   /// loaded, so the place on the screen does not go away.
   var openCount: Int {
-    min(max(items.count, Self.firstCount), Self.maxCount)
+    min(max(transcript.count, Self.firstCount), Self.maxCount)
   }
 
-  /// Returns `false` when it did not start to load.
-  @discardableResult
-  func loadOlder() -> Bool {
-    guard hasOlder, !isLoadingOlder, !waitsForChat else { return false }
-    isLoadingOlder = true
-    hasOlderFailed = false
+  private func loadOlder(until position: Int?) {
+    loadNumber += 1
+    let number = loadNumber
     Task {
       do {
-        try await connection.loadOlder()
+        try await connection.loadOlder(until: position)
       } catch {
         logger.error("loadOlder failed: \(error.localizedDescription, privacy: .public)")
-        isLoadingOlder = false
-        hasOlderFailed = true
+        if number == loadNumber { transcript.loadDidFail() }
       }
     }
-    return true
   }
+
+  // MARK: - Jumps
+
+  /// Goes to the message that a search found in this chat.
+  func jump(to message: FoundChatMessage) {
+    guard message.agent == agent else { return }
+    transcript.jump { [connection] in
+      do {
+        let found = try await connection.findMessage(message)
+        return TranscriptSync.Place(id: found.item, pos: found.pos)
+      } catch RequestFailure.server(let error) where error.code == .unknownItem {
+        return nil
+      }
+    }
+  }
+
+  func jump(to prompt: SentPrompt) {
+    transcript.jump(to: TranscriptSync.Place(id: prompt.item, pos: prompt.pos))
+  }
+
+  /// The owner's prompts in this chat before the position `before`, or the newest ones.
+  func loadPrompts(before position: Int?) async throws -> PromptList {
+    try await connection.loadPrompts(of: agent, before: position)
+  }
+
+  /// `true` when the server can list the prompts of a chat.
+  var hasPromptList: Bool { connection.hasSearch }
 
   /// Loads the full content of an item into its `detail`.
   func loadDetail(of model: ChatItemModel) {
@@ -162,6 +180,8 @@ final class ChatModel {
   func sendPrompt(_ content: PromptContent, mode: PromptMode = .steer) -> Bool {
     guard !content.isBlank, requests.isEmpty else { return false }
     actions.send(.prompt(content.trimmed, mode: mode), to: agent)
+    // A window that is away from the end does not follow new items, and this one is the owner's.
+    if !transcript.showsEnd { transcript.showEnd() }
     compose.notice = nil
     saveClearedBox()
     return true
@@ -342,7 +362,8 @@ final class ChatModel {
   /// No more changes come until the next `chat`.
   func streamDidEnd() {
     waitsForChat = true
-    isLoadingOlder = false
+    loadNumber += 1
+    transcript.streamDidEnd()
   }
 
   func didFail(_ message: String) {
@@ -353,20 +374,16 @@ final class ChatModel {
     switch message {
     case .chat(let chat) where chat.agent == agent:
       waitsForChat = false
-      isLoadingOlder = false
-      hasOlderFailed = false
-      show(chat.items, keepingOthers: false)
-      hasOlder = chat.older
+      transcript.receive(chat.items, older: chat.older)
       hasLoaded = true
       markSeenIfRead()
     case .chatOlder(let older) where older.agent == agent && !waitsForChat:
-      isLoadingOlder = false
-      show(older.items, keepingOthers: true)
-      hasOlder = older.older
+      loadNumber += 1
+      transcript.receiveOlder(older.items, older: older.older)
     case .chatUpdate(let update) where update.agent == agent && !waitsForChat:
-      show(update.items, removing: update.removed ?? [], keepingOthers: true)
+      transcript.update(update.items, removed: update.removed ?? [])
     case .chatText(let text) where text.agent == agent && !waitsForChat:
-      if itemsByID[text.item]?.append(text.text, at: text.offset) != true {
+      if transcript.item(for: text.item)?.append(text.text, at: text.offset) != true {
         resync()
       }
     case .chatState(let state) where state.agent == agent:
@@ -379,30 +396,6 @@ final class ChatModel {
       if list.commands != commands { commands = list.commands }
     default:
       break
-    }
-  }
-
-  private func show(
-    _ newItems: [ChatItem], removing removed: [ItemID] = [], keepingOthers: Bool
-  ) {
-    var models = keepingOthers ? itemsByID : [:]
-    var listChanged = !keepingOthers
-    for id in removed where models.removeValue(forKey: id) != nil {
-      listChanged = true
-    }
-    for item in newItems {
-      // The same object for the same item, so its row keeps its state.
-      if let model = itemsByID[item.id] {
-        if model.replace(with: item) { listChanged = true }
-        models[item.id] = model
-      } else {
-        models[item.id] = ChatItemModel(item)
-        listChanged = true
-      }
-    }
-    itemsByID = models
-    if listChanged {
-      items = models.values.sorted { $0.item.pos < $1.item.pos }
     }
   }
 
@@ -430,7 +423,7 @@ final class ChatModel {
   /// that a fault on the server cannot make a fast loop.
   private func resync() {
     logger.error("Streamed text does not fit. Opening the chat again.")
-    waitsForChat = true
+    streamDidEnd()
     let now = ContinuousClock.now
     let wait = lastResync.map { max(.zero, $0 + .seconds(2) - now) } ?? .zero
     lastResync = now + wait

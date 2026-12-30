@@ -2,85 +2,118 @@ import RekkuProtocol
 import SwiftUI
 
 /// The items of a chat, oldest first, with older items on request. It follows the end of the chat
-/// until the owner scrolls away from it or opens an item.
+/// until the owner scrolls away from it, opens an item, or jumps to an item. After a jump to a far
+/// item, only the items around it show.
 struct ChatTranscript: View {
-  let chat: ChatModel
+  let transcript: TranscriptModel
   /// The height of what floats over the top of the chat.
   let topOverlayHeight: CGFloat
   @Binding var isEndVisible: Bool
+  /// `nil` when the items have no more content than their text.
+  let onLoadDetail: ((ChatItemModel) -> Void)?
+  let onOpenImage: (ChatImage) -> Void
 
   @State private var position = ScrollPosition(idType: ItemID.self)
   @State private var followsEnd = true
-  /// The oldest item that shows. `nil` for all items.
-  @State private var firstShown: ItemID?
-  /// The oldest item at the tap on "Load older". The view returns to it when older items arrive.
-  @State private var itemBelowButton: ItemID?
+  /// `true` at the end of the items that show, which can be far from the end of the chat.
+  @State private var isAtLastItem = true
+  /// The item next to the button that the owner tapped. The view returns to it when the other items
+  /// are there.
+  @State private var keptItem: KeptItem?
   /// The newest item that the owner had on the screen before the chat went on without them. `nil`
   /// while they are at the end.
   @State private var lastSeenItem: ItemID?
+  /// The target of the last jump, for a moment.
+  @State private var markedItem: ItemID?
+  @State private var landings = 0
+  @AccessibilityFocusState private var focusedItem: ItemID?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-  /// The app gets slow when many more items show.
-  private static let maxShown = 200
-  /// How many items stay when there are more than `maxShown`.
-  private static let keptCount = 100
-  private static let olderCount = 60
-
   var body: some View {
-    let shownItems = chat.items[firstShownIndex...]
+    let items = transcript.shownItems
     ScrollView {
       // Not a lazy stack. That only estimates the height of the rows that are not on the screen, and
       // a wrong estimate puts the end of the chat where nothing is: then the chat is empty.
       VStack(alignment: .leading, spacing: 12) {
-        if chat.hasOlder || shownItems.startIndex > 0 {
+        if transcript.hasOlder {
           LoadOlderButton(
-            isLoading: chat.isLoadingOlder, hasFailed: chat.hasOlderFailed, action: loadOlder)
+            isLoading: transcript.isLoadingOlder, hasFailed: transcript.hasOlderFailed,
+            action: loadOlder)
         }
-        ForEach(shownItems, content: row)
+        ForEach(items, content: row)
+        if !transcript.showsEnd {
+          ShowNewerButton(action: showNewer)
+        }
       }
       .scrollTargetLayout()
-      .padding(.top, 12)
       .padding(.bottom, 20)
     }
-    .contentMargins(.top, topOverlayHeight, for: .scrollContent)
+    // The space also stays over the target of a jump.
+    .contentMargins(.top, topOverlayHeight + 12, for: .scrollContent)
     .scrollPosition($position)
     .defaultScrollAnchor(.bottom, for: .initialOffset)
     .defaultScrollAnchor(.bottom, for: .alignment)
     .scrollDismissesKeyboard(.interactively)
     .onScrollGeometryChange(for: Bool.self, of: \.isAtEnd) { _, isAtEnd in
+      isAtLastItem = isAtEnd
+    }
+    .onChange(of: isAtLastItem && transcript.showsEnd) { _, isAtEnd in
       isEndVisible = isAtEnd
-      lastSeenItem = isAtEnd ? nil : lastSeenItem ?? chat.items.last?.id
+      lastSeenItem = isAtEnd ? nil : lastSeenItem ?? transcript.newestItem
     }
     .onScrollPhaseChange { old, new, context in
+      let isAtEnd = context.geometry.isAtEnd && transcript.showsEnd
       if new == .interacting {
-        if context.geometry.isAtEnd { lastSeenItem = nil }
+        if isAtEnd { lastSeenItem = nil }
         followsEnd = false
       } else if new == .idle, old != .animating {
-        followsEnd = context.geometry.isAtEnd
+        followsEnd = isAtEnd
       }
     }
     // Also when the controls under the chat grow, which `defaultScrollAnchor` does not handle.
     .onScrollGeometryChange(for: EndPosition.self, of: \.endPosition) { _, end in
       if followsEnd, end.isAway { position.scrollTo(edge: .bottom) }
     }
-    // Both in one value: the older items arrive in the same update that ends the load.
-    .onChange(of: OlderItems(first: shownItems.first?.id, isLoading: chat.isLoadingOlder)) {
-      _, older in
-      guard let itemBelowButton, !older.isLoading else { return }
-      self.itemBelowButton = nil
-      // The button stays the first row, so without this the view shows the start of the new items.
-      if older.first != itemBelowButton { position.scrollTo(id: itemBelowButton, anchor: .top) }
+    // All in one value, because only one of them can say where the view goes. The older items arrive
+    // in the same update that ends the load.
+    .onChange(
+      of: ShownPart(
+        first: items.first?.id, last: items.last?.id, isLoadingOlder: transcript.isLoadingOlder,
+        landing: transcript.landing, endRequests: transcript.endRequests), initial: true
+    ) { old, new in
+      if let landing = new.landing {
+        let wasThere = old.landing == nil && old.first == new.first && old.last == new.last
+        land(on: landing, isAnimated: wasThere && !reduceMotion)
+      } else if old.endRequests != new.endRequests {
+        keptItem = nil
+        followsEnd = true
+        position.scrollTo(edge: .bottom)
+      } else if !new.isLoadingOlder {
+        returnToKeptItem(in: new)
+      }
     }
-    .onChange(of: chat.items.last?.id) { previous, _ in
+    .onChange(of: transcript.newestItem) { previous, newest in
       // The new item itself can push the end off the screen, and then it counts as new.
       if !followsEnd, lastSeenItem == nil { lastSeenItem = previous }
-      if followsEnd, shownItems.count > Self.maxShown {
-        firstShown = shownItems.suffix(Self.keptCount).first?.id
-      }
+      if followsEnd { transcript.trimToEnd() }
       // The owner's own prompt, which can arrive while the owner reads older items.
-      guard let last = chat.items.last?.item, last.kind == .prompt, last.from == nil else { return }
+      guard transcript.showsEnd, let newest, let last = transcript.item(for: newest)?.item,
+        last.kind == .prompt, last.from == nil
+      else { return }
       followsEnd = true
       position.scrollTo(edge: .bottom)
+    }
+    .task(id: landings) {
+      guard markedItem != nil else { return }
+      try? await Task.sleep(for: .seconds(2))
+      guard !Task.isCancelled else { return }
+      withAnimation(reduceMotion ? nil : .easeOut(duration: 0.6)) { markedItem = nil }
+    }
+    .overlay(alignment: .top) {
+      JumpStatusCard(
+        jump: transcript.jump, onCancel: transcript.cancelJump, onRetry: transcript.retryJump
+      )
+      .padding(.top, topOverlayHeight + 8)
     }
     .overlay(alignment: .bottomTrailing) {
       ZStack {
@@ -101,47 +134,90 @@ struct ChatTranscript: View {
     ChatItemRow(
       model: model,
       onToggle: { followsEnd = false },
-      onLoadDetail: { chat.loadDetail(of: model) },
-      onOpenImage: { chat.openImage = $0 }
+      onLoadDetail: onLoadDetail.map { load in { load(model) } },
+      onOpenImage: onOpenImage
     )
     .padding(.horizontal, 16)
     .frame(maxWidth: ChatLayout.maxWidth, alignment: .leading)
+    .background {
+      if markedItem == model.id {
+        RoundedRectangle(cornerRadius: 16)
+          .fill(Theme.accent.opacity(0.22))
+          .padding(.horizontal, 6)
+          .padding(.vertical, -6)
+      }
+    }
     .frame(maxWidth: .infinity)
+    .accessibilityFocused($focusedItem, equals: model.id)
   }
 
   private var hasNewItems: Bool {
     guard let lastSeenItem else { return false }
-    return chat.items.last?.id != lastSeenItem
+    return transcript.newestItem != lastSeenItem
+  }
+
+  private func land(on item: ItemID, isAnimated: Bool) {
+    keptItem = nil
+    followsEnd = false
+    withAnimation(isAnimated ? .smooth(duration: 0.35) : nil) {
+      position.scrollTo(id: item, anchor: .top)
+    }
+    markedItem = item
+    landings += 1
+    focusedItem = item
+    transcript.didLand()
   }
 
   private func jumpToEnd() {
+    guard transcript.showsEnd else {
+      transcript.showEnd()
+      return
+    }
+    transcript.cancelJump()
     followsEnd = true
     withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
       position.scrollTo(edge: .bottom)
     }
   }
 
-  private var firstShownIndex: Int {
-    guard let firstShown else { return 0 }
-    return chat.items.firstIndex { $0.id == firstShown } ?? 0
+  private func loadOlder() {
+    followsEnd = false
+    keptItem = transcript.shownItems.first.map { KeptItem(id: $0.id, edge: .top) }
+    transcript.loadOlder()
   }
 
-  private func loadOlder() {
-    let index = firstShownIndex
-    let firstItem = chat.items.isEmpty ? nil : chat.items[index].id
-    if index > 0 {
-      firstShown = index > Self.olderCount ? chat.items[index - Self.olderCount].id : nil
-    } else if !chat.loadOlder() {
-      return
-    }
+  private func showNewer() {
     followsEnd = false
-    itemBelowButton = firstItem
+    keptItem = transcript.shownItems.last.map { KeptItem(id: $0.id, edge: .bottom) }
+    transcript.showNewer()
+  }
+
+  /// The button stays the first or the last row, so without this the view shows the other end of the
+  /// items that arrived.
+  private func returnToKeptItem(in part: ShownPart) {
+    guard let keptItem else { return }
+    self.keptItem = nil
+    switch keptItem.edge {
+    case .top:
+      if part.first != keptItem.id { position.scrollTo(id: keptItem.id, anchor: .top) }
+    case .bottom:
+      if part.last != keptItem.id { position.scrollTo(id: keptItem.id, anchor: .bottom) }
+    }
   }
 }
 
-private struct OlderItems: Equatable {
+private struct KeptItem: Equatable {
+  let id: ItemID
+  /// Where the item was on the screen.
+  let edge: VerticalEdge
+}
+
+private struct ShownPart: Equatable {
   let first: ItemID?
-  let isLoading: Bool
+  let last: ItemID?
+  let isLoadingOlder: Bool
+  let landing: ItemID?
+  let endRequests: Int
 }
 
 private struct EndPosition: Equatable {
@@ -220,5 +296,18 @@ private struct LoadOlderButton: View {
       .contentShape(.rect)
     }
     .disabled(isLoading)
+  }
+}
+
+private struct ShowNewerButton: View {
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Text("Show newer")
+        .foregroundStyle(Theme.accent)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .contentShape(.rect)
+    }
   }
 }

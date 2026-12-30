@@ -22,6 +22,9 @@ struct ChatScreen: View {
   let splitAction: SplitChatAction?
   let startsDictation: Bool
   let onDictationStarted: () -> Void
+  /// The message where the chat must go.
+  let foundMessage: FoundChatMessage?
+  let onJumpStarted: () -> Void
 
   @State private var chat: ChatModel
   @State private var dictation: DictationController
@@ -53,7 +56,9 @@ struct ChatScreen: View {
     onToggleSidebar: (() -> Void)? = nil,
     splitAction: SplitChatAction? = nil,
     startsDictation: Bool = false,
-    onDictationStarted: @escaping () -> Void = {}
+    onDictationStarted: @escaping () -> Void = {},
+    foundMessage: FoundChatMessage? = nil,
+    onJumpStarted: @escaping () -> Void = {}
   ) {
     self.connection = connection
     self.actions = actions
@@ -67,6 +72,8 @@ struct ChatScreen: View {
     self.splitAction = splitAction
     self.startsDictation = startsDictation
     self.onDictationStarted = onDictationStarted
+    self.foundMessage = foundMessage
+    self.onJumpStarted = onJumpStarted
     let compose = drafts.composer(for: agent)
     _chat = State(
       initialValue: ChatModel(
@@ -126,7 +133,9 @@ struct ChatScreen: View {
       .sheet(isPresented: $showsSettings) {
         AgentSettingsSheet(
           settings: chat.settings, agentTitle: agent?.chatTitle ?? "", kind: agent?.kind,
-          usage: agent.flatMap { connection.usage(of: $0.kind) }, canAct: chat.canAct)
+          usage: agent.flatMap { connection.usage(of: $0.kind) }, canAct: chat.canAct,
+          onLoadPrompts: chat.hasPromptList ? { try await chat.loadPrompts(before: $0) } : nil,
+          onOpenPrompt: chat.jump)
       }
       .onAppear {
         chat.open()
@@ -147,6 +156,11 @@ struct ChatScreen: View {
         guard starts else { return }
         dictationTrigger += 1
         onDictationStarted()
+      }
+      .onChange(of: foundMessage, initial: true) { _, message in
+        guard let message else { return }
+        chat.jump(to: message)
+        onJumpStarted()
       }
       .onChange(of: agent?.status) { previous, current in
         if previous == .working, current == .waiting {
@@ -173,7 +187,9 @@ struct ChatScreen: View {
       }
     } else if chat.hasLoaded {
       ChatTranscript(
-        chat: chat, topOverlayHeight: topOverlayHeight, isEndVisible: $isEndVisible)
+        transcript: chat.transcript, topOverlayHeight: topOverlayHeight,
+        isEndVisible: $isEndVisible, onLoadDetail: chat.loadDetail,
+        onOpenImage: { chat.openImage = $0 })
     } else {
       ProgressView("Loading the chat")
         .frame(maxWidth: .infinity, maxHeight: .infinity)
