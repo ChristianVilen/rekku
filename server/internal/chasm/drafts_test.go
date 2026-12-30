@@ -314,9 +314,9 @@ func TestClientSavesADraftWithoutALiveState(t *testing.T) {
 	ct.connected()
 	save := protocol.SaveDraft{Action: testAction, Agent: testAgent, Rev: 7, Text: "x"}
 	for range 2 {
-		rev, err := ct.client.Act(context.Background(), save)
-		if err != nil || rev == nil || *rev != 8 {
-			t.Errorf("rev = %v, %v; want 8", rev, err)
+		ok, err := ct.client.Act(context.Background(), save)
+		if err != nil || ok.Rev == nil || *ok.Rev != 8 {
+			t.Errorf("rev = %v, %v; want 8", ok.Rev, err)
 		}
 	}
 	if n := ct.count(`"Live"`); n != 0 {

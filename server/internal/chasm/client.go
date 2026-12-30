@@ -92,6 +92,9 @@ type Client struct {
 	acks     map[string]*ack
 	chats    map[*Chat]struct{}
 	payloads *recent[json.RawMessage]
+
+	// historyTurn has a value while a request to Chasm's history runs.
+	historyTurn chan struct{}
 }
 
 type subscription struct {
@@ -131,6 +134,7 @@ func New(cfg Config) *Client {
 		acks:          map[string]*ack{},
 		chats:         map[*Chat]struct{}{},
 		payloads:      newRecent[json.RawMessage](keptActions),
+		historyTurn:   make(chan struct{}, 1),
 	}
 }
 
@@ -497,7 +501,7 @@ func (c *Client) readyLocked(agent string) error {
 // actionReadyLocked is readyLocked for the target of an action.
 func (c *Client) actionReadyLocked(p *pending) error {
 	switch {
-	case p.on == onSetup, p.on == onAutomation:
+	case p.on == onSetup, p.on == onAutomation, p.on == onHistory:
 		return c.connectedLocked()
 	case p.on == onProject:
 		if err := c.connectedLocked(); err != nil {
@@ -555,14 +559,15 @@ func (c *Client) unsubscribeLocked(id uint32) {
 }
 
 // Act runs an action of the phone and waits for its result. An error for the
-// phone is an *Error. rev is the new revision after a SaveDraft, or nil if Chasm
-// gives none.
-func (c *Client) Act(ctx context.Context, msg protocol.ClientMessage) (rev *int, err error) {
+// phone is an *Error. The caller sets Re of the answer. Rev is the new revision
+// after a SaveDraft, or nil if Chasm gives none. Agent is the one that has the
+// chat after a ContinueChat.
+func (c *Client) Act(ctx context.Context, msg protocol.ClientMessage) (protocol.OK, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.answerTimeout)
 	defer cancel()
 	p, err := newPending(msg)
 	if err != nil {
-		return nil, err
+		return protocol.OK{}, err
 	}
 	c.mu.Lock()
 	err = c.actionReadyLocked(p)
@@ -571,31 +576,47 @@ func (c *Client) Act(ctx context.Context, msg protocol.ClientMessage) (rev *int,
 	}
 	c.mu.Unlock()
 	if err != nil {
-		return nil, err
+		return protocol.OK{}, err
 	}
-	if p.payload == nil {
+	switch {
+	case p.payload != nil:
+	case p.on == onHistory:
+		agent, payload, err := c.continuePast(ctx, p.past)
+		if err != nil || agent != "" {
+			return protocol.OK{Agent: agent}, err
+		}
+		c.mu.Lock()
+		c.payloads.put(p.id, payload)
+		// The first payload, if the phone sent the action two times at once.
+		p.payload, _ = c.payloads.get(p.id)
+		c.mu.Unlock()
+	default:
 		l, err := c.liveState(ctx, p.agent)
 		if err != nil {
-			return nil, err
+			return protocol.OK{}, err
 		}
 		c.mu.Lock()
 		p.payload, err = c.payloadLocked(p, l)
 		c.mu.Unlock()
 		if err != nil {
-			return nil, err
+			return protocol.OK{}, err
 		}
 	}
 	result, err := c.sendAction(ctx, p)
 	if err != nil {
-		return nil, err
+		return protocol.OK{}, err
 	}
 	if err := p.actError(result); err != nil {
-		return nil, err
+		return protocol.OK{}, err
 	}
+	var ok protocol.OK
 	if p.savesDraft {
-		rev = draftRev(result)
+		ok.Rev = draftRev(result)
 	}
-	return rev, nil
+	if p.on == onHistory {
+		ok.Agent = createdAgent(result)
+	}
+	return ok, nil
 }
 
 // payloadLocked returns the payload of an action that needs more than its

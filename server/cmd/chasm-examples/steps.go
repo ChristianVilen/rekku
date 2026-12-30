@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,24 +35,170 @@ func (r *recorder) session(harness string, tail int) func() error {
 		if harness == "Agy" {
 			action["ask_approvals"] = true
 		}
-		result, err := r.setUp(object{"NewSession": action})
-		if err != nil {
-			return err
-		}
-		id, ok := get(result, "Done", "created", "Session", "session").(string)
-		if !ok {
-			return fmt.Errorf("no session: %v", result)
-		}
-		r.sess = id
-		if err := r.subscribeTimeline(tail); err != nil {
-			return err
-		}
-		if err := r.send(chasm.Subscribe(liveSub, chasm.LiveTopic(id))); err != nil {
-			return err
-		}
-		_, err = r.wait("live state", isSnapshot(liveSub, "Live"))
+		return r.newSession(json.RawMessage(marshal(object{"NewSession": action})), tail)
+	}
+}
+
+// newSession runs an action that makes a session, and follows its chat.
+func (r *recorder) newSession(action json.RawMessage, tail int) error {
+	result, err := r.run(newULID(), action)
+	if err != nil {
 		return err
 	}
+	id, ok := get(result, "Done", "created", "Session", "session").(string)
+	if !ok {
+		return fmt.Errorf("no session: %v", result)
+	}
+	r.sess = id
+	if err := r.subscribeTimeline(tail); err != nil {
+		return err
+	}
+	if err := r.send(chasm.Subscribe(liveSub, chasm.LiveTopic(id))); err != nil {
+		return err
+	}
+	_, err = r.wait("live state", isSnapshot(liveSub, "Live"))
+	return err
+}
+
+// pastChat is the chat of leavePastChat.
+var pastChat = chasm.PastChat{Harness: "Claude", Native: "5f0c1b1e-6f0a-4c55-9b51-0d7f3f0c9a11"}
+
+// leavePastChat writes the transcript of a chat that ran outside Chasm. The fake
+// Claude writes none.
+func (r *recorder) leavePastChat() error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(r.repo, home+"/") {
+		return fmt.Errorf("the repository is not in the temporary home %s", home)
+	}
+	dir := filepath.Join(home, ".claude", "projects", "past")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	var file bytes.Buffer
+	for i, line := range []object{
+		{"type": "user", "message": object{"role": "user", "content": "Sort the pears by weight"}},
+		{"type": "assistant", "message": object{"id": "m1", "role": "assistant", "content": []object{{"type": "text", "text": "I look at the scale first."}}}},
+		{"type": "assistant", "message": object{"id": "m1", "role": "assistant", "content": []object{
+			{"type": "tool_use", "id": "t1", "name": "Bash", "input": object{"command": "ls scale", "description": "List the scale"}},
+		}}},
+		{"type": "user", "message": object{"role": "user", "content": []object{{"type": "tool_result", "tool_use_id": "t1", "content": "one"}}}},
+		{"type": "assistant", "message": object{"id": "m2", "role": "assistant", "content": []object{{"type": "text", "text": "The päron are sorted."}}}},
+	} {
+		line["uuid"] = fmt.Sprintf("00000000-0000-4000-8000-00000000000%d", i+1)
+		line["parentUuid"] = nil
+		if i > 0 {
+			line["parentUuid"] = fmt.Sprintf("00000000-0000-4000-8000-00000000000%d", i)
+		}
+		line["sessionId"] = pastChat.Native
+		line["cwd"] = r.repo
+		line["timestamp"] = fmt.Sprintf("2026-01-01T00:00:0%dZ", i)
+		file.WriteString(marshal(line) + "\n")
+	}
+	return os.WriteFile(filepath.Join(dir, pastChat.Native+".jsonl"), file.Bytes(), 0o644)
+}
+
+// search looks in the history until the first result passes ok, because Chasm
+// reads changes a moment later.
+func (r *recorder) search(query string, ok func(hit any) bool) func() error {
+	return func() error {
+		for range 20 {
+			if err := r.settle(3 * time.Second); err != nil {
+				return err
+			}
+			body, err := r.fetch(func(id uint32) json.RawMessage { return chasm.FetchSearch(id, query, 100) })
+			if err != nil {
+				return err
+			}
+			if hits, _ := get(body, "Ok", "SearchHistory", "hits").([]any); len(hits) > 0 && ok(hits[0]) {
+				return nil
+			}
+		}
+		return fmt.Errorf("no result for %q", query)
+	}
+}
+
+func isPast(hit any) bool { return get(hit, "session") == nil && get(hit, "archived") == nil }
+
+func (r *recorder) isOpen(hit any) bool { return get(hit, "session") == r.sess }
+
+func (r *recorder) isArchived(hit any) bool { return get(hit, "archived") == r.sess }
+
+// expectFetch runs a fetch that must succeed, or fail if want is the name of an
+// error.
+func (r *recorder) expectFetch(want string, command func(id uint32) json.RawMessage) error {
+	body, err := r.fetch(command)
+	if err == nil && get(body, "Ok", want) == nil && get(body, "Err", want) == nil {
+		err = fmt.Errorf("the answer is %s, not %s", marshal(body), want)
+	}
+	return err
+}
+
+func (r *recorder) readPastChat() error {
+	unknown := chasm.PastChat{Harness: "Claude", Native: "5f0c1b1e-6f0a-4c55-9b51-0d7f3f0c9a12"}
+	err := errors.Join(
+		r.expectFetch("HistorySession", func(id uint32) json.RawMessage { return chasm.FetchHistorySession(id, pastChat) }),
+		r.expectFetch("NotFound", func(id uint32) json.RawMessage { return chasm.FetchHistorySession(id, unknown) }),
+		r.expectFetch("HistoryMessages", func(id uint32) json.RawMessage {
+			return chasm.FetchHistoryMessages(id, pastChat, nil, 50, nil)
+		}),
+	)
+	if err != nil {
+		return err
+	}
+	// From the line itself, because an object has only float64 numbers, and the
+	// IDs are too large for them.
+	var line struct {
+		Fetched struct {
+			Body struct {
+				Ok struct {
+					HistoryMessages struct {
+						Messages []struct {
+							ID int64 `json:"id"`
+						} `json:"messages"`
+					}
+				}
+			} `json:"body"`
+		}
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(r.tail(1), "< ")), &line); err != nil {
+		return err
+	}
+	messages := line.Fetched.Body.Ok.HistoryMessages.Messages
+	if len(messages) < 2 {
+		return fmt.Errorf("the past chat has %d messages", len(messages))
+	}
+	r.message = messages[len(messages)-1].ID
+	return r.expectFetch("HistoryMessages", func(id uint32) json.RawMessage {
+		return chasm.FetchHistoryMessages(id, pastChat, &r.message, 1, &messages[0].ID)
+	})
+}
+
+func (r *recorder) continuePast() error {
+	return r.newSession(chasm.ResumeSession(pastChat, r.repo), 50)
+}
+
+func (r *recorder) findPrompt() error {
+	return errors.Join(
+		r.expectFetch("SessionPrompts", func(id uint32) json.RawMessage {
+			return chasm.FetchSessionPrompts(id, r.sess, math.MaxInt64)
+		}),
+		r.expectFetch("FindMessage", func(id uint32) json.RawMessage {
+			return chasm.FetchFindMessage(id, r.sess, pastChat, r.message, []string{"The päron"})
+		}),
+		r.expectFetch("NotFound", func(id uint32) json.RawMessage {
+			return chasm.FetchFindMessage(id, r.sess, pastChat, 1, nil)
+		}),
+	)
+}
+
+func (r *recorder) restore() error {
+	id := newULID()
+	return r.changeAgent(id, protocol.RestoreChat{Action: id, Agent: r.sess}, func(row any) bool {
+		return get(row, "disposition") == nil
+	})
 }
 
 func (r *recorder) workspace() error {

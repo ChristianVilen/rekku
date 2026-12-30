@@ -168,7 +168,7 @@ func (e *example) command(t *testing.T, cmd variant) {
 		e.client.fetches[fetch.ID] = result
 		e.fetches = append(e.fetches, result)
 	case "LoadOlder":
-		if !e.chat.view.requestOlder() {
+		if !e.chat.view.requestOlder(nil) {
 			t.Error("requestOlder found no older items")
 		}
 	}

@@ -122,6 +122,50 @@ func FetchStartModels(id uint32, harness, cwd string) json.RawMessage {
 	}{harness, cwd}})
 }
 
+// FetchSearch asks for the sessions of the history that match query, or for the
+// latest ones if it is empty.
+func FetchSearch(id uint32, query string, limit int) json.RawMessage {
+	return fetchCommand(id, map[string]any{"SearchHistory": struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}{query, limit}})
+}
+
+// FetchHistorySession asks for one session of the history.
+func FetchHistorySession(id uint32, past PastChat) json.RawMessage {
+	return fetchCommand(id, map[string]any{"HistorySession": past})
+}
+
+// FetchHistoryMessages asks for the newest messages of a past chat, or for the
+// ones before a message. With until, the page goes back to that message.
+func FetchHistoryMessages(id uint32, past PastChat, before *int64, limit int, until *int64) json.RawMessage {
+	return fetchCommand(id, map[string]any{"HistoryMessages": struct {
+		PastChat
+		Before *int64 `json:"before,omitempty"`
+		Limit  int    `json:"limit"`
+		Until  *int64 `json:"until,omitempty"`
+	}{past, before, limit, until}})
+}
+
+// FetchFindMessage asks for the item of an agent's chat that is a message of a
+// past chat. find has texts to look for in the chat.
+func FetchFindMessage(id uint32, agent string, past PastChat, message int64, find []string) json.RawMessage {
+	return fetchCommand(id, map[string]any{"FindMessage": struct {
+		target
+		PastChat
+		Message int64    `json:"message"`
+		Find    []string `json:"find,omitempty"`
+	}{target{agent}, past, message, find}})
+}
+
+// FetchSessionPrompts asks for the prompts of an agent's chat before a position.
+func FetchSessionPrompts(id uint32, agent string, before int64) json.RawMessage {
+	return fetchCommand(id, map[string]any{"SessionPrompts": struct {
+		target
+		Before int64 `json:"before"`
+	}{target{agent}, before}})
+}
+
 func fetchCommand(id uint32, what any) json.RawMessage {
 	return encode(map[string]any{"Fetch": struct {
 		ID   uint32 `json:"id"`
@@ -137,6 +181,16 @@ func Act(id string, action json.RawMessage) json.RawMessage {
 	}{id, action}})
 }
 
+// ResumeSession is the action that starts an agent in the directory cwd, which
+// goes on with a past chat.
+func ResumeSession(past PastChat, cwd string) json.RawMessage {
+	return action("NewSession", struct {
+		Cwd     string `json:"cwd"`
+		Harness string `json:"harness"`
+		Resume  string `json:"resume"`
+	}{cwd, past.Harness, past.Native})
+}
+
 // ActionOf converts an action message of the phone. liveState is the JSON of
 // the agent's live state, which only an answer, a resend or discard, and a text
 // with attachments need.
@@ -147,6 +201,9 @@ func ActionOf(msg protocol.ClientMessage, liveState json.RawMessage) (json.RawMe
 	}
 	if p.fromProject != nil {
 		return nil, errors.New("this action needs the path of its project")
+	}
+	if p.on == onHistory {
+		return nil, errors.New("this action needs the history")
 	}
 	if p.payload != nil {
 		return p.payload, nil

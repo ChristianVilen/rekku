@@ -58,7 +58,7 @@ type Hub struct {
 	// server starts.
 	chasm *chasm.Client
 	// act overrides chasm.Act in tests.
-	act func(context.Context, protocol.ClientMessage) (*int, error)
+	act func(context.Context, protocol.ClientMessage) (protocol.OK, error)
 
 	mu          sync.Mutex
 	notifier    pushNotifier

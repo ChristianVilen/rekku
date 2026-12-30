@@ -46,10 +46,10 @@ var ulid = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
 // Chasm runs an action ID one time, and refuses the same ID with another
 // payload. So the payload comes from the message alone, and a retry makes the
 // same one. An answer, and the resend and discard of a queued prompt, need the
-// live state, a text with attachments needs the kept ones, and a new agent in
-// the main checkout needs the path of the project. They have fromLive,
-// fromKept, or fromProject, and the client keeps the payload that it returns
-// for a retry.
+// live state, a text with attachments needs the kept ones, a new agent in the
+// main checkout needs the path of the project, and the agent that continues a
+// past chat needs the folder of the chat. They have fromLive, fromKept,
+// fromProject, or past, and the client keeps their payload for a retry.
 type pending struct {
 	id          string
 	on          actionTarget
@@ -59,6 +59,7 @@ type pending struct {
 	fromLive    func(*live) (json.RawMessage, error)
 	fromKept    func(*keptAttachments) (json.RawMessage, error)
 	fromProject func(project) json.RawMessage
+	past        PastChat // for onHistory
 	// needsGit means that the project must be a git repository.
 	needsGit bool
 	// archivedToo means that the action can be for an archived agent, which is
@@ -80,6 +81,7 @@ const (
 	onProject
 	onSetup
 	onAutomation
+	onHistory
 )
 
 var (
@@ -182,6 +184,11 @@ func newPending(msg protocol.ClientMessage) (*pending, error) {
 			target
 			Archive string `json:"archive"`
 		}{target{m.Agent}, m.Archive})}
+	case protocol.RestoreChat:
+		p = &pending{id: m.Action, agent: m.Agent, payload: action("Restore", target{m.Agent}), archivedToo: true}
+	case protocol.ContinueChat:
+		p = &pending{id: m.Action, on: onHistory}
+		p.past, err = parsePastChat(m.Chat)
 	case protocol.Rename:
 		if utf8.RuneCountInString(m.Title) > maxTitle {
 			return nil, badMessage(fmt.Sprintf("The title is longer than %d characters.", maxTitle))
@@ -451,6 +458,8 @@ func (p *pending) rejection(reason variant) *Error {
 	switch {
 	case p.on == onProject && reason.name == "NotFound":
 		return errUnknownProject
+	case p.on == onHistory && reason.name == "NotFound":
+		return errFolderGone
 	case p.on == onSetup && reason.name == "Unsupported":
 		return &Error{Code: protocol.ErrorRejected, Message: "This setup cannot do this."}
 	case p.unsupported != "" && reason.name == "Unsupported":

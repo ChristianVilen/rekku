@@ -98,7 +98,7 @@ func (c *conn) loadOlderReq(m protocol.LoadOlder) {
 	}
 	c.chat.answering.Lock()
 	defer c.chat.answering.Unlock()
-	if err := c.chat.LoadOlder(); err != nil {
+	if err := c.chat.LoadOlder(m.Until); err != nil {
 		c.replyFailure(m.ID, err)
 		return
 	}
@@ -137,12 +137,13 @@ func (c *conn) background(f func()) {
 }
 
 func (c *conn) act(id int64, agent, kind string, m protocol.ClientMessage) {
-	rev, err := c.hub.runAction(c.ctx, c.device, "ws", agent, kind, m)
+	ok, err := c.hub.runAction(c.ctx, c.device, "ws", agent, kind, m)
 	if err != nil {
 		c.replyFailure(id, err)
 		return
 	}
-	c.send(protocol.OK{Re: id, Rev: rev})
+	ok.Re = id
+	c.send(ok)
 }
 
 func (c *conn) replyFailure(id int64, err error) {

@@ -173,6 +173,12 @@ var scenarios = []scenario{
 			r.saveEdit("too late", "Done"), r.finishEdit("too late", "Rejected"), r.cancelEdit("Rejected"),
 			r.interrupt, r.item("later, but better"), r.idle(2))
 	}},
+	{"history", func(r *recorder) error {
+		return r.steps(r.leavePastChat, r.index,
+			r.search("pears wei", isPast), r.readPastChat,
+			r.continuePast, r.settle1, r.search("päron", r.isOpen), r.findPrompt,
+			r.archive, r.search("päron", r.isArchived), r.restore)
+	}},
 	// The shell of the first prompt stops the fake agent that started it. That
 	// agent wrote no transcript, so Chasm refuses to resume it for the last
 	// prompt.

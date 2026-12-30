@@ -45,7 +45,7 @@ type actionServer struct {
 	notifier *spyNotifier
 }
 
-func newActionServer(t *testing.T, act func(context.Context, protocol.ClientMessage) (*int, error)) *actionServer {
+func newActionServer(t *testing.T, act func(context.Context, protocol.ClientMessage) (protocol.OK, error)) *actionServer {
 	t.Helper()
 	hub := NewHub(nil)
 	hub.SetClient(chasm.New(chasm.Config{}))
@@ -104,9 +104,9 @@ func TestActionRefusals(t *testing.T) {
 	}
 
 	called := false
-	s := newActionServer(t, func(context.Context, protocol.ClientMessage) (*int, error) {
+	s := newActionServer(t, func(context.Context, protocol.ClientMessage) (protocol.OK, error) {
 		called = true
-		return nil, nil
+		return protocol.OK{}, nil
 	})
 
 	const noContentType = "none"
@@ -130,6 +130,9 @@ func TestActionRefusals(t *testing.T) {
 		{name: "disallowed setMode", body: []byte(`{"type":"setMode","action":"` + actionID + `","agent":"a1","mode":"bypass"}`)},
 		{name: "disallowed newAgent", body: []byte(`{"type":"newAgent","action":"` + actionID + `","project":"p1","kind":"claude","place":"worktree","text":"hi"}`)},
 		{name: "disallowed archive", body: []byte(`{"type":"archive","action":"` + actionID + `","agent":"a1"}`)},
+		{name: "disallowed restoreChat", body: []byte(`{"type":"restoreChat","action":"` + actionID + `","agent":"a1"}`)},
+		{name: "disallowed continueChat", body: []byte(`{"type":"continueChat","action":"` + actionID + `","chat":"claude:x"}`)},
+		{name: "non-action search", body: []byte(`{"type":"search","id":1,"query":"x"}`)},
 		{name: "disallowed markAutomationSeen", body: []byte(`{"type":"markAutomationSeen","action":"` + actionID + `","run":"` + runID + `"}`)},
 		{name: "disallowed saveDraft", body: []byte(`{"type":"saveDraft","action":"` + actionID + `","agent":"a1","rev":1,"text":"x"}`)},
 		{name: "disallowed finishEdit", body: []byte(`{"type":"finishEdit","action":"` + actionID + `","agent":"a1","edit":"` + runID + `","rev":1,"text":"x"}`)},
@@ -187,9 +190,9 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got protocol.ClientMessage
-		s := newActionServer(t, func(_ context.Context, msg protocol.ClientMessage) (*int, error) {
+		s := newActionServer(t, func(_ context.Context, msg protocol.ClientMessage) (protocol.OK, error) {
 			got = msg
-			return nil, nil
+			return protocol.OK{}, nil
 		})
 		res, respBody := s.post("application/json", body)
 		if res.StatusCode != http.StatusNoContent || len(respBody) != 0 {
@@ -208,8 +211,8 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 	}
 
 	t.Run("chasm error does not reset agent", func(t *testing.T) {
-		s := newActionServer(t, func(context.Context, protocol.ClientMessage) (*int, error) {
-			return nil, &chasm.Error{Code: protocol.ErrorRejected, Message: "This question has multiple parts. Open Rekku to answer it."}
+		s := newActionServer(t, func(context.Context, protocol.ClientMessage) (protocol.OK, error) {
+			return protocol.OK{}, &chasm.Error{Code: protocol.ErrorRejected, Message: "This question has multiple parts. Open Rekku to answer it."}
 		})
 		body := []byte(`{"type":"answer","action":"` + actionID + `","agent":"a1","request":"1:req-1","answers":[{"labels":[],"text":"x"}]}`)
 		res, respBody := s.post("application/json", body)
@@ -220,8 +223,8 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 	})
 
 	t.Run("non-chasm error does not reset agent", func(t *testing.T) {
-		s := newActionServer(t, func(context.Context, protocol.ClientMessage) (*int, error) {
-			return nil, errors.New("pipe broken")
+		s := newActionServer(t, func(context.Context, protocol.ClientMessage) (protocol.OK, error) {
+			return protocol.OK{}, errors.New("pipe broken")
 		})
 		body := []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:req-1"}`)
 		res, respBody := s.post("application/json", body)
@@ -235,7 +238,7 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 	t.Run("only the end of an edit resets agent", func(t *testing.T) {
 		hub := NewHub(nil)
 		rev := 8
-		hub.act = func(context.Context, protocol.ClientMessage) (*int, error) { return &rev, nil }
+		hub.act = func(context.Context, protocol.ClientMessage) (protocol.OK, error) { return protocol.OK{Rev: &rev}, nil }
 		spy := &spyNotifier{}
 		hub.notifier = spy
 		for _, msg := range []protocol.ClientMessage{
@@ -245,7 +248,7 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 			protocol.CancelEdit{Action: actionID, Agent: "a3", Edit: actionID},
 		} {
 			_, agent, kind, _ := hub.classifyAction(msg)
-			if got, err := hub.runAction(context.Background(), "d1", "ws", agent, kind, msg); err != nil || got != &rev {
+			if got, err := hub.runAction(context.Background(), "d1", "ws", agent, kind, msg); err != nil || got.Rev != &rev {
 				t.Errorf("%T: rev = %v, %v", msg, got, err)
 			}
 		}
@@ -257,7 +260,7 @@ func TestActionSuccessAndErrorsResetAgent(t *testing.T) {
 	t.Run("markAutomationSeen resets automation run", func(t *testing.T) {
 		const runID = "01REKKVTEST000000000000102"
 		hub := NewHub(nil)
-		hub.act = func(context.Context, protocol.ClientMessage) (*int, error) { return nil, nil }
+		hub.act = func(context.Context, protocol.ClientMessage) (protocol.OK, error) { return protocol.OK{}, nil }
 		spy := &spyNotifier{}
 		hub.notifier = spy
 		_, err := hub.runAction(context.Background(), "d1", "ws", "", "markAutomationSeen", protocol.MarkAutomationSeen{
@@ -279,13 +282,13 @@ func TestActionConcurrencyLimit(t *testing.T) {
 	const actionID = "01REKKVTEST000000000000101"
 	started := make(chan struct{}, maxRequests)
 	release := make(chan struct{})
-	s := newActionServer(t, func(ctx context.Context, _ protocol.ClientMessage) (*int, error) {
+	s := newActionServer(t, func(ctx context.Context, _ protocol.ClientMessage) (protocol.OK, error) {
 		started <- struct{}{}
 		select {
 		case <-release:
-			return nil, nil
+			return protocol.OK{}, nil
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return protocol.OK{}, ctx.Err()
 		}
 	})
 	body := []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:req-1"}`)

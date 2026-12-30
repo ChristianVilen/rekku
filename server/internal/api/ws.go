@@ -58,6 +58,8 @@ type conn struct {
 
 	// chat is the open chat, or nil. Only the handler goroutine uses it.
 	chat *openChat
+	// searcher runs the searches of the phone, only the newest one at a time.
+	searcher *chasm.Searcher
 
 	// removed means that the device is not paired any more.
 	removed atomic.Bool
@@ -88,6 +90,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		cancel:   cancel,
 		queue:    newWriteQueue(controlQueue, chatQueue),
 		requests: make(chan struct{}, maxRequests),
+		searcher: s.hub.chasm.NewSearcher(),
 	}
 	start := time.Now()
 	if !s.hub.add(c) {
@@ -131,7 +134,9 @@ func (c *conn) serve() error {
 		c.ws.Close(websocket.StatusPolicyViolation, "unsupported protocol version")
 		return fmt.Errorf("unsupported protocol version %d", hello.Protocol)
 	}
-	err = c.writeNow(protocol.Welcome{Protocol: protocol.Version, Server: Version, Hostname: macName(c.ctx)})
+	err = c.writeNow(protocol.Welcome{
+		Protocol: protocol.Version, Server: Version, Hostname: macName(c.ctx), Features: []string{protocol.FeatureSearch},
+	})
 	if err != nil {
 		return err
 	}
@@ -212,6 +217,28 @@ func (c *conn) handle(data []byte) {
 		c.background(func() {
 			diff, err := c.hub.chasm.Diff(c.ctx, m)
 			c.answer(m.ID, diff, err)
+		})
+	case protocol.Search:
+		// Here and not in the background, so that the newest search wins.
+		search := c.searcher.Begin(c.ctx, m)
+		c.background(func() {
+			results, err := search()
+			c.answer(m.ID, results, err)
+		})
+	case protocol.LoadHistory:
+		c.background(func() {
+			history, err := c.hub.chasm.History(c.ctx, m)
+			c.answer(m.ID, history, err)
+		})
+	case protocol.LoadPrompts:
+		c.background(func() {
+			prompts, err := c.hub.chasm.Prompts(c.ctx, m)
+			c.answer(m.ID, prompts, err)
+		})
+	case protocol.FindMessage:
+		c.background(func() {
+			found, err := c.hub.chasm.FindMessage(c.ctx, m)
+			c.answer(m.ID, found, err)
 		})
 	case protocol.SetAwake:
 		c.setAwakeReq(m)

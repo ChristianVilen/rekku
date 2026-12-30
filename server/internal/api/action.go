@@ -173,6 +173,10 @@ func (h *Hub) classifyAction(msg protocol.ClientMessage) (id int64, agent, kind,
 		return m.ID, m.Agent, "archive", ""
 	case protocol.Unarchive:
 		return m.ID, m.Agent, "unarchive", ""
+	case protocol.RestoreChat:
+		return m.ID, m.Agent, "restoreChat", ""
+	case protocol.ContinueChat:
+		return m.ID, "", "continueChat", ""
 	case protocol.Rename:
 		return m.ID, m.Agent, "rename", ""
 	case protocol.SetModel:
@@ -195,19 +199,19 @@ func (h *Hub) classifyAction(msg protocol.ClientMessage) (id int64, agent, kind,
 	}
 }
 
-// runAction returns the new revision of a draft that it saved, or nil.
-func (h *Hub) runAction(ctx context.Context, device, transport, agent, kind string, msg protocol.ClientMessage) (*int, error) {
+// runAction returns the answer for the phone, without its Re.
+func (h *Hub) runAction(ctx context.Context, device, transport, agent, kind string, msg protocol.ClientMessage) (protocol.OK, error) {
 	act := h.act
 	if act == nil {
 		act = h.chasm.Act
 	}
 	// Never log prompt, answer, reason text, or raw provider error strings.
 	attrs := []any{"device", device, "agent", agent, "kind", kind, "transport", transport}
-	rev, err := act(ctx, msg)
+	ok, err := act(ctx, msg)
 	if err != nil {
 		code, _ := unwrapActionError(err)
 		slog.Warn("action", append(attrs, "code", code)...)
-		return nil, err
+		return protocol.OK{}, err
 	}
 	attrs = append(attrs, "result", "ok")
 	switch m := msg.(type) {
@@ -215,14 +219,14 @@ func (h *Hub) runAction(ctx context.Context, device, transport, agent, kind stri
 		// The phone does this by itself after each pause in typing, and when
 		// the owner leaves the chat. So it must not cancel a push of the agent.
 		slog.Debug("action", attrs...)
-		return rev, nil
+		return ok, nil
 	case protocol.MarkAutomationSeen:
 		h.noteAutomationInteraction(m.Run)
 	default:
 		h.noteInteraction(agent, answeredRequest(msg))
 	}
 	slog.Info("action", attrs...)
-	return rev, nil
+	return ok, nil
 }
 
 // answeredRequest returns the request that msg answers, or "".

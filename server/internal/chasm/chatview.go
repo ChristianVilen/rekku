@@ -15,6 +15,8 @@ const (
 	// maxUpdateText limits one chatUpdate, so that a long list of changes
 	// does not become one very large message.
 	maxUpdateText = 256 << 10
+	// maxOlderRows and maxPageText stop the pages of one chatOlder.
+	maxOlderRows = 500
 )
 
 // chatView holds one open chat: what Chasm says, and what the phone has.
@@ -42,9 +44,15 @@ type chatView struct {
 	growing  map[string]bool
 	lastText time.Time
 
+	// olderAsked is true while the phone waits for a chatOlder, and olderReady
+	// when it can go out with the rows of olderPage. olderUntil is the position
+	// that these must reach, or nil for one page. olderMore means that the
+	// bridge must load another page for that.
 	olderAsked bool
 	olderReady bool
 	olderPage  map[string]bool
+	olderUntil *uint64
+	olderMore  bool
 
 	state   *live
 	unseen  bool
@@ -106,11 +114,13 @@ func (v *chatView) timeline(msg variant) {
 		v.needChat = true
 		// Chasm drops a page that it did not send before the snapshot.
 		v.olderReady = v.olderAsked
+		v.olderUntil, v.olderMore = nil, false
 	case "Delta":
 		for _, op := range m.Ops {
 			v.op(op)
 		}
 	case "PageAdded":
+		before := v.olderThan
 		v.setOlder(m.Older)
 		for _, data := range m.Rows {
 			if r, ok := newRow(data, v.log); ok && v.rows[r.Item.ID] == nil {
@@ -118,8 +128,30 @@ func (v *chatView) timeline(msg variant) {
 				v.olderPage[r.Item.ID] = true
 			}
 		}
-		v.olderReady = true
+		// Without progress, the pages would never end.
+		v.olderMore = v.olderThan < before && v.needsOlder()
+		v.olderReady = !v.olderMore
 	}
+}
+
+// needsOlder reports whether the loaded rows do not reach olderUntil, and the
+// next chatOlder has room for more.
+func (v *chatView) needsOlder() bool {
+	if v.olderUntil == nil || v.olderThan <= *v.olderUntil || len(v.olderPage) >= maxOlderRows {
+		return false
+	}
+	size := 0
+	for id := range v.olderPage {
+		size += min(len(v.rows[id].text), maxItemText)
+	}
+	return size < maxPageText
+}
+
+// loadMore reports one time that the bridge must load another page.
+func (v *chatView) loadMore() bool {
+	more := v.olderMore
+	v.olderMore = false
+	return more
 }
 
 func (v *chatView) setOlder(older *pageCursor) {
@@ -144,7 +176,7 @@ func (v *chatView) op(op variant) {
 			return
 		}
 		v.rows[r.Item.ID] = r
-		v.changed[r.Item.ID] = true
+		v.note(v.changed, r.Item.ID)
 	case "Append":
 		var a struct {
 			ID      string `json:"id"`
@@ -161,7 +193,7 @@ func (v *chatView) op(op variant) {
 			return
 		}
 		r.text = append(r.text, a.Text...)
-		v.growing[a.ID] = true
+		v.note(v.growing, a.ID)
 	case "Remove":
 		var key variant
 		_ = decode(op.body, &key)
@@ -171,11 +203,20 @@ func (v *chatView) op(op variant) {
 		_ = decode(key.body, &item)
 		if v.rows[item.ID] != nil {
 			delete(v.rows, item.ID)
-			v.changed[item.ID] = true
+			v.note(v.changed, item.ID)
+			delete(v.olderPage, item.ID)
 		}
 	case "Len":
 	default:
 		v.log.skip("timeline op", op.name)
+	}
+}
+
+// note adds a row to changed or to growing. A row of olderPage goes to the phone
+// with the next chatOlder.
+func (v *chatView) note(rows map[string]bool, id string) {
+	if !v.olderPage[id] {
+		rows[id] = true
 	}
 }
 
@@ -216,9 +257,17 @@ func (v *chatView) setRow(s session) bool {
 	return true
 }
 
-// requestOlder notes that the phone waits for a chatOlder. It reports
-// whether the bridge must load a page for it.
-func (v *chatView) requestOlder() bool {
+// requestOlder notes that the phone waits for a chatOlder, with one page or
+// with all rows from the position until on. It reports whether the bridge must
+// load a page for it.
+func (v *chatView) requestOlder(until *int64) bool {
+	if until != nil {
+		pos := uint64(max(*until, 0))
+		if v.olderUntil != nil {
+			pos = min(pos, *v.olderUntil)
+		}
+		v.olderUntil = &pos
+	}
 	if v.olderAsked {
 		return false
 	}
@@ -261,14 +310,10 @@ func (v *chatView) nextChat() protocol.ServerMessage {
 }
 
 func (v *chatView) nextOlder() protocol.ServerMessage {
-	v.olderAsked, v.olderReady = false, false
+	v.olderAsked, v.olderReady, v.olderUntil = false, false, nil
 	page := map[string]*row{}
 	for id := range v.olderPage {
-		if r := v.rows[id]; r != nil {
-			page[id] = r
-		}
-		delete(v.changed, id)
-		delete(v.growing, id)
+		page[id] = v.rows[id]
 	}
 	clear(v.olderPage)
 	return protocol.ChatOlder{Agent: v.agent, Items: v.show(v.sorted(page)), Older: v.olderThan > 0}

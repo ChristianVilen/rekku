@@ -58,6 +58,8 @@ type recorder struct {
 	edit string
 	// task is the newest background task that ran, in the phone's form.
 	task string
+	// message is the ID of the last message of the past chat.
+	message int64
 	// fetches counts the fetches, for their IDs.
 	fetches uint32
 }

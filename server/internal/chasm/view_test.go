@@ -496,7 +496,7 @@ func TestOlderEndsWithSnapshot(t *testing.T) {
 	v := newViewTest(t)
 	v.snapshot("5", reply(5, "Complete", "a"))
 	v.drain()
-	if !v.view.requestOlder() || v.view.requestOlder() {
+	if !v.view.requestOlder(nil) || v.view.requestOlder(nil) {
 		t.Fatal("requestOlder must ask the bridge one time")
 	}
 	// The row is on a page that is not loaded.
@@ -511,7 +511,7 @@ func TestOlderEndsWithSnapshot(t *testing.T) {
 
 func TestOlderWithNoMoreItems(t *testing.T) {
 	v := newViewTest(t, reply(1, "Complete", "a"))
-	if v.view.requestOlder() {
+	if v.view.requestOlder(nil) {
 		t.Error("there is no page to load")
 	}
 	wantLines(t, "messages", v.drain(), []string{"chatOlder"})

@@ -50,6 +50,9 @@ func (c *Client) followLocked(chat *Chat) {
 		return c.subscribeLocked(topic, subscription{
 			apply: func(msg variant) bool {
 				take(msg)
+				if chat.view.loadMore() {
+					c.proc.send(LoadOlder(chat.timelineID))
+				}
 				chat.signal()
 				return false
 			},
@@ -116,8 +119,9 @@ func (chat *Chat) Next(ctx context.Context) (protocol.ServerMessage, error) {
 	}
 }
 
-// LoadOlder makes Next give a chatOlder message.
-func (chat *Chat) LoadOlder() error {
+// LoadOlder makes Next give a chatOlder message, with one page of rows or, if
+// it can, with all from the position until on.
+func (chat *Chat) LoadOlder(until *int64) error {
 	c := chat.client
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -127,7 +131,7 @@ func (chat *Chat) LoadOlder() error {
 	if err := c.readyLocked(chat.agent); err != nil {
 		return err
 	}
-	if chat.view.requestOlder() {
+	if chat.view.requestOlder(until) {
 		c.proc.send(LoadOlder(chat.timelineID))
 	}
 	chat.signal()

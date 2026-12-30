@@ -58,6 +58,7 @@ func fakeBridge(dir string) {
 		}
 	}
 	fmt.Println(welcome)
+	fetches := map[string]int{}
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(nil, maxLine)
 	for sc.Scan() {
@@ -76,8 +77,11 @@ func fakeBridge(dir string) {
 				ID    uint32
 				Topic variant
 			}
-			Fetch *struct{ ID uint32 }
-			Act   *struct {
+			Fetch *struct {
+				ID   uint32
+				What variant
+			}
+			Act *struct {
 				ActionID string `json:"action_id"`
 				Action   json.RawMessage
 			}
@@ -91,6 +95,14 @@ func fakeBridge(dir string) {
 			fakeSnapshot(dir, cmd.Subscribe.ID, cmd.Subscribe.Topic.name)
 		case cmd.Fetch != nil:
 			body, err := os.ReadFile(filepath.Join(dir, "fetch"))
+			// Each line of the file for a kind of fetch is one answer, and
+			// the last one is for all later fetches.
+			kind := cmd.Fetch.What.name
+			if answers, kindErr := os.ReadFile(filepath.Join(dir, "fetch-"+kind)); kindErr == nil {
+				lines := bytes.Split(answers, []byte("\n"))
+				body, err = lines[min(fetches[kind], len(lines)-1)], nil
+				fetches[kind]++
+			}
 			switch {
 			case err != nil:
 				body = []byte(`{"Ok":{"ItemContent":{"text":"the whole output","offset":0,"total":16}}}`)
@@ -384,9 +396,9 @@ func (ct *clientTest) connected() {
 // run runs an action of the phone that gives no revision.
 func (ct *clientTest) run(msg protocol.ClientMessage) error {
 	ct.t.Helper()
-	rev, err := ct.client.Act(context.Background(), msg)
-	if rev != nil {
-		ct.t.Errorf("%T gives the revision %d", msg, *rev)
+	ok, err := ct.client.Act(context.Background(), msg)
+	if ok.Rev != nil {
+		ct.t.Errorf("%T gives the revision %d", msg, *ok.Rev)
 	}
 	return err
 }
@@ -642,7 +654,7 @@ func TestClientRefusedChat(t *testing.T) {
 				_, err = chat.Next(ctx)
 			}
 			wantCode(t, err, protocol.ErrorChasmUnavailable)
-			wantCode(t, chat.LoadOlder(), protocol.ErrorChasmUnavailable)
+			wantCode(t, chat.LoadOlder(nil), protocol.ErrorChasmUnavailable)
 			chat.Close()
 			// Only the subscription that the bridge took must end.
 			ct.eventually("the end of the other subscription", func() bool { return ct.count(`"Unsubscribe"`) == 1 })
@@ -724,7 +736,7 @@ func TestClientLoadsOlder(t *testing.T) {
 	if msg, ok := receive(t, chat).(protocol.Chat); !ok || !msg.Older {
 		t.Fatalf("message = %+v", msg)
 	}
-	if err := chat.LoadOlder(); err != nil {
+	if err := chat.LoadOlder(nil); err != nil {
 		t.Fatal(err)
 	}
 	ct.eventually("the command", func() bool { return ct.count(`{"LoadOlder":{"id":4}}`) == 1 })
