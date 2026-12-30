@@ -77,8 +77,8 @@ func (c *osCaffeinate) Stop() {
 }
 
 // Manager runs caffeinate while a manual timer is active, and mirrors the
-// state to awake.json. It counts the active agents only to report them. It is
-// safe for concurrent use.
+// state to awake.json, without the count of active agents. It counts them only
+// to report them. It is safe for concurrent use.
 type Manager struct {
 	mu   sync.Mutex
 	caff Caffeinate
@@ -91,6 +91,7 @@ type Manager struct {
 	timer        *time.Timer
 	timerGen     uint64
 	lastState    State
+	written      State // in stateFile, which does not have the count
 	onChange     func(State)
 	closed       bool
 
@@ -303,19 +304,21 @@ func (m *Manager) reconcileLocked() (State, bool) {
 		return st, false
 	}
 	m.lastState = st
-	if m.stateFile != "" {
+	// Each write wakes the menu-bar app, so a new count alone is not worth one.
+	if m.stateFile != "" && (st.Active != m.written.Active || !st.ManualUntil.Equal(m.written.ManualUntil)) {
 		if err := m.writeStateFile(st); err != nil {
 			slog.Warn("write awake state failed", "path", m.stateFile, "err", err)
+		} else {
+			m.written = st
 		}
 	}
 	return st, true
 }
 
 type stateFileRecord struct {
-	PID          int       `json:"pid"`
-	Active       bool      `json:"active"`
-	ActiveAgents int       `json:"activeAgents"`
-	ManualUntil  time.Time `json:"manualUntil,omitzero"`
+	PID         int       `json:"pid"`
+	Active      bool      `json:"active"`
+	ManualUntil time.Time `json:"manualUntil,omitzero"`
 }
 
 func (m *Manager) writeStateFile(st State) error {
@@ -324,10 +327,9 @@ func (m *Manager) writeStateFile(st State) error {
 		manualUntil = st.ManualUntil.Truncate(time.Second).UTC()
 	}
 	rec := stateFileRecord{
-		PID:          os.Getpid(),
-		Active:       st.Active,
-		ActiveAgents: st.ActiveAgents,
-		ManualUntil:  manualUntil,
+		PID:         os.Getpid(),
+		Active:      st.Active,
+		ManualUntil: manualUntil,
 	}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -307,7 +308,7 @@ func TestAwakeJSONAtomicAndRemovedOnClose(t *testing.T) {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("unmarshal initial: %v", err)
 	}
-	if int(got["pid"].(float64)) != os.Getpid() || got["active"] != false || int(got["activeAgents"].(float64)) != 0 {
+	if int(got["pid"].(float64)) != os.Getpid() || got["active"] != false {
 		t.Fatalf("initial JSON = %v", got)
 	}
 
@@ -320,7 +321,6 @@ func TestAwakeJSONAtomicAndRemovedOnClose(t *testing.T) {
 	}
 	if int(got["pid"].(float64)) != os.Getpid() ||
 		got["active"] != true ||
-		int(got["activeAgents"].(float64)) != 2 ||
 		got["manualUntil"] != "2026-12-10T21:30:00Z" {
 		t.Fatalf("active JSON = %s", raw)
 	}
@@ -343,6 +343,50 @@ func TestAwakeJSONAtomicAndRemovedOnClose(t *testing.T) {
 	}
 
 	m.Close()
+}
+
+// Each write of awake.json wakes the menu-bar app.
+func TestAwakeJSONIsNotWrittenForAgentCounts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "awake.json")
+	now := time.Date(2026, 12, 10, 21, 0, 0, 0, time.UTC)
+	m := newManager(&fakeCaffeinate{}, func() time.Time { return now }, path)
+	defer m.Close()
+	var counts []int
+	m.OnChange(func(st State) { counts = append(counts, st.ActiveAgents) })
+	last, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A write replaces the file, so the new one is not the same.
+	wantWritten := func(when string, want bool) {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if written := !os.SameFile(last, info); written != want {
+			t.Errorf("%s: written = %v, want %v", when, written, want)
+		}
+		last = info
+	}
+
+	m.SetActiveAgents(1)
+	wantWritten("a new count", false)
+	m.SetManual(time.Hour)
+	wantWritten("manual timer on", true)
+	m.SetActiveAgents(2)
+	wantWritten("a new count with the timer on", false)
+	m.SetManual(2 * time.Hour)
+	wantWritten("another end of the timer", true)
+	m.SetManual(0)
+	wantWritten("manual timer off", true)
+
+	if want := []int{1, 1, 2, 2, 2}; !slices.Equal(counts, want) {
+		t.Errorf("OnChange got the counts %v, want %v", counts, want)
+	}
+	if got := m.State().ActiveAgents; got != 2 {
+		t.Errorf("State has %d agents, want 2", got)
+	}
 }
 
 func TestExpireTimerClearsManualEvenBeforeWallClock(t *testing.T) {
