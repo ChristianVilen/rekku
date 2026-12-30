@@ -308,37 +308,6 @@ func TestLongWaitingPrompts(t *testing.T) {
 	}
 }
 
-func TestHiddenSessions(t *testing.T) {
-	for _, tt := range []struct {
-		fields       string
-		forPhoneOnly bool
-	}{
-		{`"harness":"Codex","status":{"Idle":{}}`, false},
-		{`"harness":"Claude","status":{"Idle":{}},"role":{"SideChat":{"of":"01REKKVTEST000000000000002"}}`, false},
-		{`"harness":"Claude","status":{"Idle":{}},"disposition":{"Archived":{"since_ms":1}}`, true},
-	} {
-		x := indexOf(t, sessionRow(tt.fields))
-		if agents := x.agents(); len(agents) != 0 || x.has(testAgent) {
-			t.Errorf("%s is shown: %+v", tt.fields, agents)
-		}
-		if got := x.hasOrArchived(testAgent); got != tt.forPhoneOnly {
-			t.Errorf("%s: hasOrArchived = %v, want %v", tt.fields, got, tt.forPhoneOnly)
-		}
-	}
-}
-
-func TestOrdinarySessionRoles(t *testing.T) {
-	for _, fields := range []string{
-		`"harness":"Claude","status":{"Idle":{}}`,
-		`"harness":"Claude","status":{"Idle":{}},"role":{"Ordinary":{}}`,
-	} {
-		x := indexOf(t, sessionRow(fields))
-		if agents := x.agents(); len(agents) != 1 || !x.has(testAgent) || !x.hasOrArchived(testAgent) {
-			t.Errorf("%s is not shown: %+v", fields, agents)
-		}
-	}
-}
-
 func TestAgentWorktree(t *testing.T) {
 	x := indexOf(t,
 		`{"Project":{"id":"p","name":"proj","renamed":"Project X"}}`,
@@ -786,11 +755,14 @@ func TestItemDetailFetchesFullOutput(t *testing.T) {
 
 func TestSessionRoles(t *testing.T) {
 	const (
-		ordinary = "01REKKVTEST000000000000011"
-		sideChat = "01REKKVTEST000000000000012"
-		autoRun  = "01REKKVTEST000000000000013"
-		archived = "01REKKVTEST000000000000014"
-		legacySC = "01REKKVTEST000000000000015"
+		ordinary    = "01REKKVTEST000000000000011"
+		sideChat    = "01REKKVTEST000000000000012"
+		autoRun     = "01REKKVTEST000000000000013"
+		archivedRun = "01REKKVTEST000000000000014"
+		legacySC    = "01REKKVTEST000000000000015"
+		noRole      = "01REKKVTEST000000000000016"
+		archived    = "01REKKVTEST000000000000017"
+		codex       = "01REKKVTEST000000000000018"
 	)
 	x := indexOf(t,
 		`{"Project":{"id":"p","name":"proj","root":"/p","common_git_dir":"/p/.git"}}`,
@@ -798,22 +770,34 @@ func TestSessionRoles(t *testing.T) {
 		`{"Session":{"id":"`+ordinary+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"Ordinary":{}},"status":{"Idle":{}}}}`,
 		`{"Session":{"id":"`+sideChat+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"SideChat":{"of":"`+ordinary+`"}},"status":{"Idle":{}}}}`,
 		`{"Session":{"id":"`+autoRun+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"AutomationRun":{}},"run_of":{"automation":"a1","run":"r1"},"status":{"Idle":{}}}}`,
-		`{"Session":{"id":"`+archived+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"AutomationRun":{}},"disposition":{"Archived":{"since_ms":1}},"status":{"Idle":{}}}}`,
+		`{"Session":{"id":"`+archivedRun+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"role":{"AutomationRun":{}},"disposition":{"Archived":{"since_ms":1}},"status":{"Idle":{}}}}`,
 		`{"Session":{"id":"`+legacySC+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"side_chat_of":"`+ordinary+`","status":{"Idle":{}}}}`,
+		`{"Session":{"id":"`+noRole+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"status":{"Idle":{}}}}`,
+		`{"Session":{"id":"`+archived+`","harness":"Claude","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"disposition":{"Archived":{"since_ms":1}},"status":{"Idle":{}}}}`,
+		`{"Session":{"id":"`+codex+`","harness":"Codex","cwd":"/p","project":"p","worktree":{"project":"p","path":"/p"},"status":{"Idle":{}}}}`,
 	)
 
-	agents := x.agents()
-	if len(agents) != 1 || agents[0].Agent != ordinary {
-		t.Fatalf("agents = %+v, want only %s", agents, ordinary)
+	var listed []string
+	for _, a := range x.agents() {
+		listed = append(listed, a.Agent)
 	}
-	if !x.has(ordinary) || !x.has(autoRun) {
-		t.Errorf("has(ordinary)=%v, has(autoRun)=%v, want true/true", x.has(ordinary), x.has(autoRun))
-	}
-	if x.has(sideChat) || x.has(archived) || x.has(legacySC) {
-		t.Errorf("has(sideChat)=%v, has(archived)=%v, has(legacySC)=%v, want all false", x.has(sideChat), x.has(archived), x.has(legacySC))
-	}
-	if !x.hasOrArchived(archived) || x.hasOrArchived(sideChat) || x.hasOrArchived(legacySC) {
-		t.Errorf("hasOrArchived(archived)=%v, sideChat=%v, legacySC=%v", x.hasOrArchived(archived), x.hasOrArchived(sideChat), x.hasOrArchived(legacySC))
+	for _, tt := range []struct {
+		name, id                   string
+		listed, has, hasOrArchived bool
+	}{
+		{"ordinary", ordinary, true, true, true},
+		{"no role", noRole, true, true, true},
+		{"automation run", autoRun, false, true, true},
+		{"archived", archived, false, false, true},
+		{"archived automation run", archivedRun, false, false, true},
+		{"side chat", sideChat, false, false, false},
+		{"side chat without a role", legacySC, false, false, false},
+		{"unknown harness", codex, false, false, false},
+	} {
+		if got := slices.Contains(listed, tt.id); got != tt.listed || x.has(tt.id) != tt.has || x.hasOrArchived(tt.id) != tt.hasOrArchived {
+			t.Errorf("%s: listed %v, has %v, hasOrArchived %v, want %v, %v, %v",
+				tt.name, got, x.has(tt.id), x.hasOrArchived(tt.id), tt.listed, tt.has, tt.hasOrArchived)
+		}
 	}
 	if at, ok := x.repositoryOf(autoRun); !ok || at.Project != "p" || at.Path != "/p" {
 		t.Errorf("repositoryOf(autoRun) = %+v, %v", at, ok)

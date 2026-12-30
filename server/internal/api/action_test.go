@@ -2,22 +2,19 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"rekku/internal/chasm"
-	"rekku/internal/pair"
 	"rekku/internal/protocol"
 )
 
@@ -43,68 +40,23 @@ func (n *spyNotifier) ResetAutomationRun(id string) {
 }
 
 type actionServer struct {
-	*testing.T
-	url      string
-	token    string
-	srv      *Server
+	*deviceServer
 	notifier *spyNotifier
 }
 
 func newActionServer(t *testing.T, act func(context.Context, protocol.ClientMessage) error) *actionServer {
 	t.Helper()
-	store, err := pair.Open(filepath.Join(t.TempDir(), "devices.json"), time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, _ := store.NewCode()
-	_, token, err := store.Redeem(code, "phone")
-	if err != nil {
-		t.Fatal(err)
-	}
 	hub := NewHub(nil)
 	hub.SetClient(chasm.New(chasm.Config{}))
 	hub.act = act
 	spy := &spyNotifier{}
 	hub.notifier = spy
-	s := &Server{store: store, hub: hub}
-	ts := httptest.NewServer(s.logRequests(slog.LevelInfo, s.requireDevice(s.deviceRoutes())))
-	t.Cleanup(ts.Close)
-	return &actionServer{T: t, url: ts.URL + "/v1/action", token: token, srv: s, notifier: spy}
+	return &actionServer{newDeviceServer(t, hub), spy}
 }
 
 func (s *actionServer) post(contentType string, body []byte) (*http.Response, []byte) {
 	s.Helper()
-	req, err := http.NewRequest(http.MethodPost, s.url, bytes.NewReader(body))
-	if err != nil {
-		s.Fatal(err)
-	}
-	if s.token != "" {
-		req.Header.Set("Authorization", "Bearer "+s.token)
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		s.Fatal(err)
-	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(res.Body)
-	if err != nil {
-		s.Fatal(err)
-	}
-	return res, data
-}
-
-func (s *actionServer) wantError(res *http.Response, body []byte, status int, code protocol.ErrorCode) {
-	s.Helper()
-	var got protocol.HTTPError
-	if err := json.Unmarshal(body, &got); err != nil {
-		s.Fatalf("status %d, body %q: %v", res.StatusCode, body, err)
-	}
-	if res.StatusCode != status || got.Code != code || got.Message == "" || res.Header.Get("Content-Type") != "application/json" {
-		s.Errorf("answer = %d %+v (ct=%q), want %d %s", res.StatusCode, got, res.Header.Get("Content-Type"), status, code)
-	}
+	return s.do("POST", "/v1/action", contentType, body)
 }
 
 func TestActionRequiresAuth(t *testing.T) {
@@ -156,167 +108,46 @@ func TestActionRefusals(t *testing.T) {
 		return nil
 	})
 
+	const noContentType = "none"
+	approve := []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:r1"}`)
 	tests := []struct {
 		name        string
-		contentType string
 		body        []byte
-		status      int
-		code        protocol.ErrorCode
+		contentType string // by default application/json
+		status      int    // by default 400
 	}{
-		{
-			name:        "missing content type",
-			contentType: "",
-			body:        []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:r1"}`),
-			status:      http.StatusUnsupportedMediaType,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "wrong content type",
-			contentType: "text/plain",
-			body:        []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:r1"}`),
-			status:      http.StatusUnsupportedMediaType,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "invalid json",
-			contentType: "application/json",
-			body:        []byte(`{not json`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "missing type",
-			contentType: "application/json",
-			body:        []byte(`{"agent":"a1"}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "unknown type",
-			contentType: "application/json",
-			body:        []byte(`{"type":"futureAction"}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "non-action hello",
-			contentType: "application/json",
-			body:        []byte(`{"type":"hello","protocol":2,"app":"rekku"}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "non-action openChat",
-			contentType: "application/json",
-			body:        []byte(`{"type":"openChat","id":1,"agent":"a1","count":50}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "non-action pushConfig",
-			contentType: "application/json",
-			body:        []byte(`{"type":"pushConfig","id":1,"notifyAlways":true,"notifyDone":false}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "non-action appState",
-			contentType: "application/json",
-			body:        []byte(`{"type":"appState","id":1,"active":true}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "disallowed approve always",
-			contentType: "application/json",
-			body:        []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:r1","always":true}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "disallowed setMode",
-			contentType: "application/json",
-			body:        []byte(`{"type":"setMode","action":"` + actionID + `","agent":"a1","mode":"bypass"}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "disallowed newAgent",
-			contentType: "application/json",
-			body:        []byte(`{"type":"newAgent","action":"` + actionID + `","project":"p1","kind":"claude","place":"worktree","text":"hi"}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "disallowed archive",
-			contentType: "application/json",
-			body:        []byte(`{"type":"archive","action":"` + actionID + `","agent":"a1"}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "disallowed markAutomationSeen",
-			contentType: "application/json",
-			body:        []byte(`{"type":"markAutomationSeen","action":"` + actionID + `","run":"` + runID + `"}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "empty prompt",
-			contentType: "application/json",
-			body:        []byte(`{"type":"prompt","action":"` + actionID + `","agent":"a1","text":"   ","mode":"steer"}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "oversized prompt",
-			contentType: "application/json",
-			body:        tooLongPrompt,
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "oversized deny reason",
-			contentType: "application/json",
-			body:        tooLongReason,
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "zero answers",
-			contentType: "application/json",
-			body:        []byte(`{"type":"answer","action":"` + actionID + `","agent":"a1","request":"1:r1","answers":[]}`),
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "too many answers",
-			contentType: "application/json",
-			body:        manyAnswers,
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "oversized answer text",
-			contentType: "application/json",
-			body:        tooLongAnswer,
-			status:      http.StatusBadRequest,
-			code:        protocol.ErrorBadMessage,
-		},
-		{
-			name:        "oversized body",
-			contentType: "application/json",
-			body:        bytes.Repeat([]byte("a"), readLimit+1),
-			status:      http.StatusRequestEntityTooLarge,
-			code:        protocol.ErrorBadMessage,
-		},
+		{name: "missing content type", body: approve, contentType: noContentType, status: http.StatusUnsupportedMediaType},
+		{name: "wrong content type", body: approve, contentType: "text/plain", status: http.StatusUnsupportedMediaType},
+		{name: "invalid json", body: []byte(`{not json`)},
+		{name: "missing type", body: []byte(`{"agent":"a1"}`)},
+		{name: "unknown type", body: []byte(`{"type":"futureAction"}`)},
+		{name: "non-action hello", body: []byte(`{"type":"hello","protocol":2,"app":"rekku"}`)},
+		{name: "non-action openChat", body: []byte(`{"type":"openChat","id":1,"agent":"a1","count":50}`)},
+		{name: "non-action pushConfig", body: []byte(`{"type":"pushConfig","id":1,"notifyAlways":true,"notifyDone":false}`)},
+		{name: "non-action appState", body: []byte(`{"type":"appState","id":1,"active":true}`)},
+		{name: "disallowed approve always", body: []byte(`{"type":"approve","action":"` + actionID + `","agent":"a1","request":"1:r1","always":true}`)},
+		{name: "disallowed setMode", body: []byte(`{"type":"setMode","action":"` + actionID + `","agent":"a1","mode":"bypass"}`)},
+		{name: "disallowed newAgent", body: []byte(`{"type":"newAgent","action":"` + actionID + `","project":"p1","kind":"claude","place":"worktree","text":"hi"}`)},
+		{name: "disallowed archive", body: []byte(`{"type":"archive","action":"` + actionID + `","agent":"a1"}`)},
+		{name: "disallowed markAutomationSeen", body: []byte(`{"type":"markAutomationSeen","action":"` + actionID + `","run":"` + runID + `"}`)},
+		{name: "empty prompt", body: []byte(`{"type":"prompt","action":"` + actionID + `","agent":"a1","text":"   ","mode":"steer"}`)},
+		{name: "oversized prompt", body: tooLongPrompt},
+		{name: "oversized deny reason", body: tooLongReason},
+		{name: "zero answers", body: []byte(`{"type":"answer","action":"` + actionID + `","agent":"a1","request":"1:r1","answers":[]}`)},
+		{name: "too many answers", body: manyAnswers},
+		{name: "oversized answer text", body: tooLongAnswer},
+		{name: "oversized body", body: bytes.Repeat([]byte("a"), readLimit+1), status: http.StatusRequestEntityTooLarge},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			called = false
-			res, body := s.post(tt.contentType, tt.body)
-			s.wantError(res, body, tt.status, tt.code)
+			contentType := cmp.Or(tt.contentType, "application/json")
+			if contentType == noContentType {
+				contentType = ""
+			}
+			res, body := s.post(contentType, tt.body)
+			s.wantError(res, body, cmp.Or(tt.status, http.StatusBadRequest), protocol.ErrorBadMessage)
 			if called {
 				t.Error("act was called for a refused request")
 			}
@@ -431,7 +262,7 @@ func TestActionConcurrencyLimit(t *testing.T) {
 	var wg sync.WaitGroup
 	for range maxRequests {
 		wg.Go(func() {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.url, bytes.NewReader(body))
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.url+"/v1/action", bytes.NewReader(body))
 			if err != nil {
 				errs <- err
 				return

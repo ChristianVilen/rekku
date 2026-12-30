@@ -568,104 +568,81 @@ func TestDeviceName(t *testing.T) {
 	}
 }
 
-func TestPushConfigSavedAndCleared(t *testing.T) {
-	s, clock, path := newStore(t)
-	d, _ := pairDevice(t, s, "phone")
+// tokenKinds are the two push tokens of a device, each with its settings.
+var tokenKinds = []struct {
+	name  string
+	set   func(s *Store, id, token string, sandbox bool) error
+	clear func(s *Store, id, token string)
+	token func(Device) PushToken
+	// settings reports whether the device has the settings that set gave it.
+	settings func(Device) bool
+}{
+	{
+		name: "APNs",
+		set: func(s *Store, id, token string, sandbox bool) error {
+			return s.SetPushConfig(id, token, sandbox, false, true)
+		},
+		clear:    (*Store).ClearAPNsToken,
+		token:    func(d Device) PushToken { return d.APNs },
+		settings: func(d Device) bool { return !d.NotifyAlways && d.NotifyDone },
+	},
+	{
+		name: "Live Activity",
+		set: func(s *Store, id, token string, sandbox bool) error {
+			return s.SetLiveActivityConfig(id, token, sandbox, true)
+		},
+		clear:    (*Store).ClearLiveActivityToken,
+		token:    func(d Device) PushToken { return d.LiveActivity },
+		settings: func(d Device) bool { return d.LiveActivityEnabled },
+	},
+}
 
-	if err := s.SetPushConfig("d-000000", "abcd", true, false, true); !errors.Is(err, ErrNoDevice) {
-		t.Fatalf("SetPushConfig(unknown) = %v, want ErrNoDevice", err)
-	}
+func TestTokenSavedAndCleared(t *testing.T) {
+	for _, kind := range tokenKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			s, clock, path := newStore(t)
+			d, _ := pairDevice(t, s, "phone")
+			want := func(when string, token PushToken) {
+				t.Helper()
+				got := openStore(t, path, clock).Devices()[0]
+				if kind.token(got) != token || !kind.settings(got) {
+					t.Fatalf("%s: got %+v, want the token %+v", when, got, token)
+				}
+			}
 
-	const apnsToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	if err := s.SetPushConfig(d.ID, apnsToken, true, false, true); err != nil {
-		t.Fatalf("SetPushConfig: %v", err)
-	}
-
-	reopened := openStore(t, path, clock)
-	got := reopened.Devices()[0]
-	if got.APNs != (PushToken{Token: apnsToken, Sandbox: true}) || got.NotifyAlways || !got.NotifyDone {
-		t.Fatalf("after SetPushConfig + reopen: got %+v", got)
-	}
-
-	// A mismatched token does not clear a newer token.
-	s.ClearAPNsToken(d.ID, "deadbeef")
-	reopened = openStore(t, path, clock)
-	got = reopened.Devices()[0]
-	if got.APNs != (PushToken{Token: apnsToken, Sandbox: true}) || got.NotifyAlways || !got.NotifyDone {
-		t.Fatalf("after mismatched ClearAPNsToken + reopen: got %+v", got)
-	}
-
-	s.ClearAPNsToken(d.ID, apnsToken)
-	reopened = openStore(t, path, clock)
-	got = reopened.Devices()[0]
-	if got.APNs != (PushToken{}) || got.NotifyAlways || !got.NotifyDone {
-		t.Fatalf("after ClearAPNsToken + reopen: got %+v", got)
+			if err := kind.set(s, "d-000000", "aa11", true); !errors.Is(err, ErrNoDevice) {
+				t.Fatalf("set for an unknown device = %v, want ErrNoDevice", err)
+			}
+			if err := kind.set(s, d.ID, "aa11", true); err != nil {
+				t.Fatal(err)
+			}
+			want("after set", PushToken{Token: "aa11", Sandbox: true})
+			kind.clear(s, d.ID, "dead")
+			want("after a clear of an older token", PushToken{Token: "aa11", Sandbox: true})
+			kind.clear(s, d.ID, "aa11")
+			want("after clear", PushToken{})
+		})
 	}
 }
 
-func TestPushConfigClearsDuplicateTokenOnOtherDevice(t *testing.T) {
-	s, clock, path := newStore(t)
-	oldPad, _ := pairDevice(t, s, "iPad")
-	newPad, _ := pairDevice(t, s, "iPad")
-
-	const apnsToken = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	if err := s.SetPushConfig(oldPad.ID, apnsToken, false, false, true); err != nil {
-		t.Fatalf("SetPushConfig(old): %v", err)
-	}
-	if err := s.SetPushConfig(newPad.ID, apnsToken, false, false, true); err != nil {
-		t.Fatalf("SetPushConfig(new): %v", err)
-	}
-
-	reopened := openStore(t, path, clock)
-	devs := reopened.Devices()
-	if devs[0].APNs != (PushToken{}) {
-		t.Fatalf("old device kept duplicate APNs token: %+v", devs[0])
-	}
-	if devs[1].APNs.Token != apnsToken {
-		t.Fatalf("new device missing APNs token: %+v", devs[1])
-	}
-}
-
-func TestLiveActivityConfigSavedAndCleared(t *testing.T) {
-	s, clock, path := newStore(t)
-	d, _ := pairDevice(t, s, "phone")
-	want := func(when string, token PushToken, enabled bool) {
-		t.Helper()
-		got := openStore(t, path, clock).Devices()[0]
-		if got.LiveActivity != token || got.LiveActivityEnabled != enabled {
-			t.Fatalf("%s: got %+v", when, got)
-		}
-	}
-
-	if err := s.SetLiveActivityConfig("d-000000", "bb22", true, true); !errors.Is(err, ErrNoDevice) {
-		t.Fatalf("SetLiveActivityConfig(unknown) = %v, want ErrNoDevice", err)
-	}
-	if err := s.SetLiveActivityConfig(d.ID, "bb22", true, true); err != nil {
-		t.Fatalf("SetLiveActivityConfig: %v", err)
-	}
-	want("after SetLiveActivityConfig", PushToken{Token: "bb22", Sandbox: true}, true)
-
-	s.ClearLiveActivityToken(d.ID, "dead")
-	want("after a clear of an older token", PushToken{Token: "bb22", Sandbox: true}, true)
-	s.ClearLiveActivityToken(d.ID, "bb22")
-	want("after ClearLiveActivityToken", PushToken{}, true)
-}
-
-func TestLiveActivityConfigClearsDuplicateTokenOnOtherDevice(t *testing.T) {
-	s, clock, path := newStore(t)
-	oldPhone, _ := pairDevice(t, s, "iPhone")
-	newPhone, _ := pairDevice(t, s, "iPhone")
-	for _, d := range []Device{oldPhone, newPhone} {
-		if err := s.SetLiveActivityConfig(d.ID, "bb22", false, true); err != nil {
-			t.Fatalf("SetLiveActivityConfig(%s): %v", d.ID, err)
-		}
-	}
-	devs := openStore(t, path, clock).Devices()
-	if devs[0].LiveActivity != (PushToken{}) {
-		t.Errorf("old device kept the duplicate token: %+v", devs[0])
-	}
-	if devs[1].LiveActivity.Token != "bb22" {
-		t.Errorf("new device has no token: %+v", devs[1])
+func TestTokenLeavesOtherDevice(t *testing.T) {
+	for _, kind := range tokenKinds {
+		t.Run(kind.name, func(t *testing.T) {
+			s, clock, path := newStore(t)
+			for range 2 {
+				d, _ := pairDevice(t, s, "iPad")
+				if err := kind.set(s, d.ID, "aa11", false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			devs := openStore(t, path, clock).Devices()
+			if got := kind.token(devs[0]); got != (PushToken{}) {
+				t.Errorf("the old device kept the token: %+v", got)
+			}
+			if got := kind.token(devs[1]); got.Token != "aa11" {
+				t.Errorf("the new device has no token: %+v", got)
+			}
+		})
 	}
 }
 

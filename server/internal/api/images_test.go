@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,18 +14,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"rekku/internal/chasm"
-	"rekku/internal/pair"
 	"rekku/internal/protocol"
 )
 
-// imageServer serves the routes of a device over plain HTTP.
 type imageServer struct {
-	*testing.T
-	url   string
-	token string
+	*deviceServer
 	// data is the data folder of the Chasm channel.
 	data string
 }
@@ -39,55 +32,19 @@ func newImageServer(t *testing.T) *imageServer {
 	if err := os.Mkdir(data, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := pair.Open(filepath.Join(t.TempDir(), "devices.json"), time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	code, _ := store.NewCode()
-	_, token, err := store.Redeem(code, "phone")
-	if err != nil {
-		t.Fatal(err)
-	}
 	hub := NewHub(nil)
 	hub.SetClient(chasm.New(chasm.Config{Channel: "test-images", DataDir: base}))
-	s := &Server{store: store, hub: hub}
-	// logRequests wraps the writer, as on the real server.
-	srv := httptest.NewServer(s.logRequests(slog.LevelInfo, s.requireDevice(s.deviceRoutes())))
-	t.Cleanup(srv.Close)
-	return &imageServer{t, srv.URL + "/v1/images", token, data}
+	return &imageServer{newDeviceServer(t, hub), data}
 }
 
-func (s *imageServer) do(method, path, contentType string, body []byte) (*http.Response, []byte) {
+func (s *imageServer) upload(contentType string, body []byte) (*http.Response, []byte) {
 	s.Helper()
-	req, err := http.NewRequest(method, s.url+path, bytes.NewReader(body))
-	if err != nil {
-		s.Fatal(err)
-	}
-	req.Header.Set("Authorization", "Bearer "+s.token)
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		s.Fatal(err)
-	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(res.Body)
-	if err != nil {
-		s.Fatal(err)
-	}
-	return res, data
+	return s.do("POST", "/v1/images", contentType, body)
 }
 
-func (s *imageServer) wantError(res *http.Response, body []byte, status int, code protocol.ErrorCode) {
+func (s *imageServer) download(id string) (*http.Response, []byte) {
 	s.Helper()
-	var got protocol.HTTPError
-	if err := json.Unmarshal(body, &got); err != nil {
-		s.Fatalf("status %d, body %q: %v", res.StatusCode, body, err)
-	}
-	if res.StatusCode != status || got.Code != code || got.Message == "" || res.Header.Get("Content-Type") != "application/json" {
-		s.Errorf("answer = %d %+v, want %d %s", res.StatusCode, got, status, code)
-	}
+	return s.do("GET", "/v1/images/"+id, "", nil)
 }
 
 func pngOf(t *testing.T, width, height int) []byte {
@@ -104,7 +61,7 @@ func TestImageUploadAndDownload(t *testing.T) {
 	data := pngOf(t, 3, 2)
 	var img protocol.Image
 	for range 2 {
-		res, body := s.do("POST", "", "image/png", data)
+		res, body := s.upload("image/png", data)
 		if err := json.Unmarshal(body, &img); err != nil || res.StatusCode != http.StatusOK {
 			t.Fatalf("answer = %d %s", res.StatusCode, body)
 		}
@@ -115,7 +72,7 @@ func TestImageUploadAndDownload(t *testing.T) {
 		}
 	}
 
-	res, body := s.do("GET", "/"+img.Image, "", nil)
+	res, body := s.download(img.Image)
 	if res.StatusCode != http.StatusOK || !bytes.Equal(body, data) {
 		t.Errorf("answer = %d with %d bytes, want %d bytes", res.StatusCode, len(body), len(data))
 	}
@@ -147,7 +104,7 @@ func TestImageUploadRefusals(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newImageServer(t)
-			res, body := s.do("POST", "", tt.contentType, tt.body)
+			res, body := s.upload(tt.contentType, tt.body)
 			s.wantError(res, body, tt.status, protocol.ErrorBadMessage)
 			if files, _ := os.ReadDir(s.data); len(files) != 0 {
 				t.Errorf("the server made %v", files)
@@ -161,7 +118,7 @@ func TestImageUploadWithoutChasm(t *testing.T) {
 	if err := os.Remove(s.data); err != nil {
 		t.Fatal(err)
 	}
-	res, body := s.do("POST", "", "image/png", pngOf(t, 1, 1))
+	res, body := s.upload("image/png", pngOf(t, 1, 1))
 	s.wantError(res, body, http.StatusInternalServerError, protocol.ErrorServer)
 }
 
@@ -193,8 +150,8 @@ func TestImageDownloadRefusals(t *testing.T) {
 		{"symbolic link", link, http.StatusNotFound, protocol.ErrorUnknownImage},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &imageServer{t, s.url, s.token, s.data}
-			res, body := s.do("GET", "/"+tt.id, "", nil)
+			s := &imageServer{&deviceServer{t, s.url, s.token}, s.data}
+			res, body := s.download(tt.id)
 			s.wantError(res, body, tt.status, tt.code)
 		})
 	}
@@ -203,10 +160,10 @@ func TestImageDownloadRefusals(t *testing.T) {
 func TestImagesNeedAToken(t *testing.T) {
 	s := newImageServer(t)
 	s.token = "wrong"
-	if res, _ := s.do("POST", "", "image/png", pngOf(t, 1, 1)); res.StatusCode != http.StatusUnauthorized {
+	if res, _ := s.upload("image/png", pngOf(t, 1, 1)); res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("upload = %d", res.StatusCode)
 	}
-	if res, _ := s.do("GET", "/"+strings.Repeat("a", 64), "", nil); res.StatusCode != http.StatusUnauthorized {
+	if res, _ := s.download(strings.Repeat("a", 64)); res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("download = %d", res.StatusCode)
 	}
 }
