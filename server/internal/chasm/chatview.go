@@ -48,6 +48,7 @@ type chatView struct {
 
 	state   *live
 	unseen  bool
+	gate    queueGate
 	choices choices
 	// handedMode and handedEffort are choices that the agent has, but did not
 	// report yet.
@@ -70,6 +71,7 @@ func newChatView(agent string, log *onceLog, x *index) *chatView {
 		growing:   map[string]bool{},
 		olderPage: map[string]bool{},
 		unseen:    s.Unseen,
+		gate:      x.queueGate(agent),
 		choices:   s.choices,
 	}
 }
@@ -186,13 +188,16 @@ func (v *chatView) live(msg variant) {
 }
 
 // setRow takes the agent's row in the index, and reports whether it can
-// change what the phone has. The row is empty when Chasm has none.
+// change what the phone has. The row is empty when Chasm has none. It also
+// looks for a change of a worktree operation of the agent, which is another
+// row.
 func (v *chatView) setRow(s session) bool {
 	next := s.choices
 	if s.ID == "" {
 		next = v.choices
 	}
-	if v.unseen == s.Unseen && reflect.DeepEqual(v.choices, next) {
+	gate := v.index.queueGate(v.agent)
+	if v.unseen == s.Unseen && v.gate == gate && reflect.DeepEqual(v.choices, next) {
 		return false
 	}
 	mode, effort := "", ""
@@ -204,7 +209,7 @@ func (v *chatView) setRow(s session) bool {
 	if v.choices.Harness != next.Harness {
 		v.handedMode, v.handedEffort = handed{}, handed{}
 	}
-	v.unseen, v.choices = s.Unseen, next
+	v.unseen, v.gate, v.choices = s.Unseen, gate, next
 	v.stateChanged = true
 	return true
 }
@@ -273,7 +278,7 @@ func (v *chatView) nextState() protocol.ServerMessage {
 	if !v.stateChanged || v.state == nil {
 		return nil
 	}
-	st := v.state.chatState(v.agent, v.choices.Harness, v.unseen)
+	st := v.state.chatState(v.agent, v.choices.Harness, v.unseen, v.gate)
 	if v.sentState == nil || !reflect.DeepEqual(*v.sentState, st) {
 		v.sentState = &st
 		return st

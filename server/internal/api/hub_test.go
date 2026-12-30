@@ -90,7 +90,7 @@ func TestHubSendsBusyChangesOncePerSecond(t *testing.T) {
 					Agent: "a", Status: protocol.AgentWorking, Added: added, Deleted: added, Commits: added,
 					Uncommitted: added%2 == 0, Subagents: make([]protocol.Subagent, added%3),
 				},
-				{Agent: "b", Status: protocol.AgentIdle, Since: &since},
+				{Agent: "b", Status: protocol.AgentIdle, Since: &since, Draft: strings.Repeat("a", added)},
 			})
 		}
 		set(1)

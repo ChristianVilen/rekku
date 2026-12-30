@@ -302,7 +302,7 @@ func TestTasks(t *testing.T) {
 		return `{"id":"` + id + `","kind":"` + kind + `","status":"` + status + `"` + more + `}`
 	}
 	tasksOf := func(harness, state string) []protocol.Task {
-		return liveState(t, `{"state":{`+state+`}}`).chatState(testAgent, harness, false).Tasks
+		return liveState(t, `{"state":{`+state+`}}`).chatState(testAgent, harness, false, queueGate{}).Tasks
 	}
 	state := `"tasks":[` + strings.Join([]string{
 		task("b1", "Bash", "Running", `,"description":"# start it\nnpm run  dev\n","started_ms":9000,"backgrounded":true,"progress":{"steps":4}`),

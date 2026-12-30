@@ -10,7 +10,11 @@ import (
 	"rekku/internal/redact"
 )
 
-const keptToolImages = 1024
+const (
+	keptToolImages = 1024
+	// maxDraftPreview is the most characters of a draft in the agent list.
+	maxDraftPreview = 120
+)
 
 // index holds the rows of Chasm's Index topic that make the lists for the phone.
 type index struct {
@@ -86,6 +90,10 @@ type session struct {
 	Subagents      []subagent `json:"subagents"`
 	CreatedMs      int64      `json:"created_ms"`
 	LastActivityMs int64      `json:"last_activity_ms"`
+	// DraftPreview is the start of the draft.
+	DraftPreview string `json:"draft_preview"`
+	// Queued counts the prompts in the queue.
+	Queued int `json:"queued"`
 }
 
 type subagent struct {
@@ -462,6 +470,8 @@ func (x *index) agent(s session, c *card) protocol.Agent {
 	}
 	a.Previews = x.jobs.previews(s.ID, c.key)
 	a.StartedBy, _ = x.startedBy.get(s.ID)
+	a.Draft = cutRunes(strings.Join(strings.Fields(s.DraftPreview), " "), maxDraftPreview)
+	a.StuckPrompts = s.stuckPrompts()
 	return a
 }
 
@@ -539,14 +549,20 @@ func (s session) working() bool {
 		// A turn waits on a request, and no attention means that the owner
 		// snoozed the agent.
 		return true
-	case "Ended":
-		var ended struct {
-			Starting bool `json:"starting"`
-		}
-		_ = decode(s.Status.body, &ended)
-		return ended.Starting
 	}
-	return false
+	return s.starting()
+}
+
+// starting reports whether Chasm starts an agent that ended.
+func (s session) starting() bool {
+	if s.Status.name != "Ended" {
+		return false
+	}
+	var ended struct {
+		Starting bool `json:"starting"`
+	}
+	_ = decode(s.Status.body, &ended)
+	return ended.Starting
 }
 
 func reasonOf(reason string) protocol.AgentReason {

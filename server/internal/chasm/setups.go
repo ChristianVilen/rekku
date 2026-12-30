@@ -30,6 +30,7 @@ type worktreeOp struct {
 	ID          string   `json:"id"`
 	Kind        variant  `json:"kind"`
 	Project     string   `json:"project"`
+	Path        string   `json:"path"`
 	Branch      string   `json:"branch"`
 	Steps       []string `json:"steps"`
 	Step        int      `json:"step"`
@@ -39,6 +40,12 @@ type worktreeOp struct {
 	CanContinue bool     `json:"can_continue"`
 	Log         []string `json:"log"`
 	StartedMs   int64    `json:"started_ms"`
+	// Placed means that the worktree is listed, but has no files yet.
+	Placed bool `json:"placed"`
+	// Moves is set when the operation brings an agent to the worktree.
+	Moves *struct {
+		Moved bool `json:"moved"`
+	} `json:"moves"`
 }
 
 func (o worktreeOp) creates() bool { return o.Kind.name == "Create" }

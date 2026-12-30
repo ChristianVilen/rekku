@@ -342,11 +342,12 @@ func (h *Hub) sendBusyListLocked(l *busyList) {
 }
 
 // onlyBusyChange reports whether a and b are the same but for the fields that
-// change again and again while an agent works.
+// change again and again while an agent works or the owner writes.
 func onlyBusyChange(a, b protocol.Agent) bool {
 	for _, agent := range []*protocol.Agent{&a, &b} {
 		agent.Uncommitted, agent.Commits, agent.Added, agent.Deleted = false, 0, 0, 0
 		agent.Subagents = nil
+		agent.Draft = ""
 		if agent.Status == protocol.AgentIdle {
 			// This is the last activity, not the time of a new status.
 			agent.Since = nil

@@ -144,7 +144,7 @@ func TestWaitingPrompts(t *testing.T) {
 		{Prompt: "q2", Text: "[image: a.png]", Mode: "steer", State: "queued"},
 		{Prompt: "q3", Text: "", Mode: "steer", State: "queued", Images: []protocol.Image{testImage}},
 	}
-	if got := l.chatState(testAgent, "Claude", false).Queued; !reflect.DeepEqual(got, want) {
+	if got := l.chatState(testAgent, "Claude", false, queueGate{}).Queued; !reflect.DeepEqual(got, want) {
 		t.Errorf("queued = %+v\nwant %+v", got, want)
 	}
 }
@@ -302,7 +302,7 @@ func TestLongWaitingPrompts(t *testing.T) {
 		"outbox":[{"intent_id":"1","kind":"user","status":"Failed","text":"`+long+`","action":"o1"}]}`)
 	cut := long[:maxQueuedText-1] + " …"
 	for i, want := range []string{cut, fits, cut} {
-		if got := l.chatState(testAgent, "Claude", false).Queued[i].Text; got != want {
+		if got := l.chatState(testAgent, "Claude", false, queueGate{}).Queued[i].Text; got != want {
 			t.Errorf("prompt %d has %d bytes, want %d", i, len(got), len(want))
 		}
 	}

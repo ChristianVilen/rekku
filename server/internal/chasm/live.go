@@ -47,8 +47,18 @@ type live struct {
 		Text        string    `json:"text"`
 		Attachments []variant `json:"attachments"`
 		Mode        string    `json:"mode"`
+		QueuedMs    int64     `json:"queued_ms"`
 	} `json:"queued"`
-	Outbox []struct {
+	// Edit is the open edit of a queued prompt. With Holds, the prompt and
+	// those behind it wait for its end.
+	Edit *struct {
+		ID     string `json:"id"`
+		Prompt string `json:"prompt"`
+		Holds  bool   `json:"holds"`
+	} `json:"edit"`
+	// ResumeBlocked says why Chasm could not start the agent again.
+	ResumeBlocked string `json:"resume_blocked"`
+	Outbox        []struct {
 		IntentID    string    `json:"intent_id"`
 		Kind        string    `json:"kind"`
 		Status      string    `json:"status"`
@@ -152,7 +162,7 @@ func liveOf(msg variant, log *onceLog) *live {
 	return l
 }
 
-func (l *live) chatState(agent, harness string, unseen bool) protocol.ChatState {
+func (l *live) chatState(agent, harness string, unseen bool, gate queueGate) protocol.ChatState {
 	st := protocol.ChatState{
 		Agent:    agent,
 		Requests: []protocol.Request{},
@@ -204,6 +214,7 @@ func (l *live) chatState(agent, harness string, unseen bool) protocol.ChatState 
 		text, images := queuedContent(q.Text, q.Attachments)
 		st.Queued = append(st.Queued, protocol.QueuedPrompt{Prompt: q.Action, Text: text, Images: images, Mode: mode, State: protocol.QueuedWaiting})
 	}
+	st.QueueNote, st.QueueStuck = l.queueNote(harness, gate)
 	st.Tasks = l.tasks(harness)
 	return st
 }
