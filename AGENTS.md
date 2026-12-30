@@ -87,7 +87,7 @@ macOS, from `macos/`:
 
 - Write the failing test first (TDD) for `server/internal/chasm` (the translation of Chasm's data and the bridge client), and for the protocol encoding in Go and Swift.
 - To change the protocol, update the fixtures in `protocol/fixtures/` first. Go and Swift tests both decode and re-encode them.
-- Do not add tests for UI, WebSocket code, or the APNs client unless the maintainer asks. The push rules in `server/internal/push` have tests. Keep them passing when you change those rules.
+- Do not add tests for UI, WebSocket code, or the APNs client's connection, signing, and retries unless the maintainer asks. The content and size limits of a push, and the push rules in `server/internal/push`, have tests. Keep them passing when you change them.
 
 ## Secrets
 
