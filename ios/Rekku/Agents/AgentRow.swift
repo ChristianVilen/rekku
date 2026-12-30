@@ -104,12 +104,14 @@ struct AgentUnsentLine: View {
   let agent: Agent
   let isSelected: Bool
 
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
   var body: some View {
     if let text {
       text
         .font(.footnote)
         .foregroundStyle(isSelected ? Theme.soft : Theme.muted)
-        .lineLimit(1)
+        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
     }
   }
 
