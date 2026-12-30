@@ -341,12 +341,28 @@ func TestRemoveIsSaved(t *testing.T) {
 }
 
 func TestCorruptFileIsError(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "devices.json")
-	if err := os.WriteFile(path, []byte(`{"devices": [`), 0o600); err != nil {
-		t.Fatal(err)
+	hash := strings.Repeat("0a", 32)
+	device := func(id, hash string) string {
+		return `{"devices": [{"id": "` + id + `", "name": "iPhone", "tokenSha256": "` + hash + `", "pairedAt": "2026-12-10T14:00:00Z"}]}`
 	}
-	if _, err := Open(path, newClock().now); err == nil {
-		t.Fatal("Open(corrupt file) succeeded, want an error")
+	for _, tc := range []struct {
+		name, file string
+		ok         bool
+	}{
+		{"good device", device("d-112233", hash), true},
+		{"json that is cut", `{"devices": [`, false},
+		{"token hash that is not hex", device("d-112233", "zz"+hash[2:]), false},
+		{"token hash that is too short", device("d-112233", hash[2:]), false},
+		{"no token hash", device("d-112233", ""), false},
+		{"empty device ID", device("", hash), false},
+	} {
+		path := filepath.Join(t.TempDir(), "devices.json")
+		if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path, newClock().now); (err == nil) != tc.ok {
+			t.Errorf("%s: Open gives the error %v, want ok %v", tc.name, err, tc.ok)
+		}
 	}
 }
 
@@ -420,6 +436,27 @@ func TestRedeemFailsWhenFileCannotBeWritten(t *testing.T) {
 
 	repair()
 	redeem(t, s, code, "phone")
+}
+
+func TestAuthenticateWhenFileCannotBeWritten(t *testing.T) {
+	s, clock, path := newStore(t)
+	paired, token := pairDevice(t, s, "phone")
+	repair := breakSaves(t, path)
+
+	d, ok := s.Authenticate(token)
+	if !ok || d.ID != paired.ID || !d.LastSeen.Equal(clock.now()) {
+		t.Fatalf("Authenticate = %+v, %v, want the phone", d, ok)
+	}
+
+	// The next request saves the time, although no minute is over.
+	repair()
+	clock.advance(time.Second)
+	if _, ok := s.Authenticate(token); !ok {
+		t.Fatal("Authenticate failed after the repair")
+	}
+	if got := openStore(t, path, clock).Devices()[0].LastSeen; !got.Equal(clock.now()) {
+		t.Errorf("saved LastSeen = %v, want %v", got, clock.now())
+	}
 }
 
 func TestFailedSaveChangesNothing(t *testing.T) {
