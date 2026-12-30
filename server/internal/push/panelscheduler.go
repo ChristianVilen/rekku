@@ -21,7 +21,7 @@ const (
 	// panelProgressDebounce collects frequent working-progress updates (diff
 	// counts and subagents) into priority 5 updates so they do not use Apple's
 	// hourly priority 10 budget.
-	panelProgressDebounce = 15 * time.Second
+	panelProgressDebounce = 60 * time.Second
 	// panelHeartbeat is the time from the last send to the next quiet
 	// update. Keep it shorter than panelStaleAfter.
 	panelHeartbeat = 10 * time.Minute

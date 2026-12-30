@@ -1557,7 +1557,7 @@ func TestPanelEnvironmentSwitchDropsOldRecord(t *testing.T) {
 }
 
 func TestPanelSchedulerProgressDebounce(t *testing.T) {
-	t.Run("progress-only changes debounce 15s and send priority 5", func(t *testing.T) {
+	t.Run("progress-only changes debounce 60s and send priority 5", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
 		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
 		h.runUntil(10 * time.Second)
@@ -1569,13 +1569,13 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 			Status: protocol.AgentWorking, Added: 45, Deleted: 10,
 			Subagents: []protocol.Subagent{{Title: "helper"}},
 		})
-		h.runUntil(25*time.Second - ms)
+		h.runUntil(70*time.Second - ms)
 		h.wantCalls(startCall(0, "A", "1 working"))
 
-		h.runUntil(30 * time.Second)
+		h.runUntil(2 * time.Minute)
 		h.wantCalls(
 			startCall(0, "A", "1 working"),
-			updateCall(25*time.Second, "1 working", false),
+			updateCall(70*time.Second, "1 working", false),
 		)
 		row := h.state(1).Rows[0]
 		if row.Added != 45 || row.Deleted != 10 || row.Subagents != 1 {
@@ -1602,14 +1602,14 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 		}
 	})
 
-	t.Run("progress revert within 15s sends nothing", func(t *testing.T) {
+	t.Run("progress revert within 60s sends nothing", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
 		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
 		h.runUntil(10 * time.Second)
 		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 25})
-		h.runUntil(15 * time.Second)
+		h.runUntil(time.Minute)
 		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 5})
-		h.runUntil(30 * time.Second)
+		h.runUntil(5 * time.Minute)
 		h.wantCalls(startCall(0, "A", "1 working"))
 	})
 
@@ -1620,12 +1620,12 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 		h.setAgent(protocol.Agent{Branch: "feat-2", Status: protocol.AgentWorking, Added: 25})
 		h.runUntil(11 * time.Second)
 		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 25})
-		h.runUntil(25*time.Second - ms)
+		h.runUntil(70*time.Second - ms)
 		h.wantCalls(startCall(0, "A", "1 working"))
-		h.runUntil(30 * time.Second)
+		h.runUntil(2 * time.Minute)
 		h.wantCalls(
 			startCall(0, "A", "1 working"),
-			updateCall(25*time.Second, "1 working", false),
+			updateCall(70*time.Second, "1 working", false),
 		)
 	})
 
@@ -1635,16 +1635,16 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 		h.runUntil(time.Second)
 		h.setChannelErr(&apnsError{Status: 500})
 		h.setAgent(protocol.Agent{Status: protocol.AgentWorking, Added: 25})
-		h.runUntil(20 * time.Second)
-		h.wantCalls(startCall(0, "A", "1 working"), updateCall(16*time.Second, "1 working", false))
+		h.runUntil(65 * time.Second)
+		h.wantCalls(startCall(0, "A", "1 working"), updateCall(61*time.Second, "1 working", false))
 
 		h.setChannelErr(nil)
 		h.setAgent(protocol.Agent{Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval})
-		h.runUntil(2 * time.Minute)
+		h.runUntil(3 * time.Minute)
 		h.wantCalls(
 			startCall(0, "A", "1 working"),
-			updateCall(16*time.Second, "1 working", false),
-			updateCall(76*time.Second, "1 needs you", true),
+			updateCall(61*time.Second, "1 working", false),
+			updateCall(121*time.Second, "1 needs you", true),
 		)
 	})
 
