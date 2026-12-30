@@ -1,5 +1,6 @@
 import ActivityKit
 import Foundation
+import Observation
 import UIKit
 import os
 
@@ -7,9 +8,10 @@ private let logger = Logger(
   subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "liveActivity")
 
 /// Keeps the push-to-start token of the Live Activity panel and calls `onConfigChanged` when the
-/// token or the permission changes. The server starts and updates the panel; the app only registers.
-/// An iPad shows no panel, so on iPad this sends nothing.
+/// token, user toggle, or system permission changes. The server starts and updates the panel; the
+/// app only registers. An iPad shows no panel, so on iPad this sends nothing.
 @MainActor
+@Observable
 final class LiveActivityManager {
   enum Backing {
     case persistent(UserDefaults)
@@ -17,6 +19,7 @@ final class LiveActivityManager {
   }
 
   private static let tokenKey = "rekku.liveActivity.pushToStartToken"
+  private static let userEnabledKey = "rekku.liveActivity.enabled"
 
   /// `false` on iPad. Then the app sends no `liveActivityConfig`.
   let isSupported: Bool
@@ -24,23 +27,50 @@ final class LiveActivityManager {
   /// The push-to-start token in lowercase hexadecimal. `nil` until iOS gives one.
   private(set) var token: String?
 
-  /// `true` when iOS lets the app show Live Activities.
-  var enabled: Bool {
-    guard isSupported, case .persistent = backing else { return false }
-    return ActivityAuthorizationInfo().areActivitiesEnabled
+  /// Whether the user has enabled Live Activities in Rekku Settings.
+  var userEnabled: Bool {
+    didSet {
+      guard userEnabled != oldValue else { return }
+      if case .persistent(let defaults) = backing {
+        defaults.set(userEnabled, forKey: Self.userEnabledKey)
+        if !userEnabled {
+          Task {
+            for activity in Activity<AgentPanelAttributes>.activities {
+              await activity.end(nil, dismissalPolicy: .immediate)
+            }
+          }
+        }
+      }
+      onConfigChanged?()
+    }
   }
 
-  var onConfigChanged: (() -> Void)?
+  /// Whether iOS currently allows Live Activities for this app.
+  private(set) var systemEnabled: Bool
 
-  private let backing: Backing
-  private var tokenTask: Task<Void, Never>?
-  private var enablementTask: Task<Void, Never>?
+  /// `true` when the device supports Live Activities and both the user and iOS allow them.
+  var enabled: Bool {
+    isSupported && userEnabled && systemEnabled
+  }
 
-  init(backing: Backing, isSupported: Bool) {
+  @ObservationIgnored var onConfigChanged: (() -> Void)?
+
+  @ObservationIgnored private let backing: Backing
+  @ObservationIgnored private var tokenTask: Task<Void, Never>?
+  @ObservationIgnored private var enablementTask: Task<Void, Never>?
+
+  init(backing: Backing, isSupported: Bool, systemEnabled: Bool? = nil) {
     self.backing = backing
     self.isSupported = isSupported
-    if case .persistent(let defaults) = backing {
+    switch backing {
+    case .persistent(let defaults):
       token = defaults.string(forKey: Self.tokenKey)
+      userEnabled = defaults.object(forKey: Self.userEnabledKey) as? Bool ?? true
+      self.systemEnabled =
+        systemEnabled ?? (isSupported ? ActivityAuthorizationInfo().areActivitiesEnabled : false)
+    case .memory:
+      userEnabled = true
+      self.systemEnabled = systemEnabled ?? isSupported
     }
   }
 
@@ -52,8 +82,9 @@ final class LiveActivityManager {
     return manager
   }
 
-  static func memory() -> LiveActivityManager {
-    LiveActivityManager(backing: .memory, isSupported: false)
+  static func memory(isSupported: Bool = false, systemEnabled: Bool = true) -> LiveActivityManager {
+    LiveActivityManager(
+      backing: .memory, isSupported: isSupported, systemEnabled: systemEnabled)
   }
 
   private func startObserving() {
@@ -66,8 +97,10 @@ final class LiveActivityManager {
     enablementTask = Task { [weak self] in
       let authorization = ActivityAuthorizationInfo()
       for await enabled in authorization.activityEnablementUpdates {
+        guard let self else { return }
         logger.info("Live Activities enabled=\(enabled, privacy: .public)")
-        self?.onConfigChanged?()
+        self.systemEnabled = enabled
+        self.onConfigChanged?()
       }
     }
   }

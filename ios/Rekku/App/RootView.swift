@@ -21,6 +21,7 @@ struct RootView: View {
           newAgent: newAgent,
           host: host,
           push: model.push,
+          liveActivity: model.liveActivity,
           tailnet: model.tailnet,
           pendingLink: $model.pendingLink,
           onEnsureSecondaryConnection: { _ = model.ensureSecondaryConnection() },
@@ -69,6 +70,7 @@ private struct ConnectedRootView: View {
   let newAgent: NewAgentModel
   let host: PairedHost
   let push: PushManager
+  let liveActivity: LiveActivityManager
   let tailnet: Tailnet?
   @Binding var pendingLink: PanelLink?
   let onEnsureSecondaryConnection: () -> Void
@@ -119,6 +121,7 @@ private struct ConnectedRootView: View {
         isConnected: connection.state == .connected,
         awake: connection.awake,
         push: push,
+        liveActivity: liveActivity,
         onSetAwake: setAwake,
         onUnpair: onUnpair,
         tailnet: tailnet,

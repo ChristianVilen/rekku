@@ -15,6 +15,7 @@ struct BackgroundActionRequest: Sendable {
   let message: ClientMessage
   let resolvesRequest: RequestID?
   let marksWorkingOnSuccess: Bool
+  let pendingPanelAction: PanelPendingAction?
 
   static func approve(agent: AgentID, request: RequestID, label: String) -> Self {
     BackgroundActionRequest(
@@ -23,7 +24,8 @@ struct BackgroundActionRequest: Sendable {
       failureVerb: "allow",
       message: .approve(Approve(id: 0, action: .makeULID(), agent: agent, request: request)),
       resolvesRequest: request,
-      marksWorkingOnSuccess: true)
+      marksWorkingOnSuccess: true,
+      pendingPanelAction: .allowing)
   }
 
   static func deny(
@@ -36,7 +38,8 @@ struct BackgroundActionRequest: Sendable {
       message: .deny(
         Deny(id: 0, action: .makeULID(), agent: agent, request: request, reason: reason)),
       resolvesRequest: request,
-      marksWorkingOnSuccess: false)
+      marksWorkingOnSuccess: false,
+      pendingPanelAction: .denying)
   }
 
   static func answer(agent: AgentID, request: RequestID, label: String, text: String) -> Self {
@@ -49,7 +52,8 @@ struct BackgroundActionRequest: Sendable {
           id: 0, action: .makeULID(), agent: agent, request: request,
           answers: [QuestionAnswer(labels: [], text: text)])),
       resolvesRequest: nil,
-      marksWorkingOnSuccess: false)
+      marksWorkingOnSuccess: false,
+      pendingPanelAction: nil)
   }
 
   static func reply(agent: AgentID, label: String, text: String) -> Self {
@@ -60,7 +64,8 @@ struct BackgroundActionRequest: Sendable {
       message: .prompt(
         Prompt(id: 0, action: .makeULID(), agent: agent, text: text, mode: .steer)),
       resolvesRequest: nil,
-      marksWorkingOnSuccess: false)
+      marksWorkingOnSuccess: false,
+      pendingPanelAction: nil)
   }
 
   private static func normalizedLabel(_ label: String) -> String {
@@ -97,6 +102,12 @@ final class BackgroundActionSender {
     await sendInBackground(request, taskName: "RekkuLiveActivityAction")
   }
 
+  private enum ActionOutcome {
+    case succeeded
+    case alreadyHandled
+    case failed(String)
+  }
+
   private func sendInBackground(_ request: BackgroundActionRequest, taskName: String) async {
     let dedupeKey = request.resolvesRequest.map {
       InFlightRequestKey(agent: request.agent, request: $0)
@@ -124,6 +135,10 @@ final class BackgroundActionSender {
           state.settled = true
           state.failureAddInFlight = true
           state.failureTask = Task { @MainActor in
+            if let resolvedRequest = request.resolvesRequest, request.pendingPanelAction != nil {
+              await self.clearLocalLiveActivityPending(
+                agent: request.agent, request: resolvedRequest)
+            }
             await Self.postFailureNotification(
               title: request.label,
               body: "Could not \(request.failureVerb) — tap to open",
@@ -152,6 +167,43 @@ final class BackgroundActionSender {
     _ request: BackgroundActionRequest,
     state: BackgroundTaskState
   ) async {
+    async let pendingUpdate: Void = startPendingLiveActivityUpdate(for: request)
+    let outcome = await executeAction(request)
+    await pendingUpdate
+
+    switch outcome {
+    case .succeeded:
+      state.settled = true
+      if let resolvedRequest = request.resolvesRequest {
+        await updateLocalLiveActivity(
+          agent: request.agent,
+          resolvedRequest: resolvedRequest,
+          markWorking: request.marksWorkingOnSuccess)
+      }
+    case .alreadyHandled:
+      await postFailureIfNeeded(
+        "Already handled — tap to open",
+        for: request, state: state)
+      if let resolvedRequest = request.resolvesRequest {
+        await updateLocalLiveActivity(
+          agent: request.agent, resolvedRequest: resolvedRequest, markWorking: false)
+      }
+    case .failed(let message):
+      if let resolvedRequest = request.resolvesRequest, request.pendingPanelAction != nil {
+        await clearLocalLiveActivityPending(agent: request.agent, request: resolvedRequest)
+      }
+      await postFailureIfNeeded(message, for: request, state: state)
+    }
+  }
+
+  private func startPendingLiveActivityUpdate(for request: BackgroundActionRequest) async {
+    guard let resolvedRequest = request.resolvesRequest, let pending = request.pendingPanelAction
+    else { return }
+    await setLocalLiveActivityPending(
+      agent: request.agent, request: resolvedRequest, pending: pending)
+  }
+
+  private func executeAction(_ request: BackgroundActionRequest) async -> ActionOutcome {
     let startedAt = ContinuousClock.now
     let deadline = startedAt + Self.totalBudget
     let kind = Self.actionKind(of: request.message)
@@ -168,10 +220,7 @@ final class BackgroundActionSender {
         !storedToken.isEmpty
       else {
         logger.error("Background action aborted: Rekku is not paired with a Mac.")
-        await postFailureIfNeeded(
-          "Rekku is not paired with a Mac — tap to open",
-          for: request, state: state)
-        return
+        return .failed("Rekku is not paired with a Mac — tap to open")
       }
       host = currentHost
       token = storedToken
@@ -179,10 +228,7 @@ final class BackgroundActionSender {
       logger.error(
         "Background action aborted: could not read device token: \(error.localizedDescription)"
       )
-      await postFailureIfNeeded(
-        "Rekku is not paired with a Mac — tap to open",
-        for: request, state: state)
-      return
+      return .failed("Rekku is not paired with a Mac — tap to open")
     }
 
     let remainingForTailnet = deadline - ContinuousClock.now
@@ -190,10 +236,7 @@ final class BackgroundActionSender {
       logger.error(
         "Background action timed out before waiting for Tailscale (kind=\(kind, privacy: .public))"
       )
-      await postFailureIfNeeded(
-        "Could not \(request.failureVerb) — tap to open",
-        for: request, state: state)
-      return
+      return .failed("Could not \(request.failureVerb) — tap to open")
     }
 
     let tailnetTimeout = min(remainingForTailnet, Self.maxTailnetWait)
@@ -205,10 +248,7 @@ final class BackgroundActionSender {
       logger.error(
         "Background action failed waiting for Tailscale (kind=\(kind, privacy: .public), elapsedMs=\(elapsedMs, privacy: .public)): \(error.localizedDescription)"
       )
-      await postFailureIfNeeded(
-        "Could not \(request.failureVerb) — tap to open",
-        for: request, state: state)
-      return
+      return .failed("Could not \(request.failureVerb) — tap to open")
     }
 
     let tailnetReadyMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
@@ -218,10 +258,7 @@ final class BackgroundActionSender {
 
     guard let url = URL(string: "https://\(host.host)/v1/action") else {
       logger.error("Background action aborted: invalid host URL.")
-      await postFailureIfNeeded(
-        "Could not \(request.failureVerb) — tap to open",
-        for: request, state: state)
-      return
+      return .failed("Could not \(request.failureVerb) — tap to open")
     }
 
     let remainingSeconds = Self.durationSeconds(deadline - ContinuousClock.now)
@@ -230,10 +267,7 @@ final class BackgroundActionSender {
       logger.error(
         "Background action timed out before HTTP request (kind=\(kind, privacy: .public), totalMs=\(totalMs, privacy: .public))"
       )
-      await postFailureIfNeeded(
-        "Could not \(request.failureVerb) — tap to open",
-        for: request, state: state)
-      return
+      return .failed("Could not \(request.failureVerb) — tap to open")
     }
 
     let requestTimeout = min(remainingSeconds, Self.maxHTTPTimeout)
@@ -245,10 +279,7 @@ final class BackgroundActionSender {
       urlRequest.httpBody = try JSONEncoder().encode(request.message)
     } catch {
       logger.error("Background action failed encoding body: \(error.localizedDescription)")
-      await postFailureIfNeeded(
-        "Could not \(request.failureVerb) — tap to open",
-        for: request, state: state)
-      return
+      return .failed("Could not \(request.failureVerb) — tap to open")
     }
 
     let data: Data
@@ -261,10 +292,7 @@ final class BackgroundActionSender {
       logger.error(
         "Background action HTTP request failed (kind=\(kind, privacy: .public), totalMs=\(totalMs, privacy: .public)): \(error.localizedDescription)"
       )
-      await postFailureIfNeeded(
-        "Could not \(request.failureVerb) — tap to open",
-        for: request, state: state)
-      return
+      return .failed("Could not \(request.failureVerb) — tap to open")
     }
 
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -274,54 +302,31 @@ final class BackgroundActionSender {
     )
 
     if (200..<300).contains(status) {
-      state.settled = true
-      if let resolvedRequest = request.resolvesRequest {
-        await updateLocalLiveActivity(
-          agent: request.agent,
-          resolvedRequest: resolvedRequest,
-          markWorking: request.marksWorkingOnSuccess)
-      }
-      return
+      return .succeeded
     }
 
     if status == 401 {
-      await postFailureIfNeeded(
-        "Device is not paired — tap to open",
-        for: request, state: state)
-      return
+      return .failed("Device is not paired — tap to open")
     }
 
     let actionError = try? JSONDecoder().decode(ActionError.self, from: data)
     if status == 409 || actionError?.code == .outdated {
-      await postFailureIfNeeded(
-        "Already handled — tap to open",
-        for: request, state: state)
-      if let resolvedRequest = request.resolvesRequest {
-        await updateLocalLiveActivity(
-          agent: request.agent, resolvedRequest: resolvedRequest, markWorking: false)
-      }
-      return
+      return .alreadyHandled
     }
 
     if let actionError {
       let trimmed = actionError.message.trimmingCharacters(in: .whitespacesAndNewlines)
       if status == 503 || actionError.code == .chasmUnavailable || trimmed.isEmpty {
-        await postFailureIfNeeded(
-          "Could not \(request.failureVerb) — tap to open",
-          for: request, state: state)
-      } else {
-        let body =
-          trimmed.range(of: "open rekku", options: .caseInsensitive) != nil
-          ? trimmed
-          : "\(trimmed) Tap to open."
-        await postFailureIfNeeded(body, for: request, state: state)
+        return .failed("Could not \(request.failureVerb) — tap to open")
       }
-      return
+      let body =
+        trimmed.range(of: "open rekku", options: .caseInsensitive) != nil
+        ? trimmed
+        : "\(trimmed) Tap to open."
+      return .failed(body)
     }
 
-    await postFailureIfNeeded(
-      "Could not \(request.failureVerb) — tap to open",
-      for: request, state: state)
+    return .failed("Could not \(request.failureVerb) — tap to open")
   }
 
   private func postFailureIfNeeded(
@@ -337,6 +342,41 @@ final class BackgroundActionSender {
     state.failureAddInFlight = false
     if state.expired {
       state.endBackgroundTaskIfNeeded()
+    }
+  }
+
+  private func setLocalLiveActivityPending(
+    agent: AgentID,
+    request: RequestID,
+    pending: PanelPendingAction
+  ) async {
+    for activity in Activity<AgentPanelAttributes>.activities {
+      guard activity.activityState == .active else { continue }
+      var updated = activity.content.state
+      guard
+        let index = updated.rows.firstIndex(where: {
+          $0.agent == agent && $0.request == request
+        })
+      else { continue }
+      updated.rows[index].pendingAction = pending
+      await activity.update(ActivityContent(state: updated, staleDate: activity.content.staleDate))
+    }
+  }
+
+  private func clearLocalLiveActivityPending(
+    agent: AgentID,
+    request: RequestID
+  ) async {
+    for activity in Activity<AgentPanelAttributes>.activities {
+      guard activity.activityState == .active else { continue }
+      var updated = activity.content.state
+      guard
+        let index = updated.rows.firstIndex(where: {
+          $0.agent == agent && $0.request == request && $0.pendingAction != nil
+        })
+      else { continue }
+      updated.rows[index].pendingAction = nil
+      await activity.update(ActivityContent(state: updated, staleDate: activity.content.staleDate))
     }
   }
 
@@ -356,6 +396,7 @@ final class BackgroundActionSender {
 
       updated.rows[index].request = nil
       updated.rows[index].requestSummary = nil
+      updated.rows[index].pendingAction = nil
       if markWorking {
         updated.rows[index].status = .working
         updated.rows[index].reason = nil

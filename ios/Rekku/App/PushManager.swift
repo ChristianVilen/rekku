@@ -35,9 +35,24 @@ final class PushManager {
     case memory
   }
 
+  private static let pushEnabledKey = "rekku.push.enabled"
   private static let notifyAlwaysKey = "rekku.push.notifyAlways"
   private static let notifyDoneKey = "rekku.push.notifyDone"
   private static let deviceTokenKey = "rekku.push.deviceToken"
+
+  /// When `true`, this device sends its APNs token to the Mac so it receives push notifications.
+  var pushEnabled: Bool {
+    didSet {
+      guard pushEnabled != oldValue else { return }
+      if case .persistent(let defaults) = backing {
+        defaults.set(pushEnabled, forKey: Self.pushEnabledKey)
+      }
+      if pushEnabled, authorizationStatus == .notDetermined {
+        requestPermission()
+      }
+      onConfigChanged?()
+    }
+  }
 
   /// When `true`, the server sends pushes even while the owner is active at the Mac.
   var notifyAlways: Bool {
@@ -65,11 +80,16 @@ final class PushManager {
   private(set) var authorizationStatus: UNAuthorizationStatus
   private(set) var hasRefreshedAuthorization: Bool
 
-  /// `true` once notification authorization has been checked and, when authorized, an APNs token
-  /// is available. Prevents sending `token: nil` on cold launch before APNs answers.
+  var effectiveDeviceToken: String? {
+    pushEnabled ? deviceToken : nil
+  }
+
+  /// `true` once notification authorization has been checked and, when push notifications are
+  /// enabled and authorized, an APNs token is available. Prevents sending `token: nil` on cold
+  /// launch before APNs answers.
   var isReadyToSync: Bool {
     guard hasRefreshedAuthorization else { return false }
-    if authorizationStatus == .authorized {
+    if pushEnabled && authorizationStatus == .authorized {
       return deviceToken != nil
     }
     return true
@@ -94,11 +114,13 @@ final class PushManager {
     self.authorizationStatus = authorizationStatus
     switch backing {
     case .persistent(let defaults):
+      pushEnabled = defaults.object(forKey: Self.pushEnabledKey) as? Bool ?? true
       notifyAlways = defaults.bool(forKey: Self.notifyAlwaysKey)
       notifyDone = defaults.object(forKey: Self.notifyDoneKey) as? Bool ?? true
       deviceToken = defaults.string(forKey: Self.deviceTokenKey)
       hasRefreshedAuthorization = false
     case .memory:
+      pushEnabled = true
       notifyAlways = false
       notifyDone = true
       deviceToken = nil

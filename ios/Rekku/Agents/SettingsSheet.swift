@@ -10,6 +10,7 @@ struct SettingsSheet: View {
   let isConnected: Bool
   let awake: Awake?
   let push: PushManager
+  var liveActivity: LiveActivityManager = .memory()
   let onSetAwake: (Int) -> Void
   let onUnpair: () -> Void
   var tailnet: Tailnet? = nil
@@ -66,7 +67,7 @@ struct SettingsSheet: View {
         .textSelection(.enabled)
     }
     KeepAwakeSection(awake: awake, isConnected: isConnected, onSetAwake: onSetAwake)
-    NotificationsSection(push: push)
+    NotificationsSection(push: push, liveActivity: liveActivity)
     Section("Quick Prompts") {
       NavigationLink("Edit quick prompts") {
         QuickPromptsSettingsView()
@@ -176,30 +177,46 @@ private struct KeepAwakeSection: View {
 
 private struct NotificationsSection: View {
   @Bindable var push: PushManager
+  @Bindable var liveActivity: LiveActivityManager
   @Environment(\.openURL) private var openURL
 
   var body: some View {
     Section {
-      if push.authorizationStatus == .notDetermined {
-        Button("Enable notifications") {
-          push.requestPermission()
-        }
-      } else if push.authorizationStatus == .denied {
-        Text("Notifications are turned off in iOS Settings.")
-          .foregroundStyle(Theme.muted)
-        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-          Button("Open Settings") {
-            openURL(url)
+      if liveActivity.isSupported {
+        Toggle("Live Activity", isOn: $liveActivity.userEnabled)
+        if liveActivity.userEnabled && !liveActivity.systemEnabled {
+          Text("Live Activities are turned off in iOS Settings.")
+            .foregroundStyle(Theme.muted)
+          if let url = URL(string: UIApplication.openSettingsURLString) {
+            Button("Open Settings") {
+              openURL(url)
+            }
           }
         }
       }
-      Toggle("Send when at Mac", isOn: $push.notifyAlways)
-      Toggle("Notify when done", isOn: $push.notifyDone)
+      Toggle("Push notifications", isOn: $push.pushEnabled)
+      if push.pushEnabled {
+        if push.authorizationStatus == .notDetermined {
+          Button("Enable notifications") {
+            push.requestPermission()
+          }
+        } else if push.authorizationStatus == .denied {
+          Text("Notifications are turned off in iOS Settings.")
+            .foregroundStyle(Theme.muted)
+          if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+            Button("Open Settings") {
+              openURL(url)
+            }
+          }
+        }
+        Toggle("Send when at Mac", isOn: $push.notifyAlways)
+        Toggle("Notify when done", isOn: $push.notifyDone)
+      }
     } header: {
       Text("Notifications")
     } footer: {
       Text(
-        "Rekku sends pushes when the Mac is locked or has had no keyboard or mouse input for 5 minutes. A device that shows Rekku on its screen gets no pushes."
+        "Live Activity shows running agents on the Lock Screen and Dynamic Island. Push notifications are sent when the Mac is locked or idle for 5 minutes, and never while Rekku is open on this device."
       )
     }
   }
@@ -259,6 +276,7 @@ private struct TailscaleSettingsSection: View {
         activeAgents: 2,
         manualUntil: Int(Date.now.addingTimeInterval(5400).timeIntervalSince1970)),
       push: .memory(authorizationStatus: .authorized),
+      liveActivity: .memory(isSupported: true, systemEnabled: true),
       onSetAwake: { _ in },
       onUnpair: {})
   }
@@ -273,6 +291,7 @@ private struct TailscaleSettingsSection: View {
         activeAgents: 0,
         manualUntil: Int(Date.now.addingTimeInterval(3600).timeIntervalSince1970)),
       push: .memory(authorizationStatus: .denied),
+      liveActivity: .memory(isSupported: true, systemEnabled: false),
       onSetAwake: { _ in },
       onUnpair: {})
   }

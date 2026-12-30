@@ -189,7 +189,8 @@ final class Tailnet {
         throw Failure.timedOut
       }
       let currentGen = generation
-      let probeError = await TailscaleLocalAPI.probeLocalAPI(loopback: currentLoopback)
+      let probeError = await TailscaleLocalAPI.probeLocalAPI(
+        loopback: currentLoopback, timeout: 0.6)
       try Task.checkCancellation()
       if TailscaleLocalAPI.isDeadLoopbackError(probeError, includeTimeout: true) {
         guard ContinuousClock.now < deadline else {

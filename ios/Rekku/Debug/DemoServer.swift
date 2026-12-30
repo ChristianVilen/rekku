@@ -2,6 +2,7 @@
   import Foundation
   import RekkuProtocol
   import SwiftUI
+  import UIKit
   import os
 
   private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "demo")
@@ -22,6 +23,9 @@
       let mac = DemoMac(options: options)
       return AppModel(
         hosts: hosts,
+        liveActivity: .memory(
+          isSupported: UIDevice.current.userInterfaceIdiom == .phone,
+          systemEnabled: true),
         makePairingSession: {
           try await Task.sleep(for: pairingTime)
           throw Tailnet.Failure.notRunning

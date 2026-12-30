@@ -132,7 +132,8 @@ enum TailscaleLocalAPI {
   }
 
   static func probeLocalAPI(
-    loopback: TailscaleNode.LoopbackConfig
+    loopback: TailscaleNode.LoopbackConfig,
+    timeout: TimeInterval = 2
   ) async -> (any Error)? {
     do {
       let request = try localAPIRequest(
@@ -140,9 +141,9 @@ enum TailscaleLocalAPI {
         endpoint: "status",
         method: "GET",
         queryItems: [URLQueryItem(name: "peers", value: "false")],
-        timeout: 2)
+        timeout: timeout)
       let config = URLSessionConfiguration.ephemeral
-      config.timeoutIntervalForRequest = 2
+      config.timeoutIntervalForRequest = timeout
       let session = URLSession(configuration: config)
       defer { session.invalidateAndCancel() }
       _ = try await session.data(for: request)

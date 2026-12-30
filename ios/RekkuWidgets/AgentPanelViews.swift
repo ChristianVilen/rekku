@@ -102,7 +102,8 @@ struct PanelRowList: View {
               agent: item.row.agent,
               request: request,
               label: item.row.actionLabel,
-              summary: item.row.requestSummary)
+              summary: item.row.requestSummary,
+              pendingAction: item.row.pendingAction)
           }
         }
       }
@@ -134,6 +135,7 @@ struct PanelApprovalBar: View {
   let request: RequestID
   let label: String
   let summary: String?
+  var pendingAction: PanelPendingAction? = nil
 
   var body: some View {
     HStack(spacing: 6) {
@@ -145,30 +147,45 @@ struct PanelApprovalBar: View {
           .privacySensitive()
       }
       Spacer(minLength: 4)
-      Button(intent: DenyRequestIntent(agent: agent, request: request, label: label)) {
-        Text("Deny")
+      if let pendingAction {
+        Text(pendingAction == .allowing ? "Allowing…" : "Denying…")
           .font(.caption.weight(.semibold))
-          .foregroundStyle(Theme.failure)
-          .padding(.horizontal, 10)
-          .padding(.vertical, 5)
+          .foregroundStyle(pendingAction == .allowing ? Theme.accent : Theme.muted)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 6)
           .background(Theme.background, in: .capsule)
           .overlay {
             Capsule()
               .strokeBorder(Theme.border, lineWidth: 1)
           }
+      } else {
+        Button(intent: DenyRequestIntent(agent: agent, request: request, label: label)) {
+          Text("Deny")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.failure)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Theme.background, in: .capsule)
+            .overlay {
+              Capsule()
+                .strokeBorder(Theme.border, lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .contentShape(.capsule)
+        .accessibilityLabel("Deny \(label)")
+        Button(intent: ApproveRequestIntent(agent: agent, request: request, label: label)) {
+          Text("Allow")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.onAccent)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Theme.accent, in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .contentShape(.capsule)
+        .accessibilityLabel("Allow \(label)")
       }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Deny \(label)")
-      Button(intent: ApproveRequestIntent(agent: agent, request: request, label: label)) {
-        Text("Allow")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(Theme.onAccent)
-          .padding(.horizontal, 10)
-          .padding(.vertical, 5)
-          .background(Theme.accent, in: .capsule)
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel("Allow \(label)")
     }
   }
 }

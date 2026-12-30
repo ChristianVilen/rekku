@@ -386,7 +386,7 @@ final class AppModel {
   private func sendPushConfig() {
     guard push.isReadyToSync, let connection, connection.state == .connected else { return }
     let task = connection.sendPushConfig(
-      token: push.deviceToken,
+      token: push.effectiveDeviceToken,
       sandbox: push.isSandbox,
       notifyAlways: push.notifyAlways,
       notifyDone: push.notifyDone)

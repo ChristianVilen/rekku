@@ -421,4 +421,21 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     let reencoded = try JSONEncoder().encode(state)
     #expect(try jsonValue(reencoded) == jsonValue(legacy))
   }
+
+  @Test func `Panel row omits nil pendingAction and round-trips allowing and denying`() throws {
+    let base = PanelRow(
+      agent: AgentID(rawValue: "a1"), project: "p", branch: "b", status: .waiting,
+      request: RequestID(rawValue: "r1"))
+    let encodedBase = try encodedObject(base)
+    #expect(encodedBase["pendingAction"] == nil)
+
+    for action in [PanelPendingAction.allowing, .denying] {
+      var row = base
+      row.pendingAction = action
+      let data = try JSONEncoder().encode(row)
+      let decoded = try JSONDecoder().decode(PanelRow.self, from: data)
+      #expect(decoded == row)
+      #expect(decoded.pendingAction == action)
+    }
+  }
 }
