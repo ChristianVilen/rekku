@@ -407,6 +407,7 @@
         case 0:
           item.kind = .prompt
           item.text = "Question \(round): how does part \(round) of the app work?"
+          if round == 2 { item.text += "\nAnd what does the sensor of the lighthouse measure?" }
         case 1:
           item.kind = .reasoning
           item.text = "Part \(round) has **two** files. I look at the larger one first."

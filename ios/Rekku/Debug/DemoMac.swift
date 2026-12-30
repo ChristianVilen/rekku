@@ -23,6 +23,7 @@
   /// - Each agent has settings, and some have tasks in the background, see `DemoSettings.swift`.
   /// - Each agent has a draft, and queued prompts can change, see `DemoDrafts.swift`.
   /// - The project `cookbook` has one agent for each special case, see `DemoCases.swift`.
+  /// - The search finds open, archived, and past chats, see `DemoSearch.swift`.
   @MainActor
   final class DemoMac {
     struct Options {
@@ -46,6 +47,12 @@
       var conflicts = false
       var editsOnMac = false
       var promptGoesAfter: Duration?
+      var hasSearch = true
+      var searchTime: Duration = .milliseconds(300)
+      var failsSearch = false
+      var indexesSearch = false
+      var contentTime: Duration = .milliseconds(400)
+      var refusesOpen = false
     }
 
     struct Refusal: Error {
@@ -89,6 +96,14 @@
     var savedRevisions: [ActionID: Int] = [:]
     /// The drafts and edits that changed "on the Mac" already.
     var macChanged: Set<String> = []
+    /// See `DemoSearch.swift`.
+    var pastChats = DemoMac.makePastChats()
+    var searchTries = 0
+    var firstSearch: ContinuousClock.Instant?
+    var hasRefusedOpen = false
+    /// The answers to `continueChat`.
+    var openedAgents: [ActionID: AgentID] = [:]
+    var archives: [AgentID: Archived] = [:]
     private var chasm = Chasm(state: .connected)
     private var manualAwakeUntil: Date?
 
@@ -96,11 +111,10 @@
     private var hasStarted = false
     private var turns: [AgentID: Task<Void, Never>] = [:]
     private var answers: [ActionID: Refusal?] = [:]
-    private var archives: [AgentID: Archived] = [:]
     private var agentTitles: [AgentID: String?] = [:]
     private var nextNumber = 1
 
-    private struct Archived {
+    struct Archived {
       let agent: Agent
       let chat: Conversation
       let index: Int

@@ -63,8 +63,16 @@
     ///   first.
     /// - `-demoSlowPairing <seconds>`: each pairing takes that time before it fails. It always fails,
     ///   because the demo has no Tailscale.
-    /// - `-demoFailContent`: in a chat, each second load of older items or of the content of an item
-    ///   fails, starting with the first.
+    /// - `-demoFailContent`: in a chat, each second load of older items, of the content of an item, of
+    ///   the messages of a past chat, or of the prompts fails, starting with the first.
+    /// - `-demoSlowContent <seconds>`: each load of older items, of the messages of a past chat, and of
+    ///   the prompts takes that time, and also each step of a jump. The normal time is 0.4 seconds.
+    /// - `-demoNoSearch`: the server is an old one without the search.
+    /// - `-demoSlowSearch <seconds>`: each search takes that time. The normal time is 0.3 seconds.
+    /// - `-demoFailSearch`: each second search fails, starting with the first.
+    /// - `-demoIndexSearch`: Chasm still reads old chats in the 10 seconds after the first search. Until
+    ///   then, the search does not find the chats of the history.
+    /// - `-demoRefuseOpen`: the first **Restore** or **Continue** fails.
     /// - `-demoOpen <agent>`: opens the chat of this agent at the start, for example `a-oven`.
     /// - `-demoApprovalAfter <seconds>`: how long the agent "Compare the oven logs" (`a-oven`) works
     ///   in its open chat before it asks for an approval. The normal time is 5 seconds.
@@ -109,7 +117,13 @@
           macDraftAfter: seconds(after: "-demoMacDraftAfter"),
           conflicts: arguments.contains("-demoConflict"),
           editsOnMac: arguments.contains("-demoMacEdit"),
-          promptGoesAfter: seconds(after: "-demoPromptGoesAfter")),
+          promptGoesAfter: seconds(after: "-demoPromptGoesAfter"),
+          hasSearch: !arguments.contains("-demoNoSearch"),
+          searchTime: seconds(after: "-demoSlowSearch") ?? .milliseconds(300),
+          failsSearch: arguments.contains("-demoFailSearch"),
+          indexesSearch: arguments.contains("-demoIndexSearch"),
+          contentTime: seconds(after: "-demoSlowContent") ?? .milliseconds(400),
+          refusesOpen: arguments.contains("-demoRefuseOpen")),
         pairingTime: seconds(after: "-demoSlowPairing") ?? .zero)
       if let index = arguments.firstIndex(of: "-demoOpen"),
         let agent = arguments.dropFirst(index + 1).first
@@ -170,6 +184,8 @@
     /// The `pos` of the oldest item that the phone has.
     private var oldestPos = 0
     private var contentTries = 0
+    /// The last `search`. It takes the place of the one before it.
+    private var searchNumber = 0
 
     private static let olderCount = 60
 
@@ -189,10 +205,19 @@
       if isClosed { throw URLError(.networkConnectionLost) }
       guard !isStalled else { return }
       let message = try JSONDecoder().decode(ClientMessage.self, from: Data(text.utf8))
-      logger.notice("\(text.prefix(300), privacy: .public)")
+      switch message {
+      // They have the words of a search.
+      case .search: logger.notice("search")
+      case .findMessage: logger.notice("findMessage")
+      default: logger.notice("\(text.prefix(300), privacy: .public)")
+      }
       switch message {
       case .hello:
-        push(.welcome(Welcome(server: "demo", hostname: "Demo Mac")))
+        push(
+          .welcome(
+            Welcome(
+              server: "demo", hostname: "Demo Mac",
+              features: mac.options.hasSearch ? ["search"] : nil)))
         mac.connect(self)
       case .openChat(let request):
         openChat(request)
@@ -201,7 +226,7 @@
         acknowledge(request.id)
       case .loadOlder(let request):
         // Slow enough to see the progress view.
-        try? await Task.sleep(for: .milliseconds(400))
+        try? await Task.sleep(for: mac.options.contentTime)
         if !failsContent(request.id) { loadOlder(request) }
       case .openItem(let request):
         try? await Task.sleep(for: .milliseconds(300))
@@ -296,17 +321,21 @@
       case .cancelEdit(let request):
         run(request.action, id: request.id, request, mac.cancelEdit)
       case .search(let request):
-        refuseSearch(request.id)
+        search(request)
       case .loadHistory(let request):
-        refuseSearch(request.id)
+        answerContent(request.id) { [mac] () throws(DemoMac.Refusal) in
+          .history(try mac.loadHistory(request))
+        }
       case .loadPrompts(let request):
-        refuseSearch(request.id)
+        answerContent(request.id) { [mac] () throws(DemoMac.Refusal) in
+          .prompts(try mac.loadPrompts(request))
+        }
       case .findMessage(let request):
-        refuseSearch(request.id)
+        answer(request.id) { () throws(DemoMac.Refusal) in .found(try mac.findMessage(request)) }
       case .restoreChat(let request):
-        refuseSearch(request.id)
+        runSlowly(request.action, id: request.id, request, mac.restoreChat)
       case .continueChat(let request):
-        refuseSearch(request.id)
+        runSlowly(request.action, id: request.id, request, mac.continueChat)
       }
     }
 
@@ -349,17 +378,35 @@
 
     // MARK: Requests
 
-    private func acknowledge(_ id: Int, rev: Int? = nil) {
-      push(.ok(Acknowledgement(re: id, rev: rev)))
+    private func acknowledge(_ id: Int, rev: Int? = nil, agent: AgentID? = nil) {
+      push(.ok(Acknowledgement(re: id, rev: rev, agent: agent)))
     }
 
     private func refuse(_ id: Int, _ code: ErrorCode, _ message: String) {
       push(.error(ServerError(re: id, code: code, message: message)))
     }
 
-    /// The welcome message of the demo Mac does not have the feature `search`.
-    private func refuseSearch(_ id: Int) {
-      refuse(id, .badMessage, "The demo Mac has no search.")
+    private func search(_ request: Search) {
+      searchNumber += 1
+      let number = searchNumber
+      Task {
+        try? await Task.sleep(for: mac.options.searchTime)
+        guard number == searchNumber else {
+          refuse(request.id, .outdated, "Another search took its place.")
+          return
+        }
+        answer(request.id) { () throws(DemoMac.Refusal) in .searchResults(try mac.search(request)) }
+      }
+    }
+
+    /// Slow enough to see the progress view. A task, so that other requests can come first.
+    private func answerContent(
+      _ id: Int, with makeMessage: @escaping @MainActor () throws(DemoMac.Refusal) -> ServerMessage
+    ) {
+      Task {
+        try? await Task.sleep(for: mac.options.contentTime)
+        if !failsContent(id) { answer(id, with: makeMessage) }
+      }
     }
 
     /// Sends the message that a request asks for, and then `ok`.
@@ -391,7 +438,7 @@
       } else if let refusal {
         refuse(id, refusal.code, refusal.message)
       } else {
-        acknowledge(id, rev: mac.savedRevisions[action])
+        acknowledge(id, rev: mac.savedRevisions[action], agent: mac.openedAgents[action])
       }
     }
 
@@ -444,12 +491,10 @@
         refuse(request.id, .noOpenChat, "No chat is open.")
         return
       }
-      let before = chat.items.filter { $0.pos < oldestPos }
-      let items = Array(before.suffix(Self.olderCount))
-      if let first = items.first { oldestPos = first.pos }
-      push(
-        .chatOlder(
-          ChatOlder(agent: openAgent, items: items, older: items.count < before.count)))
+      let page = DemoMac.page(
+        of: chat.items, before: oldestPos, until: request.until, count: Self.olderCount)
+      if let first = page.items.first { oldestPos = first.pos }
+      push(.chatOlder(ChatOlder(agent: openAgent, items: page.items, older: page.older)))
       acknowledge(request.id)
     }
 
