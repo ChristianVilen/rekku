@@ -30,4 +30,10 @@ enum AgentPanels {
       await activity.update(ActivityContent(state: state, staleDate: content.staleDate))
     }
   }
+
+  static func endAll() async {
+    for activity in Activity<AgentPanelAttributes>.activities {
+      await activity.end(nil, dismissalPolicy: .immediate)
+    }
+  }
 }

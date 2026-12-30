@@ -20,6 +20,7 @@ final class LiveActivityManager {
 
   private static let tokenKey = "rekku.liveActivity.pushToStartToken"
   private static let userEnabledKey = "rekku.liveActivity.enabled"
+  private static let hasUnsentOffKey = "rekku.liveActivity.hasUnsentOff"
 
   /// `false` on iPad. Then the app sends no `liveActivityConfig`.
   let isSupported: Bool
@@ -33,20 +34,34 @@ final class LiveActivityManager {
       guard userEnabled != oldValue else { return }
       if case .persistent(let defaults) = backing {
         defaults.set(userEnabled, forKey: Self.userEnabledKey)
-        if !userEnabled {
-          Task {
-            for activity in Activity<AgentPanelAttributes>.activities {
-              await activity.end(nil, dismissalPolicy: .immediate)
-            }
-          }
-        }
+      }
+      if !userEnabled {
+        if systemEnabled { hasUnsentOff = true }
+        endPanels()
       }
       onConfigChanged?()
     }
   }
 
   /// Whether iOS currently allows Live Activities for this app.
-  private(set) var systemEnabled: Bool
+  private(set) var systemEnabled: Bool {
+    didSet {
+      if oldValue, !systemEnabled, userEnabled { hasUnsentOff = true }
+    }
+  }
+
+  /// `true` from the time when the panel was turned off until the Mac knows it. When the owner turns
+  /// the panel on again before that, the Mac must still get the "off". Else it sees no change and
+  /// does not start a new panel. It is on disk, because the app can end before it connects.
+  @ObservationIgnored private(set) var hasUnsentOff: Bool {
+    didSet {
+      guard hasUnsentOff != oldValue, case .persistent(let defaults) = backing else { return }
+      defaults.set(hasUnsentOff, forKey: Self.hasUnsentOffKey)
+    }
+  }
+
+  /// Whether a panel is on this phone.
+  var panelShown: Bool { !shownPanels.isEmpty }
 
   /// `true` when the device supports Live Activities and both the user and iOS allow them.
   var enabled: Bool {
@@ -58,6 +73,10 @@ final class LiveActivityManager {
   @ObservationIgnored private let backing: Backing
   @ObservationIgnored private var tokenTask: Task<Void, Never>?
   @ObservationIgnored private var enablementTask: Task<Void, Never>?
+  @ObservationIgnored private var panelsTask: Task<Void, Never>?
+  /// Each follows the state of one panel until the panel is gone.
+  @ObservationIgnored private var panelTasks: [String: Task<Void, Never>] = [:]
+  @ObservationIgnored private var shownPanels: Set<String> = []
 
   init(backing: Backing, isSupported: Bool, systemEnabled: Bool? = nil) {
     self.backing = backing
@@ -66,10 +85,12 @@ final class LiveActivityManager {
     case .persistent(let defaults):
       token = defaults.string(forKey: Self.tokenKey)
       userEnabled = defaults.object(forKey: Self.userEnabledKey) as? Bool ?? true
+      hasUnsentOff = defaults.bool(forKey: Self.hasUnsentOffKey)
       self.systemEnabled =
         systemEnabled ?? (isSupported ? ActivityAuthorizationInfo().areActivitiesEnabled : false)
     case .memory:
       userEnabled = true
+      hasUnsentOff = false
       self.systemEnabled = systemEnabled ?? isSupported
     }
   }
@@ -103,6 +124,49 @@ final class LiveActivityManager {
         self.onConfigChanged?()
       }
     }
+    for activity in AgentPanels.shown { follow(activity) }
+    panelsTask = Task { [weak self] in
+      for await activity in Activity<AgentPanelAttributes>.activityUpdates {
+        self?.follow(activity)
+      }
+    }
+  }
+
+  private func follow(_ activity: Activity<AgentPanelAttributes>) {
+    let id = activity.id
+    guard panelTasks[id] == nil else { return }
+    setPanel(id, isShown: AgentPanels.isShown(activity.activityState))
+    let states = activity.activityStateUpdates
+    panelTasks[id] = Task { [weak self] in
+      for await state in states {
+        self?.setPanel(id, isShown: AgentPanels.isShown(state))
+      }
+      self?.panelTasks[id] = nil
+    }
+  }
+
+  private func setPanel(_ id: String, isShown: Bool) {
+    let wasShown = panelShown
+    if isShown { shownPanels.insert(id) } else { shownPanels.remove(id) }
+    guard panelShown != wasShown else { return }
+    logger.info("Live Activity panel shown=\(self.panelShown, privacy: .public)")
+    onConfigChanged?()
+  }
+
+  /// Reads the panels again. The updates of the time in the background can still be on their way.
+  func refreshPanels() {
+    guard case .persistent = backing, isSupported else { return }
+    shownPanels = Set(AgentPanels.shown.map(\.id))
+  }
+
+  func offDidArrive() {
+    hasUnsentOff = false
+  }
+
+  /// Takes the panel off the lock screen. The server is not part of this.
+  func endPanels() {
+    guard case .persistent = backing, isSupported else { return }
+    Task { await AgentPanels.endAll() }
   }
 
   private func didReceiveToken(_ data: Data) {

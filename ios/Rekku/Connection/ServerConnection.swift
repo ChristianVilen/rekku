@@ -398,11 +398,13 @@ final class ServerConnection {
   }
 
   @discardableResult
-  func sendLiveActivityConfig(token: String?, sandbox: Bool, enabled: Bool) -> Task<Void, any Error>
-  {
+  func sendLiveActivityConfig(
+    token: String?, sandbox: Bool, enabled: Bool, panelShown: Bool
+  ) -> Task<Void, any Error> {
     startRequest {
       .liveActivityConfig(
-        LiveActivityConfig(id: $0, token: token, sandbox: sandbox, enabled: enabled))
+        LiveActivityConfig(
+          id: $0, token: token, sandbox: sandbox, enabled: enabled, panelShown: panelShown))
     }
   }
 

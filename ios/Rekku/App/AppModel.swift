@@ -380,6 +380,7 @@ final class AppModel {
       guard let self, let connection else { return }
       if syncPush {
         sendPushConfig()
+        liveActivity.refreshPanels()
         sendLiveActivityConfig()
         drafts.connectionDidReturn()
       }
@@ -400,9 +401,19 @@ final class AppModel {
 
   private func sendLiveActivityConfig() {
     guard liveActivity.isSupported, let connection, connection.state == .connected else { return }
+    let sendsOff = liveActivity.hasUnsentOff
     let task = connection.sendLiveActivityConfig(
-      token: liveActivity.token, sandbox: push.isSandbox, enabled: liveActivity.enabled)
+      token: liveActivity.token, sandbox: push.isSandbox,
+      enabled: liveActivity.enabled && !sendsOff, panelShown: liveActivity.panelShown)
     logFailure(of: "liveActivityConfig", task)
+    guard sendsOff else { return }
+    // The "on" waits for the answer to the "off". The server reads only the latest value, so an "on"
+    // directly behind it could hide the "off".
+    Task {
+      guard (try? await task.value) != nil else { return }
+      liveActivity.offDidArrive()
+      if liveActivity.enabled { sendLiveActivityConfig() }
+    }
   }
 
   private func sendAppState(active: Bool, on connection: ServerConnection) {
