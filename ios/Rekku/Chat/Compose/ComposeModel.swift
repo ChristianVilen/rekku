@@ -194,10 +194,12 @@ final class ComposeModel {
     if hasChanges || !box.localImages.isEmpty {
       draft.box.restore(
         hasChanges ? content : PromptContent(text: ""), localImages: box.localImages)
-      if !isStillQueued {
-        notice = String(
-          localized: "The prompt went out before you saved. Your changes are in the box.")
-      }
+      // The Mac does not tell if the prompt went to the agent or if the owner removed it.
+      notice =
+        isStillQueued
+        ? String(localized: "The edit ended on the Mac. Your changes are in the box.")
+        : String(
+          localized: "The prompt left the queue before you saved. Your changes are in the box.")
     }
     end(edit)
   }
