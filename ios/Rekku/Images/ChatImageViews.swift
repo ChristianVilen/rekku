@@ -251,10 +251,11 @@ struct ImageViewer: View {
   @State private var attempt = 0
 
   var body: some View {
+    let preview = store?.cachedPreview(of: image.id)
     NavigationStack {
       ZStack {
         // The small image shows until the full one is here.
-        if let shown = full ?? store?.cachedPreview(of: image.id) {
+        if let shown = full ?? preview {
           ZoomableImage(image: shown)
             .ignoresSafeArea()
             .accessibilityElement()
@@ -274,6 +275,18 @@ struct ImageViewer: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .overlay(alignment: .bottom) {
+        if let problem, full == nil, preview != nil {
+          ProblemCard(
+            title: String(localized: "The full image did not load"), message: problem
+          ) {
+            Button("Try again") { attempt += 1 }
+          }
+          .foregroundStyle(Theme.text)
+          .frame(maxWidth: 480)
+          .padding(16)
+        }
+      }
       .background(Theme.well, ignoresSafeAreaEdges: .all)
       .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
       .toolbar {
