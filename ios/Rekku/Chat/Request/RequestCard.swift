@@ -46,6 +46,11 @@ struct RequestCard: View {
     .arm($armedRequest, for: request)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("The agent waits for you")
+    .onChange(of: request, initial: true) { _, request in
+      AccessibilityNotification.Announcement(
+        String(localized: "The agent waits for you. \(request.title)")
+      ).post()
+    }
   }
 
   private func content(

@@ -101,6 +101,7 @@ struct WaitingAgentToast: View {
         Alert(agent: $0.agent, project: $0.project, title: $0.chatTitle, reason: $0.reason)
       }
       AgentHaptics.shared.playWaitingAttention()
+      AccessibilityNotification.Announcement(spokenText).post()
     }
     .onChange(of: visibleAgents) { _, visible in
       alerts.removeAll { visible.contains($0.agent) }

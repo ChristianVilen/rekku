@@ -62,13 +62,28 @@ private struct PromptRow<Footer: View>: View {
       VStack(alignment: .leading, spacing: 8) {
         PromptImages(images: images, onOpen: onOpenImage)
         if !text.isEmpty {
+          let isOwn = from == nil
           Text(verbatim: text)
             .textSelection(.enabled)
+            .accessibilityLabel(
+              Text(verbatim: isOwn ? String(localized: "You: \(text)") : text)
+            )
+            .accessibilityAddTraits(isOwn ? .isHeader : [])
         }
         footer
       }
       .padding(.horizontal, 14)
       .padding(.vertical, 10)
+      .background {
+        // With a text, that is the heading.
+        if from == nil, text.isEmpty {
+          Color.clear
+            .accessibilityElement()
+            .accessibilityLabel("You")
+            .accessibilityAddTraits(.isHeader)
+            .accessibilitySortPriority(1)
+        }
+      }
       .background(Theme.raised, in: .rect(cornerRadius: 14))
     }
     .padding(.leading, 48)
