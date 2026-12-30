@@ -30,4 +30,4 @@ Pushes and updates of the lock-screen panel go from your Mac through Apple's ser
 - The error message of a turn that failed.
 - The number of changed lines and the start of the agent's last reply, if **Notify when done** is on.
 
-Before the server sends this text, it removes common forms of secrets, such as API tokens, authorization headers, and passwords in URLs. This filter cannot find each secret. To hide the text of notifications on a locked phone, use **Settings > Notifications > Show Previews** in iOS. To send no pushes, do not give the server a push key.
+Before the server sends a push, it removes common forms of secrets, such as API tokens, authorization headers, and passwords in URLs. It does not filter the names of projects, branches, and worktrees, and it cannot find each secret. To hide the text of notifications on a locked phone, use **Settings > Notifications > Show Previews** in iOS. To send no pushes, do not give the server a push key.
