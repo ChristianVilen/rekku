@@ -67,11 +67,11 @@ struct ChatScreen: View {
     self.splitAction = splitAction
     self.startsDictation = startsDictation
     self.onDictationStarted = onDictationStarted
-    let draft = drafts.draft(for: agent)
+    let compose = drafts.composer(for: agent)
     _chat = State(
       initialValue: ChatModel(
-        agent: agent, connection: connection, actions: actions, draft: draft))
-    _dictation = State(initialValue: DictationController(draft: draft))
+        agent: agent, connection: connection, actions: actions, compose: compose))
+    _dictation = State(initialValue: DictationController(draft: compose.current.box))
   }
 
   var body: some View {

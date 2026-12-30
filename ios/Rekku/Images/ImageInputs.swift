@@ -14,7 +14,11 @@ enum ImageNotice: Equatable {
     case .cameraDenied:
       String(localized: "Camera access is off. Turn it on in Settings to take photos.")
     case .tooMany:
-      String(localized: "A prompt takes at most \(ChatDraft.maxImages) images.")
+      String(
+        localized: """
+          A prompt takes at most \(ChatDraft.maxImages) images and \(ChatDraft.maxAttachments) \
+          attachments in all.
+          """)
     }
   }
 }

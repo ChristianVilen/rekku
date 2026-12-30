@@ -5,6 +5,9 @@ import SwiftUI
 struct QueuedPromptCard: View {
   let prompt: QueuedPrompt
   let canChange: Bool
+  let editor: ComposeModel.Editor
+  /// `false` while the compose box has an edit already.
+  let canEdit: Bool
   let onChange: (QueuedOperation) -> Void
   let onOpenImage: (ChatImage) -> Void
 
@@ -59,7 +62,13 @@ struct QueuedPromptCard: View {
   private func buttons(in layout: some Layout) -> some View {
     layout {
       switch prompt.state {
+      case .queued where editor == .thisDevice:
+        EmptyView()
       case .queued:
+        if prompt.editable {
+          Button(editor == .elsewhere ? "Edit here" : "Edit") { onChange(.edit) }
+            .disabled(!canEdit)
+        }
         Button("Send now") { onChange(.sendNow) }
         Button("Remove") { onChange(.remove) }
       case .unsure, .failed:
@@ -80,6 +89,8 @@ struct QueuedPromptCard: View {
 
   private var stateText: LocalizedStringKey {
     switch prompt.state {
+    case .queued where editor == .thisDevice: "You edit it below"
+    case .queued where editor == .elsewhere: "Being edited on the Mac"
     case .queued: "Queued"
     case .sending: "Sending"
     case .unsure: "Maybe not sent"
@@ -90,6 +101,7 @@ struct QueuedPromptCard: View {
 
   private var stateSymbol: String {
     switch prompt.state {
+    case .queued where editor != .nobody: "pencil"
     case .queued: "clock"
     case .sending: "arrow.up"
     case .unsure: "questionmark.circle"

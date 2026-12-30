@@ -5,11 +5,14 @@ import SwiftUI
 /// opening the software keyboard. Return makes a new line. The send button and Command-Return send.
 ///
 /// `onSend` gets the content with what the tapped button said. When it takes the content, the box
-/// clears and hides the keyboard. When it returns `false`, the content stays.
+/// clears and hides the keyboard. When it returns `false`, the content stays. The content of an edit
+/// always stays, because the screen puts the draft back when the edit ends.
 struct ComposeBox: View {
   @Bindable var dictation: DictationController
   let canSend: Bool
   var meaning = ComposeMeaning.prompt
+  /// `true` while the Mac takes the edit of a queued prompt. Then the content must not change.
+  var isSaving = false
   var isTurnRunning = false
   /// `true` when another compose box is on the screen. Then only the one with the keyboard takes
   /// Command-Return.
@@ -47,25 +50,40 @@ struct ComposeBox: View {
       meaning: meaning, canSend: canSend, requestChanges: requestChanges, submit: submit)
   }
 
+  private var hasContent: Bool {
+    draft.hasText || (draft.hasAttachments && meaning.takesAttachments)
+  }
+
   private var canTapSend: Bool {
-    canSend && armedMeaning == meaning && dictation.canTakeSend(as: meaning)
+    canSend && hasContent && armedMeaning == meaning && dictation.canTakeSend(as: meaning)
   }
 
   var body: some View {
-    let hasImages = !draft.images.isEmpty
     let isHolding = dictation.isHolding
-    let showsSend = (draft.hasText || (hasImages && meaning == .prompt)) && !isHolding
+    // An edit always shows its button. It cannot be empty, so the button is off then.
+    let showsSend = (hasContent || meaning == .edit) && !isHolding
     let canTapSend = canTapSend
     // One row while there is nothing to read or write, else the buttons under the text.
-    let isExpanded = !dictator.isActive && (isFocused || draft.hasText || hasImages)
+    let isExpanded =
+      !dictator.isActive && (isFocused || draft.hasText || draft.hasAttachments || meaning == .edit)
     let layout =
       isExpanded
       ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
       : AnyLayout(HStackLayout(spacing: 8))
     VStack(spacing: 8) {
-      if hasImages {
+      if !draft.files.isEmpty {
+        DraftFileStrip(
+          files: draft.files, canGoOut: meaning.takesAttachments,
+          onRemove: { file in
+            dictation.stopWaiting()
+            draft.remove(file)
+          }
+        )
+        .transition(.opacity)
+      }
+      if !draft.images.isEmpty {
         DraftImageStrip(
-          draft: draft, canGoOut: meaning == .prompt,
+          draft: draft, canGoOut: meaning.takesAttachments,
           isWaitingToSend: dictation.isWaitingForImages,
           onOpen: onOpenImage,
           onRemove: { image in
@@ -81,7 +99,7 @@ struct ComposeBox: View {
         // has no space for it there.
         HStack(alignment: .bottom, spacing: 8) {
           field
-          if !dictator.isActive, meaning == .prompt {
+          if !dictator.isActive, meaning.takesAttachments {
             ImageMenu(onOpen: { imageScreen = $0 }, onPaste: addImages)
               .transition(buttonTransition)
           }
@@ -149,8 +167,9 @@ struct ComposeBox: View {
     .modifier(
       ImageInputs(
         screen: $imageScreen, notice: imageNotice, freePlaces: draft.freeImagePlaces,
-        canDrop: meaning == .prompt && !dictator.isActive, onAdd: addImages)
+        canDrop: meaning.takesAttachments && !isSaving && !dictator.isActive, onAdd: addImages)
     )
+    .disabled(isSaving)
     .arm($armedMeaning, for: meaning)
     .animation(.spring(duration: 0.2, bounce: 0), value: isExpanded)
     .animation(.spring(duration: 0.2, bounce: 0), value: isFocused)
@@ -159,6 +178,7 @@ struct ComposeBox: View {
     .animation(.spring(duration: 0.2, bounce: 0), value: isHolding)
     .animation(.spring(duration: 0.2, bounce: 0), value: draft.hasText)
     .animation(.spring(duration: 0.2, bounce: 0), value: draft.images.count)
+    .animation(.spring(duration: 0.2, bounce: 0), value: draft.files.count)
     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     .dictationEvents(of: dictation, target: target)
     .onChange(of: isFocused) { _, focused in
@@ -274,15 +294,19 @@ struct ComposeBox: View {
 
   private func submit(as meaning: ComposeMeaning, mode: PromptMode) -> Bool {
     var content = PromptContent(text: draft.trimmedText)
-    if meaning == .prompt {
+    if meaning.takesAttachments {
       guard let images = draft.readyImages else { return false }
       content.images = images
+      content.files = draft.files
     }
     // The first of two fast taps clears the draft, so the second one sends nothing.
-    guard !content.isEmpty, onSend(content, meaning, mode) else { return false }
+    guard !content.isBlank, onSend(content, meaning, mode) else { return false }
     sendTaps += 1
-    draft.clearText()
-    if meaning == .prompt { draft.removeAllImages() }
+    // An edit stays in the box until the Mac has it.
+    if meaning != .edit {
+      draft.clearText()
+      if meaning.takesAttachments { draft.removeAttachments() }
+    }
     isFocused = false
     return true
   }

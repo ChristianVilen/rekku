@@ -13,7 +13,9 @@ private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "rekku", 
 @Observable
 final class ChatModel {
   let agent: AgentID
-  @ObservationIgnored let draft: ChatDraft
+  @ObservationIgnored let compose: ComposeModel
+  /// The draft of the chat, also while the compose box shows an edit of a queued prompt.
+  var draft: ChatDraft { compose.draft.box }
 
   // MARK: Content
 
@@ -82,12 +84,12 @@ final class ChatModel {
   private static let maxCount = 200
 
   init(
-    agent: AgentID, connection: ServerConnection, actions: ActionOutbox, draft: ChatDraft
+    agent: AgentID, connection: ServerConnection, actions: ActionOutbox, compose: ComposeModel
   ) {
     self.agent = agent
     self.connection = connection
     self.actions = actions
-    self.draft = draft
+    self.compose = compose
     settings = AgentSettingsModel(agent: agent, actions: actions)
   }
 
@@ -99,6 +101,7 @@ final class ChatModel {
   }
 
   func close() {
+    compose.saveNow()
     connection.closeChat(self)
   }
 
@@ -157,17 +160,36 @@ final class ChatModel {
   /// prompt, for example because a request is open.
   @discardableResult
   func sendPrompt(_ content: PromptContent, mode: PromptMode = .steer) -> Bool {
-    var content = content
-    content.text = content.text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !content.isEmpty, requests.isEmpty else { return false }
-    actions.send(.prompt(content, mode: mode), to: agent)
+    guard !content.isBlank, requests.isEmpty else { return false }
+    actions.send(.prompt(content.trimmed, mode: mode), to: agent)
+    compose.notice = nil
+    saveClearedBox()
     return true
+  }
+
+  /// The box clears after the send, in the same turn of the main actor. The Mac must not keep the
+  /// sent text as a draft.
+  private func saveClearedBox() {
+    Task { [compose] in compose.saveNow() }
   }
 
   func changeQueued(_ prompt: QueuedPrompt, _ operation: QueuedOperation) {
     let content = ActionContent.queued(prompt: prompt.prompt, operation: operation)
     guard !actions.isSending(content, to: agent) else { return }
-    actions.send(content, to: agent)
+    let sent = actions.send(content, to: agent)
+    guard operation == .edit else { return }
+    Task { [compose] in
+      if await sent.value { compose.beginEdit(of: prompt.prompt) }
+    }
+  }
+
+  /// Ends the edit of a queued prompt. The prompt stays as it was.
+  func cancelEdit() {
+    guard let edit = compose.cancelEdit() else { return }
+    let sent = actions.send(.cancelEdit(edit), to: agent)
+    Task { [compose] in
+      if await !sent.value { compose.cancelDidFail(edit) }
+    }
   }
 
   @discardableResult
@@ -197,11 +219,13 @@ final class ChatModel {
     actions.isClosing(request.request, of: agent)
   }
 
-  /// Sends the content of the compose box as what its button said. Only a prompt can have images.
-  /// Returns `false` when that is not possible any more. Then the content must stay in the box.
+  /// Sends the content of the compose box as what its button said. Only a prompt can have
+  /// attachments. Returns `false` when that is not possible any more. Then the content must stay in
+  /// the box.
   func send(_ content: PromptContent, as meaning: ComposeMeaning, mode: PromptMode) -> Bool {
     switch meaning {
     case .prompt: sendPrompt(content, mode: mode)
+    case .edit: compose.finishEdit()
     case .denyReason(let request): deny(request, reason: content.text)
     case .ownAnswer(let request):
       // With several choices, the own words go together with the options that the owner chose.
@@ -219,6 +243,7 @@ final class ChatModel {
   private func closeRequest(_ request: OpenRequest, with content: ActionContent) -> Bool {
     guard requests.contains(request), !isClosing(request) else { return false }
     actions.send(content, to: agent)
+    saveClearedBox()
     return true
   }
 
@@ -346,6 +371,8 @@ final class ChatModel {
       }
     case .chatState(let state) where state.agent == agent:
       show(state)
+    case .compose(let compose) where compose.agent == agent:
+      self.compose.receive(compose)
     case .settings(let settings) where settings.agent == agent:
       self.settings.receive(settings)
     case .commands(let list) where list.agent == agent:
@@ -389,6 +416,7 @@ final class ChatModel {
     }
     draft.updateForms(for: requests) { actions.isClosing($0, of: agent) }
     if state.queued != queued { queued = state.queued }
+    compose.receive(queued)
     if state.queueNote != queueNote { queueNote = state.queueNote }
     if state.queueStuck != queueStuck { queueStuck = state.queueStuck }
     let tasks = state.tasks ?? []

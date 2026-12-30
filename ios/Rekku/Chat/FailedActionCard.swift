@@ -1,7 +1,7 @@
 import RekkuProtocol
 import SwiftUI
 
-/// An action that failed. It keeps the text and the images of a prompt until the owner decides.
+/// An action that failed. It keeps the content of a prompt until the owner decides.
 struct FailedActionCard: View {
   let failure: ActionOutbox.Entry
   /// The agent of the action, where the card is not in the chat of that agent.
@@ -64,6 +64,7 @@ struct ProblemCard<Buttons: View>: View {
           Text(verbatim: content.text)
             .lineLimit(3)
         }
+        FileNames(files: content.files)
       }
       HStack(spacing: 0) { buttons }
         .buttonStyle(CardTextButtonStyle())

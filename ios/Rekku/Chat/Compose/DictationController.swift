@@ -22,7 +22,8 @@ struct SendTarget {
 @Observable
 final class DictationController {
   let dictator: SpeechDictator
-  let draft: ChatDraft
+  /// The content of the text box.
+  private(set) var draft: ChatDraft
 
   /// `true` while the owner holds the mic button.
   var isHolding = false
@@ -59,6 +60,8 @@ final class DictationController {
   }
 
   @ObservationIgnored private var next = Next.keepText
+  /// Comes into the box when the last words of the running dictation are in `draft`.
+  @ObservationIgnored private var nextDraft: ChatDraft?
   /// `requestChanges` at the start of the hold. `nil` when the release must not send.
   private var changesAtHoldStart: Int?
   /// A dictated prompt that goes out by itself when its images are ready.
@@ -74,6 +77,25 @@ final class DictationController {
   }
 
   var isWaitingForImages: Bool { waitingOrder != nil }
+
+  /// Puts another content into the box, for example the edit of a queued prompt. A running
+  /// dictation ends, and its words stay in the old content.
+  func show(_ draft: ChatDraft) {
+    guard draft !== self.draft else {
+      nextDraft = nil
+      return
+    }
+    stopWaiting()
+    nextDraft = draft
+    finishQuietly()
+    showNextDraft()
+  }
+
+  private func showNextDraft() {
+    guard !dictator.isActive, let nextDraft else { return }
+    draft = nextDraft
+    self.nextDraft = nil
+  }
 
   // MARK: - Dictation
 
@@ -171,6 +193,7 @@ final class DictationController {
   fileprivate func dictationDidEnd(target: SendTarget) {
     let next = next
     self.next = .keepText
+    defer { showNextDraft() }
     switch next {
     case .keepText:
       break
@@ -181,7 +204,7 @@ final class DictationController {
       guard dictator.state == .idle, target.canSend, target.meaning == order.meaning,
         target.requestChanges() == order.requestChanges, draft.hasText || !order.needsText
       else { return }
-      if order.meaning == .prompt, draft.readyImages == nil, imagesCanBecomeReady {
+      if order.meaning.takesAttachments, draft.readyImages == nil, imagesCanBecomeReady {
         waitForImages(order)
       } else {
         submit(order, to: target)
@@ -195,7 +218,7 @@ final class DictationController {
   /// During a dictation, the prompt waits for its images by itself.
   func canTakeSend(as meaning: ComposeMeaning) -> Bool {
     guard !dictator.isFinishing else { return false }
-    return meaning != .prompt || draft.readyImages != nil
+    return !meaning.takesAttachments || draft.readyImages != nil
       || (dictator.isActive && imagesCanBecomeReady)
   }
 
@@ -251,7 +274,7 @@ final class DictationController {
   /// that failed, ends the wait. Then the text and the images stay in the box.
   fileprivate func sendWaitingPrompt(to target: SendTarget) {
     guard let order = waitingOrder else { return }
-    guard target.meaning == .prompt, target.requestChanges() == order.requestChanges,
+    guard target.meaning == order.meaning, target.requestChanges() == order.requestChanges,
       imagesCanBecomeReady
     else {
       stopWaiting()

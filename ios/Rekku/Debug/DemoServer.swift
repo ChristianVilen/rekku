@@ -128,10 +128,12 @@
 
     var body: some View {
       DemoAppPreview { model in
-        if let connection = model.connection, let actions = model.actions {
+        if let connection = model.connection, let actions = model.actions,
+          let drafts = model.drafts
+        {
           NavigationStack {
             ChatScreen(
-              agent: agent, connection: connection, actions: actions, drafts: model.drafts,
+              agent: agent, connection: connection, actions: actions, drafts: drafts,
               onSelect: { _ in })
           }
           .environment(\.imageStore, model.images)

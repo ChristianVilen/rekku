@@ -2,16 +2,8 @@ import Foundation
 import Observation
 import RekkuProtocol
 
-/// What goes to the agent with one prompt.
-struct PromptContent: Equatable, Sendable {
-  var text: String
-  var images: [ChatImage] = []
-
-  var isEmpty: Bool { text.isEmpty && images.isEmpty }
-}
-
-/// What the owner wrote for one agent and did not send: the text and the images of the compose box,
-/// and the answers in the request cards.
+/// What the owner wrote for one agent and did not send: the text, the images, and the files of the
+/// compose box, and the answers in the request cards.
 @MainActor
 @Observable
 final class ChatDraft {
@@ -22,6 +14,8 @@ final class ChatDraft {
   /// The images of the next prompt. They stay here while a request is open, because Chasm takes
   /// only text as an answer.
   private(set) var images: [DraftImage] = []
+  /// The attachments from the Mac that the phone cannot show. They go out like the images.
+  private(set) var files: [DraftFile] = []
   /// The answers to the open requests that need more than one tap.
   private(set) var forms: [RequestID: QuestionForm] = [:]
 
@@ -29,6 +23,8 @@ final class ChatDraft {
 
   /// The most images that Chasm takes with one prompt.
   nonisolated static let maxImages = 10
+  /// The most images and files together.
+  nonisolated static let maxAttachments = 20
 
   init(_ typed: String = "", imageStore: ImageStore? = nil) {
     self.typed = typed
@@ -49,25 +45,55 @@ final class ChatDraft {
 
   var hasText: Bool { !trimmedText.isEmpty }
 
+  var hasAttachments: Bool { !images.isEmpty || !files.isEmpty }
+
   /// Makes the spoken text a part of the typed text, so that the owner can edit it.
   func keepSpoken() {
     typed = text
     spoken = ""
   }
 
-  /// The images stay.
+  /// The images and the files stay.
   func clearText() {
     typed = ""
     spoken = ""
   }
 
   /// Puts back what was not sent. What the owner wrote or added in the meantime stays.
-  func restore(_ unsent: PromptContent) {
+  func restore(_ unsent: PromptContent, localImages: [DraftImage] = []) {
     if !unsent.text.isEmpty {
       typed = typed.allSatisfy(\.isWhitespace) ? unsent.text : "\(unsent.text)\n\(typed)"
     }
-    images.insert(contentsOf: unsent.images.map(DraftImage.init(uploaded:)), at: 0)
+    images.insert(contentsOf: unsent.images.map(DraftImage.init(uploaded:)) + localImages, at: 0)
+    files.insert(contentsOf: unsent.files.filter { !files.contains($0) }, at: 0)
   }
+
+  // MARK: - Share with the Mac
+
+  /// What the Mac can have. An image joins when it is uploaded.
+  var sharedContent: PromptContent {
+    PromptContent(text: text, images: images.compactMap(\.uploaded), files: files)
+  }
+
+  /// The images that the Mac cannot have yet.
+  var localImages: [DraftImage] { images.filter { $0.uploaded == nil } }
+
+  /// Replaces `sharedContent`. The local images stay.
+  func show(_ content: PromptContent) {
+    if typed != content.text { typed = content.text }
+    // The same object for the same image, because it has the preview.
+    var known = images.filter { $0.uploaded != nil }
+    let shared = content.images.map { image in
+      guard let index = known.firstIndex(where: { $0.uploaded?.id == image.id }) else {
+        return DraftImage(uploaded: image)
+      }
+      return known.remove(at: index)
+    }
+    images = shared + localImages
+    files = content.files
+  }
+
+  // MARK: - Forms
 
   /// Makes a form for each open request that needs one. When a request closes, its form goes away
   /// and the own words in it that no answer took go into the compose box.
@@ -101,7 +127,9 @@ final class ChatDraft {
   /// some already.
   var surplusImages: Int { max(images.count - Self.maxImages, 0) }
 
-  var freeImagePlaces: Int { max(Self.maxImages - images.count, 0) }
+  var freeImagePlaces: Int {
+    max(min(Self.maxImages, Self.maxAttachments - files.count) - images.count, 0)
+  }
 
   /// Adds images up to the limit. Returns `false` when it left some out.
   func addImages(_ loads: [@Sendable () async throws -> PickedImage]) -> Bool {
@@ -119,26 +147,46 @@ final class ChatDraft {
     for image in images { image.cancel() }
     images = []
   }
+
+  // MARK: - Files
+
+  func remove(_ file: DraftFile) {
+    files.removeAll { $0.file == file.file }
+  }
+
+  func removeAttachments() {
+    removeAllImages()
+    files = []
+  }
 }
 
-/// Keeps the unsent text and images for each agent, and for the next new one, while the app runs.
+/// Keeps what the owner wrote for each agent of one Mac, and for the next new one, while the app
+/// runs. The Mac shares all of it, except the draft of the next new agent.
 @MainActor
 final class DraftStore {
   /// The first prompt in the sheet **New agent**.
   let newAgent: ChatDraft
+  private let connection: ServerConnection
   private let imageStore: ImageStore?
-  private var drafts: [AgentID: ChatDraft] = [:]
+  private var composers: [AgentID: ComposeModel] = [:]
+  private var connectionTask: Task<Void, Never>?
 
-  init(imageStore: ImageStore? = nil) {
+  init(connection: ServerConnection, imageStore: ImageStore?) {
+    self.connection = connection
     self.imageStore = imageStore
     newAgent = ChatDraft(imageStore: imageStore)
+    connectionTask = Task { [weak self] in
+      for await isReady in Observations({ @MainActor in connection.isReady }) where isReady {
+        self?.saveNow()
+      }
+    }
   }
 
-  func draft(for agent: AgentID) -> ChatDraft {
-    if let draft = drafts[agent] { return draft }
-    let draft = ChatDraft(imageStore: imageStore)
-    drafts[agent] = draft
-    return draft
+  func composer(for agent: AgentID) -> ComposeModel {
+    if let composer = composers[agent] { return composer }
+    let composer = ComposeModel(agent: agent, connection: connection, imageStore: imageStore)
+    composers[agent] = composer
+    return composer
   }
 
   /// Uploads the images again that failed without a connection.
@@ -148,9 +196,18 @@ final class DraftStore {
     }
   }
 
-  func removeAllImages() {
+  /// Saves the changes that the Mac does not have yet. Without a connection, they wait for one.
+  func saveNow() {
+    for composer in composers.values { composer.saveNow() }
+  }
+
+  /// Ends all work, because the app does not use this Mac any more.
+  func close() {
+    connectionTask?.cancel()
+    // First, or the empty drafts would go to the Mac.
+    for composer in composers.values { composer.stop() }
     for draft in allDrafts { draft.removeAllImages() }
   }
 
-  private var allDrafts: [ChatDraft] { drafts.values + [newAgent] }
+  private var allDrafts: [ChatDraft] { composers.values.flatMap(\.boxes) + [newAgent] }
 }

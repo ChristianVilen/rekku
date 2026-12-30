@@ -30,12 +30,25 @@ struct ChatControls: View {
 
   var body: some View {
     let request = chat.requests.first
-    let meaning = ComposeMeaning(request: request)
-    let canSend = chat.canAct && !(request.map(chat.isClosing) ?? false)
+    let compose = chat.compose
+    let current = compose.current
+    let isEditing = compose.edit != nil
+    let isSaving = current.phase == .finishing
+    // These bring cards above the box, so the other ones must be smaller.
+    let needsSpace =
+      request != nil || isEditing || current.conflict != nil || compose.notice != nil
+    // With the keyboard, a small part of the queue has no space next to an edit or a conflict.
+    let hidesPendingCards =
+      (isEditing || current.conflict != nil) && availableHeight < 450
+    let meaning = ComposeMeaning(request: request, isEditing: isEditing)
+    // The dictation can still write into the content that was in the box before.
+    let canSend =
+      chat.canAct && current.conflict == nil && !isSaving && dictation.draft === current.box
+      && (isEditing || !(request.map(chat.isClosing) ?? false))
     let canPrompt = chat.canAct && request == nil
     // Else a tap on `commit` could steer a running agent by accident.
-    let allowsQuickPrompts = chat.turn == nil && request == nil
-    let allowsSkills = request == nil && !chat.commands.isEmpty
+    let allowsQuickPrompts = chat.turn == nil && request == nil && !isEditing
+    let allowsSkills = request == nil && !isEditing && !chat.commands.isEmpty
     // Each part brings its own space below it, because most of them are empty most of the time.
     VStack(spacing: 0) {
       ReconnectingNotice(isConnecting: connectionState == .connecting)
@@ -55,17 +68,19 @@ struct ChatControls: View {
         // Above the other cards, so that its Stop is far from Send and from the Stop of the turn.
         RunningTasksList(
           chat: chat,
-          // With a request or the keyboard, one line is all that fits.
-          mostRows: request == nil && availableHeight > 420 ? 2 : 1,
-          maxHeight: min(max(availableHeight * (request == nil ? 0.3 : 0.2), 96), 240))
-        PendingCards(
-          chat: chat,
-          // With a request, its card needs the space.
-          maxHeight: min(max(availableHeight * (request == nil ? 0.35 : 0.2), 96), 260),
-          onEdit: { content in
-            chat.draft.restore(content)
-            editDraftTrigger += 1
-          })
+          // With another card or the keyboard, one line is all that fits.
+          mostRows: !needsSpace && availableHeight > 420 ? 2 : 1,
+          maxHeight: min(max(availableHeight * (needsSpace ? 0.2 : 0.3), 96), 240))
+        if !hidesPendingCards {
+          PendingCards(
+            chat: chat,
+            maxHeight: min(max(availableHeight * (needsSpace ? 0.2 : 0.35), 96), 260),
+            onEdit: { content in
+              chat.draft.restore(content)
+              // The draft comes into the box after the edit of a queued prompt.
+              if !isEditing { editDraftTrigger += 1 }
+            })
+        }
         if let setup {
           SetupCard(setup: setup, outbox: outbox, canAct: chat.canAct)
             .padding(.bottom, 8)
@@ -79,14 +94,32 @@ struct ChatControls: View {
           }
           .padding(.bottom, 8)
         }
-        DictationTranscriptOverlay(draft: chat.draft, dictator: dictation.dictator) {
+        if let notice = compose.notice {
+          ComposeErrorBanner(
+            message: notice, symbolName: "exclamationmark.triangle.fill", showsSettings: false,
+            dismissLabel: "Dismiss", onDismiss: { compose.notice = nil })
+        }
+        if isEditing {
+          EditPromptBar(
+            isSaving: isSaving, canCancel: chat.canAct,
+            blocksAnswer: ComposeMeaning(request: request, isEditing: false).takesAnswer,
+            hasChanges: compose.hasEditChanges, onCancel: chat.cancelEdit)
+        }
+        if let conflict = current.conflict {
+          DraftConflictCard(
+            isEdit: isEditing, own: current.box.sharedContent, mac: conflict,
+            maxTextHeight: min(max(availableHeight * 0.25, 80), 260),
+            onOpenImage: { chat.openImage = $0 },
+            onChoose: current.choose)
+        }
+        DictationTranscriptOverlay(draft: dictation.draft, dictator: dictation.dictator) {
           editDraftTrigger += 1
         }
-        if request == nil {
+        if request == nil, !isEditing {
           SkillSuggestionsOverlay(
             draft: chat.draft, skills: chat.commands,
-            canSend: canPrompt && chat.draft.readyImages != nil,
-            isDictating: dictation.dictator.isActive, onSend: sendWithImages)
+            canSend: canPrompt && canSend && chat.draft.readyImages != nil,
+            isDictating: dictation.dictator.isActive, onSend: sendWithAttachments)
         }
         ComposeGestureHUD(feedback: gestureFeedback)
         if let agent, chat.turn == nil, request == nil {
@@ -109,6 +142,7 @@ struct ChatControls: View {
           dictation: dictation,
           canSend: canSend,
           meaning: meaning,
+          isSaving: isSaving,
           isTurnRunning: chat.turn != nil,
           needsFocusForShortcuts: !isOnlyChat,
           showsQuickPrompts: showsQuickPrompts,
@@ -135,6 +169,10 @@ struct ChatControls: View {
     .onChange(of: allowsQuickPrompts) { _, isAllowed in
       if !isAllowed { showsQuickPrompts = false }
     }
+    .onChange(of: compose.edit?.id, initial: true) { previous, edit in
+      dictation.show(compose.current.box)
+      if edit != nil, edit != previous { editDraftTrigger += 1 }
+    }
     .sheet(isPresented: $showsSkillPicker) {
       SkillPickerSheet(
         skills: chat.commands,
@@ -146,12 +184,12 @@ struct ChatControls: View {
     }
   }
 
-  /// Sends a text that takes the place of the text in the box, together with the images there.
-  private func sendWithImages(_ text: String) -> Bool {
+  /// Sends a text that takes the place of the text in the box, together with the attachments there.
+  private func sendWithAttachments(_ text: String) -> Bool {
     guard let images = chat.draft.readyImages,
-      chat.sendPrompt(PromptContent(text: text, images: images))
+      chat.sendPrompt(PromptContent(text: text, images: images, files: chat.draft.files))
     else { return false }
-    chat.draft.removeAllImages()
+    chat.draft.removeAttachments()
     return true
   }
 
@@ -248,6 +286,7 @@ private struct PendingCards: View {
           ForEach(chat.queued) { prompt in
             QueuedPromptCard(
               prompt: prompt, canChange: chat.canAct,
+              editor: chat.compose.editor(of: prompt.prompt), canEdit: chat.compose.edit == nil,
               onChange: { chat.changeQueued(prompt, $0) },
               onOpenImage: { chat.openImage = $0 })
           }

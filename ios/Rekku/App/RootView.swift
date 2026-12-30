@@ -11,13 +11,13 @@ struct RootView: View {
   var body: some View {
     Group {
       if let connection = model.connection, let actions = model.actions,
-        let newAgent = model.newAgent, let host = model.currentHost
+        let drafts = model.drafts, let newAgent = model.newAgent, let host = model.currentHost
       {
         ConnectedRootView(
           connection: connection,
           secondaryConnection: model.secondaryConnection,
           actions: actions,
-          drafts: model.drafts,
+          drafts: drafts,
           unsentTexts: model.unsentTexts,
           newAgent: newAgent,
           host: host,
@@ -432,7 +432,7 @@ private struct UnsentTextRestorer: ViewModifier {
     content.onChange(of: failed, initial: true) { _, items in
       // `restore` puts each text before the ones that are there.
       for item in items.reversed() {
-        drafts.draft(for: item.agent).restore(PromptContent(text: item.text))
+        drafts.composer(for: item.agent).draft.box.restore(PromptContent(text: item.text))
         unsentTexts.remove(item.id)
       }
     }

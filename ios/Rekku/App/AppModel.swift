@@ -30,7 +30,7 @@ final class AppModel {
   /// Sends the actions of all chats over `connection`. The second socket closes with its chat,
   /// so it cannot carry them.
   private(set) var actions: ActionOutbox?
-  private(set) var drafts = DraftStore()
+  private(set) var drafts: DraftStore?
   private(set) var newAgent: NewAgentModel?
   /// The images of the chats of the paired Mac.
   private(set) var images: ImageStore?
@@ -106,8 +106,8 @@ final class AppModel {
       self?.handleTailnetStateChange(from: old, to: new)
     }
     images = makeImageStore()
-    drafts = DraftStore(imageStore: images)
     connection = makeConnection()
+    drafts = connection.map { DraftStore(connection: $0, imageStore: images) }
     actions = connection.map(ActionOutbox.init(connection:))
     newAgent = makeNewAgent()
   }
@@ -347,12 +347,12 @@ final class AppModel {
     if let connection { signOff(from: connection) }
     closeSecondaryConnection()
     actions?.cancelAll()
-    drafts.removeAllImages()
+    drafts?.close()
     let imageFiles = imageFiles
     Task { await imageFiles.removeAll() }
     images = makeImageStore()
-    drafts = DraftStore(imageStore: images)
     connection = makeConnection(syncPush: true)
+    drafts = connection.map { DraftStore(connection: $0, imageStore: images) }
     actions = connection.map(ActionOutbox.init(connection:))
     newAgent = makeNewAgent()
     if isActive, canConnectToServer { connection?.connect() }
@@ -389,7 +389,7 @@ final class AppModel {
   }
 
   private func makeNewAgent() -> NewAgentModel? {
-    guard let connection, let actions else { return nil }
+    guard let connection, let actions, let drafts else { return nil }
     return NewAgentModel(connection: connection, outbox: actions, draft: drafts.newAgent)
   }
 
@@ -417,7 +417,7 @@ final class AppModel {
         sendPushConfig()
         liveActivity.refreshPanels()
         sendLiveActivityConfig()
-        drafts.connectionDidReturn()
+        drafts?.connectionDidReturn()
       }
       sendAppState(active: isActive, on: connection)
     }
@@ -500,6 +500,7 @@ final class AppModel {
     isActive = false
     pathTask?.cancel()
     pathTask = nil
+    drafts?.saveNow()
     sendAppStateOnConnectedConnections(active: false)
     let hasLiveConnection =
       connection?.state == .connected || secondaryConnection?.state == .connected
