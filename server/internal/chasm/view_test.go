@@ -918,6 +918,11 @@ func TestOpenRequestPreview(t *testing.T) {
 			strings.Repeat("å", 200) + " …",
 		},
 		{
+			"password at the 200-rune limit",
+			`"harness":"Claude","status":{"Blocked":{}},"open_request":"` + strings.Repeat("a", 180) + ` postgres://admin:hunter2@db/x","effective_attention":{"rank":"NeedsYou","reason":{"Approval":{"tool":"Bash"}},"cause_ms":5000}`,
+			strings.Repeat("a", 180) + " postgres://db/x",
+		},
+		{
 			"non-request waiting reason ignores open_request",
 			`"harness":"Claude","status":{"Idle":{}},"open_request":"Stale","effective_attention":{"rank":"NeedsYou","reason":{"TurnFailed":{"message":"boom"}},"cause_ms":5000}`,
 			"",

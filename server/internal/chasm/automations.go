@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"rekku/internal/protocol"
+	"rekku/internal/redact"
 )
 
 const folderGoneCode = "folder_gone"
@@ -448,7 +449,7 @@ func (rc *autoRowCtx) addFinding(r *automationRunRow, waitingIDs map[string]bool
 	}
 	_, reportedText, _ := r.reported()
 	leftSum, leftDetail := r.leftSummary()
-	summary := oneLine(cmp.Or(strings.TrimSpace(reportedText), leftSum, "Finished"))
+	summary := oneLine(redact.Sensitive(cmp.Or(strings.TrimSpace(reportedText), leftSum, "Finished")))
 	detail := ""
 	if chat == nil {
 		detail = cutRunes(cmp.Or(strings.TrimSpace(reportedText), leftDetail), maxSetupMessage)
@@ -495,7 +496,9 @@ func failureSummary(row automationRow, fr *automationRunRow, gone bool) (summary
 				prefix = fmt.Sprintf("%s %d times", how, times)
 			}
 			if why != "" {
-				summary = cutRunes(prefix+": "+oneLine(why), maxSummary)
+				// The push package redacts the summary again, but by then a
+				// secret at the limit is cut.
+				summary = cutRunes(prefix+": "+oneLine(redact.Sensitive(why)), maxSummary)
 				detail = cutRunes(why, maxSetupMessage)
 			} else {
 				summary = prefix

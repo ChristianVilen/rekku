@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"rekku/internal/protocol"
+	"rekku/internal/redact"
 )
 
 const keptToolImages = 1024
@@ -424,7 +425,7 @@ func (x *index) agent(s session, c *card) protocol.Agent {
 	a.Snoozed, a.SnoozedUntil, a.SnoozedUntilWoken = s.snooze()
 	if a.Status == protocol.AgentWaiting && isRequestReason(a.Reason) {
 		if strings.TrimSpace(s.OpenRequest) != "" {
-			a.OpenRequest = oneLine(s.OpenRequest)
+			a.OpenRequest = oneLine(redact.Sensitive(s.OpenRequest))
 		}
 		a.OpenRequestID = s.openRequestID()
 	}

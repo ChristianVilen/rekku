@@ -187,6 +187,24 @@ func TestAutomationsEdgeCases(t *testing.T) {
 		}
 	})
 
+	t.Run("password at the length limit of the summary", func(t *testing.T) {
+		failed, found := strings.Repeat("a", 160), strings.Repeat("b", 180)
+		x := indexOf(t, append(slices.Clone(baseRows),
+			`{"Automation":{"id":"a-fail","name":"Failed","project":"p1","harness":"Claude","created_ms":1000,"latest":{"id":"r1","begun_ms":1500,"ended_ms":3000,"outcome":{"Failed":{"code":"run","message":"`+failed+` postgres://admin:hunter2@db/x"}}}}}`,
+			`{"Automation":{"id":"a-find","name":"Finding","project":"p1","harness":"Claude","created_ms":1000,"latest":{"id":"r2","begun_ms":1500,"ended_ms":2000,"outcome":{"Reported":{"kind":"Attention","text":"`+found+` postgres://admin:hunter2@db/x"}}}}}`,
+		)...)
+		got := x.automationsList()
+		if len(got) != 2 {
+			t.Fatalf("got %d, want 2: %+v", len(got), got)
+		}
+		if want := "Couldn't start: " + failed + " postgres://db/x"; got[0].Summary != want {
+			t.Errorf("failed summary = %q, want %q", got[0].Summary, want)
+		}
+		if want := found + " postgres://db/x"; got[1].Summary != want {
+			t.Errorf("finding summary = %q, want %q", got[1].Summary, want)
+		}
+	})
+
 	t.Run("leftSummary variants and long finding preserves ellipsis", func(t *testing.T) {
 		longText := strings.Repeat("å", maxSummary+5)
 		x := indexOf(t, append(slices.Clone(baseRows),
