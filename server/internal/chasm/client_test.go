@@ -329,7 +329,7 @@ func (ct *clientTest) open() *Chat {
 	if err != nil {
 		ct.t.Fatal(err)
 	}
-	for range 4 {
+	for range 5 {
 		receive(ct.t, chat)
 	}
 	return chat
@@ -853,11 +853,14 @@ func TestClientChat(t *testing.T) {
 	if msg, ok := receive(t, chat).(protocol.ChatState); !ok || len(msg.Requests) != 1 {
 		t.Errorf("second message = %+v", msg)
 	}
-	if msg, ok := receive(t, chat).(protocol.Settings); !ok {
+	if msg, ok := receive(t, chat).(protocol.Compose); !ok {
 		t.Errorf("third message = %+v", msg)
 	}
-	if msg, ok := receive(t, chat).(protocol.Commands); !ok {
+	if msg, ok := receive(t, chat).(protocol.Settings); !ok {
 		t.Errorf("fourth message = %+v", msg)
+	}
+	if msg, ok := receive(t, chat).(protocol.Commands); !ok {
+		t.Errorf("fifth message = %+v", msg)
 	}
 
 	sections, cut, err := chat.OpenItem(context.Background(), "i2")

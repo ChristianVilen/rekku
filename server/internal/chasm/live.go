@@ -14,7 +14,7 @@ const (
 	// maxSectionText is the most bytes of all sections of an open request.
 	maxSectionText = 32 << 10
 	// maxQueuedText is the most bytes of the text of a prompt that waits. The
-	// phone only shows it, and never sends it again.
+	// phone only shows it. An edit of the prompt has the whole text.
 	maxQueuedText = 4 << 10
 )
 
@@ -42,18 +42,14 @@ type live struct {
 		} `json:"auto_unavailable"`
 		AutoUnsupported []string `json:"auto_unsupported"`
 	} `json:"state"`
-	Queued []struct {
-		Action      string    `json:"action"`
-		Text        string    `json:"text"`
-		Attachments []variant `json:"attachments"`
-		Mode        string    `json:"mode"`
-		QueuedMs    int64     `json:"queued_ms"`
-	} `json:"queued"`
+	Draft  draft          `json:"draft"`
+	Queued []queuedPrompt `json:"queued"`
 	// Edit is the open edit of a queued prompt. With Holds, the prompt and
 	// those behind it wait for its end.
 	Edit *struct {
 		ID     string `json:"id"`
 		Prompt string `json:"prompt"`
+		Draft  draft  `json:"draft"`
 		Holds  bool   `json:"holds"`
 	} `json:"edit"`
 	// ResumeBlocked says why Chasm could not start the agent again.
@@ -71,6 +67,22 @@ type live struct {
 		Commands []command     `json:"commands"`
 		Models   []modelOption `json:"models"`
 	} `json:"catalog"`
+}
+
+type queuedPrompt struct {
+	Action      string    `json:"action"`
+	Text        string    `json:"text"`
+	Attachments []variant `json:"attachments"`
+	Mode        string    `json:"mode"`
+	QueuedMs    int64     `json:"queued_ms"`
+	// Editable is false for a prompt of another agent or of Chasm.
+	Editable bool `json:"editable"`
+}
+
+// canEdit reports whether the phone can edit the prompt, and get and send all
+// of it for that.
+func (q queuedPrompt) canEdit() bool {
+	return q.Editable && draft{Text: q.Text, Attachments: q.Attachments, readable: true}.shareable()
 }
 
 // task is a background command or a subagent.
@@ -212,7 +224,7 @@ func (l *live) chatState(agent, harness string, unseen bool, gate queueGate) pro
 			mode = protocol.ModeQueue
 		}
 		text, images := queuedContent(q.Text, q.Attachments)
-		st.Queued = append(st.Queued, protocol.QueuedPrompt{Prompt: q.Action, Text: text, Images: images, Mode: mode, State: protocol.QueuedWaiting})
+		st.Queued = append(st.Queued, protocol.QueuedPrompt{Prompt: q.Action, Text: text, Images: images, Mode: mode, State: protocol.QueuedWaiting, Editable: q.canEdit()})
 	}
 	st.QueueNote, st.QueueStuck = l.queueNote(harness, gate)
 	st.Tasks = l.tasks(harness)

@@ -50,6 +50,14 @@ func (v *variant) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// raw returns the JSON of v as Chasm sent it, but without spaces.
+func (v variant) raw() json.RawMessage {
+	if v.body == nil {
+		return encode(v.name)
+	}
+	return encode(map[string]json.RawMessage{v.name: v.body})
+}
+
 // decode reads data into v. A field of an unexpected type stays empty and is
 // no error, because encoding/json still reads the other fields.
 func decode(data json.RawMessage, v any) error {

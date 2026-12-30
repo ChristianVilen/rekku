@@ -230,7 +230,7 @@ func (v *viewTest) change(fields string) {
 func TestSettingsAreSentWhenTheyChange(t *testing.T) {
 	v := newViewTestWith(t, indexOf(t, sessionRow(`"harness":"Claude"`)))
 	v.view.live(liveLine(t, `"mode":"default","effort":"low"`))
-	wantLines(t, "first messages", v.drain(), []string{"chatState", "settings", "commands"})
+	wantLines(t, "first messages", v.drain(), []string{"chatState", "compose", "settings", "commands"})
 	v.view.live(liveLine(t, `"mode":"default","effort":"low","usage":{"a":1}`))
 	v.change(`,"last_activity_ms":9000`)
 	wantLines(t, "messages without a change", v.drain(), nil)

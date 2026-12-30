@@ -55,6 +55,7 @@ type chatView struct {
 	handedMode, handedEffort handed
 	stateChanged             bool
 	sentState                *protocol.ChatState
+	sentCompose              *protocol.Compose
 	sentSettings             *protocol.Settings
 	sentCommands             *protocol.Commands
 }
@@ -272,8 +273,8 @@ func (v *chatView) nextOlder() protocol.ServerMessage {
 	return protocol.ChatOlder{Agent: v.agent, Items: v.show(v.sorted(page)), Older: v.olderThan > 0}
 }
 
-// nextState returns the chat state, the settings, or the commands if they
-// changed, or nil.
+// nextState returns the chat state, the unsent text, the settings, or the
+// commands if they changed, or nil.
 func (v *chatView) nextState() protocol.ServerMessage {
 	if !v.stateChanged || v.state == nil {
 		return nil
@@ -282,6 +283,13 @@ func (v *chatView) nextState() protocol.ServerMessage {
 	if v.sentState == nil || !reflect.DeepEqual(*v.sentState, st) {
 		v.sentState = &st
 		return st
+	}
+	// Always after the chatState of the same live state: when an edit ends,
+	// the phone looks there whether the prompt left the queue.
+	compose := v.state.compose(v.agent)
+	if v.sentCompose == nil || !reflect.DeepEqual(*v.sentCompose, compose) {
+		v.sentCompose = &compose
+		return compose
 	}
 	settings := v.state.settings(v.agent, v.choices, v.handedMode, v.handedEffort)
 	if v.sentSettings == nil || !reflect.DeepEqual(*v.sentSettings, settings) {

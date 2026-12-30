@@ -268,6 +268,7 @@ type phone struct {
 	texts    []protocol.ChatText
 	kinds    []string
 	state    protocol.ChatState
+	compose  protocol.Compose
 	settings protocol.Settings
 	commands protocol.Commands
 	olders   []protocol.ChatOlder
@@ -325,6 +326,9 @@ func (p *phone) receive(msg protocol.ServerMessage) {
 	case protocol.ChatState:
 		kind = "chatState"
 		p.state = m
+	case protocol.Compose:
+		kind = "compose"
+		p.compose = m
 	case protocol.Settings:
 		kind = "settings"
 		p.settings = m
@@ -390,7 +394,7 @@ func TestReplyStreams(t *testing.T) {
 	e := play(t, "reply")
 	e.wantStatuses(t, "idle", "done", "idle")
 	wantLines(t, "results", e.results(), []string{"Send", "MarkSeen"})
-	wantLines(t, "first messages", e.phone.kinds[:4], []string{"chat", "chatState", "settings", "commands"})
+	wantLines(t, "first messages", e.phone.kinds[:5], []string{"chat", "chatState", "compose", "settings", "commands"})
 
 	e.wantChat(t, "prompt complete: stream 12 15", "reply complete")
 	if len(e.phone.texts) < 2 {
