@@ -643,6 +643,17 @@ func TestPanelMovesWithItsToken(t *testing.T) {
 		h.wantCalls(updateCall(3*time.Second, "1 working", true))
 		h.wantStored("B")
 	})
+	t.Run("in the sandbox", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, sandboxIPhone("A"))
+		h.set("a1", "working")
+		b := pair.Device{ID: "B", Name: "iPhone"}
+		b.LiveActivity.Sandbox = true
+		h.devices = append(h.devices, b)
+		h.configure("B", "la-A", true)
+		h.runUntil(time.Minute)
+		h.wantCalls(startCall(0, "A", "1 working").on("sandbox-1"))
+		h.wantStored("B")
+	})
 	t.Run("while the start is on its way", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
 		h.sender.duringStart = func() { pairAgain(h, "la-A", true) }

@@ -733,11 +733,14 @@ func (s *PanelScheduler) followDevicesLocked(devices []pair.Device) bool {
 			slog.Info("iOS removed the panel, because Live Activities are off", "device", d.ID)
 			run.drop(d.ID)
 			changed = true
+		case token == "":
+			// The environment of a cleared token is not known. The device that
+			// now has the token can still take the panel over.
 		case environment(d.LiveActivity.Sandbox) != run.Devices[d.ID]:
 			slog.Info("Live Activity environment changed; dropping old panel record", "device", d.ID, "from", run.Devices[d.ID], "to", environment(d.LiveActivity.Sandbox))
 			run.drop(d.ID)
 			changed = true
-		case token != "" && run.Tokens[d.ID] != token:
+		case run.Tokens[d.ID] != token:
 			run.Tokens[d.ID] = token
 			changed = true
 		}
