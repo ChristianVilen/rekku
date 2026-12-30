@@ -14,6 +14,8 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -32,8 +34,9 @@ var errPermanent = errors.New("permanent APNs error")
 
 // apnsError is an error answer from APNs.
 type apnsError struct {
-	Status int
-	Reason string
+	Status     int
+	Reason     string
+	RetryAfter time.Duration
 }
 
 func (e *apnsError) Error() string {
@@ -64,6 +67,38 @@ func isInvalidToken(err error) bool {
 func isRefusedJWT(err error) bool {
 	reason := apnsReason(err)
 	return reason == "ExpiredProviderToken" || reason == "InvalidProviderToken"
+}
+
+func isRateLimited(err error) bool {
+	var e *apnsError
+	return errors.As(err, &e) && e.Status == http.StatusTooManyRequests
+}
+
+func apnsRetryAfter(err error) time.Duration {
+	var e *apnsError
+	if errors.As(err, &e) && e.RetryAfter > 0 {
+		return e.RetryAfter
+	}
+	return 0
+}
+
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		if d := at.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // isTemporary reports whether the same push can work later: APNs did not
@@ -378,5 +413,9 @@ func (c *Client) postOnce(ctx context.Context, rawURL string, header http.Header
 	}
 	var errBody apnsErrorBody
 	_ = json.Unmarshal(respBody, &errBody)
-	return nil, &apnsError{Status: resp.StatusCode, Reason: errBody.Reason}
+	return nil, &apnsError{
+		Status:     resp.StatusCode,
+		Reason:     errBody.Reason,
+		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+	}
 }

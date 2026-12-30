@@ -779,7 +779,7 @@ func TestPanelFailedStartIsTriedAgain(t *testing.T) {
 			updateCall(33*time.Second, "1 needs you", true),
 			// The change at 70 s is the first one a minute after the failure.
 			startCall(70*time.Second, "B", "1 needs you · 1 working"),
-			updateCall(73*time.Second, "1 needs you · 1 working", true),
+			updateCall(93*time.Second, "1 needs you · 1 working", true),
 			updateCall(103*time.Second, "2 need you", true),
 			// The heartbeat.
 			startCall(11*time.Minute+43*time.Second, "B", "2 need you"),
@@ -1392,11 +1392,11 @@ func TestPanelSchedulerWithAutomations(t *testing.T) {
 		h.s.HandleAutomations([]protocol.AutomationRun{
 			{Automation: "auto-1", Run: "run-1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFinding},
 		})
-		h.runUntil(40 * time.Second)
+		h.runUntil(90 * time.Second)
 		h.wantCalls(
 			startCall(10*time.Second, "A", "1 needs you"),
 			updateCall(23*time.Second, "1 needs you · 1 working", true),
-			updateCall(33*time.Second, "1 working", true),
+			updateCall(83*time.Second, "1 working", true),
 		)
 	})
 
@@ -1477,11 +1477,11 @@ func TestPanelSchedulerAwake(t *testing.T) {
 		)
 
 		h.s.HandleAwake(0)
-		h.runUntil(40 * time.Second)
+		h.runUntil(80 * time.Second)
 		h.wantCalls(
 			startCall(0, "A", "1 working"),
 			updateCall(13*time.Second, "1 working", true),
-			updateCall(33*time.Second, "1 working", true),
+			updateCall(73*time.Second, "1 working", true),
 		)
 		if got := h.state(2).AwakeUntil; got != 0 {
 			t.Errorf("cleared AwakeUntil = %d, want 0", got)
@@ -1671,5 +1671,324 @@ func TestPanelSchedulerProgressDebounce(t *testing.T) {
 		if got := h.state(1).Rows[0].Added; got != 25 {
 			t.Errorf("grey update Added = %d, want 25", got)
 		}
+	})
+}
+
+func TestPanelSchedulerBroadcastPacing(t *testing.T) {
+	t.Run("first broadcast sends after 3s, next non-waiting waits 60s, quiet change sends after 3s", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(10 * time.Second)
+
+		// First broadcast after start is not paced by lastBroadcastAt.
+		h.set("a2", "working")
+		h.runUntil(13 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+		)
+
+		// Non-waiting structural change < 60s after lastBroadcastAt waits until 13s + 60s.
+		h.runUntil(20 * time.Second)
+		h.set("a2", "done")
+		h.runUntil(73*time.Second - ms)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+		)
+		h.runUntil(73 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+			updateCall(73*time.Second, "1 working · 1 done", true),
+		)
+
+		// AwakeUntil change < 60s after lastBroadcastAt also waits 60s.
+		h.runUntil(80 * time.Second)
+		h.s.HandleAwake(testStart.Add(2 * time.Hour).Unix())
+		h.runUntil(133*time.Second - ms)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+			updateCall(73*time.Second, "1 working · 1 done", true),
+		)
+		h.runUntil(133 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+			updateCall(73*time.Second, "1 working · 1 done", true),
+			updateCall(133*time.Second, "1 working · 1 done", true),
+		)
+
+		// Quiet non-waiting structural change (>= 60s since lastBroadcastAt) sends after 3s.
+		h.runUntil(200 * time.Second)
+		h.set("a1", "done")
+		h.runUntil(210 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+			updateCall(73*time.Second, "1 working · 1 done", true),
+			updateCall(133*time.Second, "1 working · 1 done", true),
+			updateCall(203*time.Second, "2 done", true),
+		)
+	})
+
+	t.Run("waiting changes bypass 60s pacing and batch within 3s", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(10 * time.Second)
+		h.set("a2", "working")
+		h.runUntil(20 * time.Second)
+
+		h.set("a1", "waiting")
+		h.runUntil(21 * time.Second)
+		h.set("a2", "waiting")
+		h.runUntil(23*time.Second - ms)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+		)
+		h.runUntil(time.Minute)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+			updateCall(23*time.Second, "2 need you", true),
+		)
+	})
+
+	t.Run("new waiting agent replacing another bypasses 60s pacing", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "waiting", "a2", "working")
+		h.runUntil(10 * time.Second)
+		h.set("a3", "working")
+		h.runUntil(20 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 needs you · 1 working"),
+			updateCall(13*time.Second, "1 needs you · 2 working", true),
+		)
+
+		// Waiting count stays 1, but a2 replaces a1 as the waiting agent.
+		h.set("a1", "done", "a2", "waiting")
+		h.runUntil(30 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 needs you · 1 working"),
+			updateCall(13*time.Second, "1 needs you · 2 working", true),
+			updateCall(23*time.Second, "1 needs you · 1 working · 1 done", true),
+		)
+	})
+
+	t.Run("changed approval request on waiting row bypasses 60s pacing", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		a1 := protocol.Agent{
+			Agent: "a1", Project: "rekku", Branch: "b1",
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+			OpenRequestID: "1:r1", OpenRequest: "Bash: ls",
+		}
+		h.s.HandleAgents([]protocol.Agent{a1})
+		h.flush()
+		h.runUntil(10 * time.Second)
+
+		a2 := protocol.Agent{Agent: "a2", Project: "rekku", Branch: "b2", Status: protocol.AgentWorking}
+		h.s.HandleAgents([]protocol.Agent{a1, a2})
+		h.flush()
+		h.runUntil(20 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 needs you"),
+			updateCall(13*time.Second, "1 needs you · 1 working", true),
+		)
+
+		a1.OpenRequestID = "1:r2"
+		a1.OpenRequest = "Bash: pwd"
+		h.s.HandleAgents([]protocol.Agent{a1, a2})
+		h.flush()
+		h.runUntil(30 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 needs you"),
+			updateCall(13*time.Second, "1 needs you · 1 working", true),
+			updateCall(23*time.Second, "1 needs you · 1 working", true),
+		)
+		if got := h.state(2).Rows[0].RequestSummary; got != "Bash: pwd" {
+			t.Errorf("RequestSummary = %q, want Bash: pwd", got)
+		}
+	})
+
+	t.Run("waiting change reverting to non-waiting structural change within 3s falls back to 60s pacing", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(10 * time.Second)
+		h.set("a2", "working")
+		h.runUntil(20 * time.Second)
+
+		h.set("a1", "waiting")
+		h.runUntil(21 * time.Second)
+		h.set("a1", "done")
+		h.runUntil(73*time.Second - ms)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+		)
+		h.runUntil(80 * time.Second)
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "2 working", true),
+			updateCall(73*time.Second, "1 working · 1 done", true),
+		)
+	})
+}
+
+func TestPanelSchedulerRateLimitBackoff(t *testing.T) {
+	tooMany := &apnsError{Status: 429, Reason: "TooManyRequests"}
+
+	t.Run("consecutive 429 errors back off 1m, 2m, 4m, 5m and reset after success", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(10 * time.Second)
+		h.setChannelErr(tooMany)
+		h.set("a1", "waiting")
+
+		h.runUntil(17*time.Minute + 13*time.Second - ms)
+		calls := []panelCall{
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "1 needs you", true),
+			updateCall(1*time.Minute+13*time.Second, "1 needs you", true),
+			updateCall(3*time.Minute+13*time.Second, "1 needs you", true),
+			updateCall(7*time.Minute+13*time.Second, "1 needs you", true),
+			updateCall(12*time.Minute+13*time.Second, "1 needs you", true),
+		}
+		h.wantCalls(calls...)
+
+		// Clear error so the 5m-capped retry succeeds.
+		h.setChannelErr(nil)
+		h.runUntil(19 * time.Minute)
+		calls = append(calls, updateCall(17*time.Minute+13*time.Second, "1 needs you", true))
+		h.wantCalls(calls...)
+
+		// Next 429 starts back at 1m backoff.
+		h.setChannelErr(tooMany)
+		h.set("a2", "waiting")
+		h.runUntil(20*time.Minute + 3*time.Second - ms)
+		calls = append(calls, updateCall(19*time.Minute+3*time.Second, "2 need you", true))
+		h.wantCalls(calls...)
+		h.setChannelErr(nil)
+		h.runUntil(21 * time.Minute)
+		calls = append(calls, updateCall(20*time.Minute+3*time.Second, "2 need you", true))
+		h.wantCalls(calls...)
+	})
+
+	t.Run("429 RetryAfter larger than backoff is honored and capped at 15m", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(10 * time.Second)
+		h.setChannelErr(&apnsError{Status: 429, Reason: "TooManyRequests", RetryAfter: 3 * time.Minute})
+		h.set("a1", "waiting")
+
+		h.runUntil(3*time.Minute + 13*time.Second - ms)
+		calls := []panelCall{
+			startCall(0, "A", "1 working"),
+			updateCall(13*time.Second, "1 needs you", true),
+		}
+		h.wantCalls(calls...)
+
+		h.setChannelErr(nil)
+		h.runUntil(5 * time.Minute)
+		calls = append(calls, updateCall(3*time.Minute+13*time.Second, "1 needs you", true))
+		h.wantCalls(calls...)
+
+		// RetryAfter > 15m is capped at panelStaleAfter (15m).
+		h.setChannelErr(&apnsError{Status: 429, Reason: "TooManyRequests", RetryAfter: 30 * time.Minute})
+		h.set("a2", "waiting")
+		h.runUntil(20*time.Minute + 3*time.Second - ms)
+		calls = append(calls, updateCall(5*time.Minute+3*time.Second, "2 need you", true))
+		h.wantCalls(calls...)
+
+		h.setChannelErr(nil)
+		h.runUntil(21 * time.Minute)
+		calls = append(calls, updateCall(20*time.Minute+3*time.Second, "2 need you", true))
+		h.wantCalls(calls...)
+	})
+
+	t.Run("non-429 errors retry after fixed 1m without backoff", func(t *testing.T) {
+		for name, err := range map[string]error{
+			"http 500":      &apnsError{Status: 500, Reason: "InternalServerError"},
+			"network error": errors.New("network down"),
+		} {
+			t.Run(name, func(t *testing.T) {
+				h := newPanelHarness(t, panelRecord{}, iphone("A"))
+				h.set("a1", "working")
+				h.runUntil(10 * time.Second)
+				h.setChannelErr(err)
+				h.set("a1", "waiting")
+
+				h.runUntil(3*time.Minute + 13*time.Second - ms)
+				calls := []panelCall{
+					startCall(0, "A", "1 working"),
+					updateCall(13*time.Second, "1 needs you", true),
+					updateCall(1*time.Minute+13*time.Second, "1 needs you", true),
+					updateCall(2*time.Minute+13*time.Second, "1 needs you", true),
+				}
+				h.wantCalls(calls...)
+
+				h.setChannelErr(nil)
+				h.runUntil(4 * time.Minute)
+				h.wantCalls(append(calls, updateCall(3*time.Minute+13*time.Second, "1 needs you", true))...)
+			})
+		}
+	})
+
+	t.Run("recovery cooldown holds both waiting and routine changes for 60s then restores fast waiting", func(t *testing.T) {
+		t.Run("waiting change during cooldown waits 60s then next waiting change is fast", func(t *testing.T) {
+			h := newPanelHarness(t, panelRecord{}, iphone("A"))
+			h.set("a1", "working")
+			h.runUntil(10 * time.Second)
+			h.setChannelErr(tooMany)
+			h.set("a1", "waiting")
+			h.runUntil(70 * time.Second)
+			h.setChannelErr(nil)
+			h.runUntil(73 * time.Second)
+			calls := []panelCall{
+				startCall(0, "A", "1 working"),
+				updateCall(13*time.Second, "1 needs you", true),
+				updateCall(73*time.Second, "1 needs you", true),
+			}
+			h.wantCalls(calls...)
+
+			// Waiting change 7s after 429 recovery waits until 73s + 60s = 133s.
+			h.runUntil(80 * time.Second)
+			h.set("a2", "waiting")
+			h.runUntil(133*time.Second - ms)
+			h.wantCalls(calls...)
+			h.runUntil(133 * time.Second)
+			calls = append(calls, updateCall(133*time.Second, "2 need you", true))
+			h.wantCalls(calls...)
+
+			// After cooldown passed, the next waiting change is fast (3s) again.
+			h.runUntil(140 * time.Second)
+			h.set("a3", "waiting")
+			h.runUntil(150 * time.Second)
+			calls = append(calls, updateCall(143*time.Second, "3 need you", true))
+			h.wantCalls(calls...)
+		})
+
+		t.Run("routine change during cooldown waits 60s", func(t *testing.T) {
+			h := newPanelHarness(t, panelRecord{}, iphone("A"))
+			h.set("a1", "working")
+			h.runUntil(10 * time.Second)
+			h.setChannelErr(tooMany)
+			h.set("a1", "waiting")
+			h.runUntil(70 * time.Second)
+			h.setChannelErr(nil)
+			h.runUntil(80 * time.Second)
+
+			h.set("a1", "done")
+			h.runUntil(133*time.Second - ms)
+			calls := []panelCall{
+				startCall(0, "A", "1 working"),
+				updateCall(13*time.Second, "1 needs you", true),
+				updateCall(73*time.Second, "1 needs you", true),
+			}
+			h.wantCalls(calls...)
+			h.runUntil(140 * time.Second)
+			h.wantCalls(append(calls, updateCall(133*time.Second, "1 done", true))...)
+		})
 	})
 }
