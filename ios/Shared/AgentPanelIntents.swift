@@ -2,10 +2,25 @@ import AppIntents
 import Foundation
 import RekkuProtocol
 
-enum AgentPanelAction: Sendable {
-  case approve(agent: AgentID, request: RequestID, label: String)
-  case deny(agent: AgentID, request: RequestID, label: String)
+/// What a button of the panel asks for.
+struct AgentPanelAction: Sendable {
+  enum Answer: Sendable { case allow, deny }
+
+  let answer: Answer
+  let agent: AgentID
+  let request: RequestID
+  let label: String
+
+  init(_ answer: Answer, agent: String, request: String, label: String) {
+    self.answer = answer
+    self.agent = AgentID(rawValue: agent)
+    self.request = RequestID(rawValue: request)
+    self.label = label
+  }
 }
+
+// The two intents repeat their properties, because the build reads the metadata of an intent from
+// the source of its own type.
 
 struct ApproveRequestIntent: LiveActivityIntent {
   static let title: LocalizedStringResource = "Allow Request"
@@ -32,10 +47,7 @@ struct ApproveRequestIntent: LiveActivityIntent {
 
   func perform() async throws -> some IntentResult {
     await AgentPanelActionRunner.perform(
-      .approve(
-        agent: AgentID(rawValue: agent),
-        request: RequestID(rawValue: request),
-        label: label))
+      AgentPanelAction(.allow, agent: agent, request: request, label: label))
     return .result()
   }
 }
@@ -65,10 +77,7 @@ struct DenyRequestIntent: LiveActivityIntent {
 
   func perform() async throws -> some IntentResult {
     await AgentPanelActionRunner.perform(
-      .deny(
-        agent: AgentID(rawValue: agent),
-        request: RequestID(rawValue: request),
-        label: label))
+      AgentPanelAction(.deny, agent: agent, request: request, label: label))
     return .result()
   }
 }
