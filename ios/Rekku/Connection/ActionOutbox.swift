@@ -76,9 +76,6 @@ final class ActionOutbox {
 
   /// The protocol allows no new try after this time.
   private static let lifetime: Duration = .seconds(60)
-  /// The server refuses a longer prompt. It has no such limit for the reason of **Deny** and for an
-  /// own answer, but it closes the socket after a message of more than 1 MiB.
-  private static let maxTextBytes = 256 << 10
 
   init(connection: ServerConnection) {
     self.connection = connection
@@ -99,7 +96,9 @@ final class ActionOutbox {
     let entry = Entry(identified: IdentifiedAction(action: action))
     removeFailures(replacedBy: entry)
     entries.append(entry)
-    if let text = action.ownContent?.text, text.utf8.count > Self.maxTextBytes {
+    // The server has no such limit for the reason of **Deny** and for an own answer, but it closes
+    // the socket after a message of more than 1 MiB.
+    if action.ownContent?.isTooLong == true {
       fail(entry, with: .tooLong)
       return Delivery(id: entry.id, task: Task { false })
     }

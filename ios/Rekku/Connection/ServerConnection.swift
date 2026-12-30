@@ -301,7 +301,7 @@ final class ServerConnection {
       if state != awake { awake = state }
     case .usage(let usage):
       show(usage.plans)
-    case .chat, .chatOlder, .chatUpdate, .chatText, .chatState, .settings, .commands:
+    case .chat, .chatOlder, .chatUpdate, .chatText, .chatState, .compose, .settings, .commands:
       chat?.receive(message)
     case .error(let error):
       logger.error(
@@ -309,7 +309,7 @@ final class ServerConnection {
       )
       // An error that answers no request means that the server cannot follow the open chat.
       if let chat { fail(chat, message: error.message) }
-    case .welcome, .ok, .itemDetail, .preview, .changes, .diff, .models, .compose, .unknown:
+    case .welcome, .ok, .itemDetail, .preview, .changes, .diff, .models, .unknown:
       break
     }
   }
@@ -351,6 +351,12 @@ final class ServerConnection {
   /// Sends one action one time. Use `ActionOutbox`, which also sends it again.
   func send(_ action: IdentifiedAction) -> Task<Void, any Error> {
     startRequest { action.message(number: $0) }
+  }
+
+  /// Sends `saveDraft` or `finishEdit` one time. Use `SharedDraft`, which also sends it again.
+  /// Returns the new revision, or `nil` when the edit has ended.
+  func saveDraft(_ makeMessage: (_ id: Int) -> ClientMessage) async throws -> Int? {
+    try await connectedSocket().saveDraft(makeMessage)
   }
 
   /// Opens a dev server of an agent for a web view.

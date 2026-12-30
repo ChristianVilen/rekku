@@ -6,6 +6,7 @@ import RekkuProtocol
 enum ActionContent: Equatable, Sendable {
   case prompt(PromptContent, mode: PromptMode)
   case queued(prompt: ActionID, operation: QueuedOperation)
+  case cancelEdit(ActionID)
   case approve(request: RequestID, always: Bool)
   case deny(request: RequestID, reason: String?)
   case answer(request: RequestID, answers: [QuestionAnswer])
@@ -30,8 +31,8 @@ enum ActionContent: Equatable, Sendable {
   var request: RequestID? {
     switch self {
     case .approve(let request, _), .deny(let request, _), .answer(let request, _): request
-    case .prompt, .queued, .interrupt, .markSeen, .snooze, .wake, .archive, .unarchive, .rename,
-      .setModel, .setEffort, .setMode, .stopTask:
+    case .prompt, .queued, .cancelEdit, .interrupt, .markSeen, .snooze, .wake, .archive, .unarchive,
+      .rename, .setModel, .setEffort, .setMode, .stopTask:
       nil
     }
   }
@@ -55,8 +56,8 @@ enum ActionContent: Equatable, Sendable {
   var isListAction: Bool {
     switch self {
     case .snooze, .wake, .archive, .unarchive, .rename: true
-    case .prompt, .queued, .approve, .deny, .answer, .interrupt, .markSeen, .setModel, .setEffort,
-      .setMode, .stopTask:
+    case .prompt, .queued, .cancelEdit, .approve, .deny, .answer, .interrupt, .markSeen, .setModel,
+      .setEffort, .setMode, .stopTask:
       false
     }
   }
@@ -94,8 +95,8 @@ enum ActionContent: Equatable, Sendable {
     case .answer(_, let answers):
       let texts = answers.compactMap(\.text)
       return texts.isEmpty ? nil : PromptContent(text: texts.joined(separator: "\n"))
-    case .queued, .approve, .interrupt, .markSeen, .snooze, .wake, .archive, .unarchive, .rename,
-      .setModel, .setEffort, .setMode, .stopTask:
+    case .queued, .cancelEdit, .approve, .interrupt, .markSeen, .snooze, .wake, .archive,
+      .unarchive, .rename, .setModel, .setEffort, .setMode, .stopTask:
       return nil
     }
   }
@@ -106,8 +107,8 @@ enum ActionContent: Equatable, Sendable {
     switch self {
     case .approve, .deny(_, reason: nil): false
     case .snooze(let until?): until > .now
-    case .prompt, .queued, .deny, .answer, .interrupt, .markSeen, .snooze, .wake, .archive,
-      .unarchive, .rename, .setModel, .setEffort, .setMode, .stopTask:
+    case .prompt, .queued, .cancelEdit, .deny, .answer, .interrupt, .markSeen, .snooze, .wake,
+      .archive, .unarchive, .rename, .setModel, .setEffort, .setMode, .stopTask:
       true
     }
   }
@@ -124,6 +125,7 @@ enum ActionContent: Equatable, Sendable {
       case .edit: return String(localized: "Edit the queued prompt")
       case .unknown: return String(localized: "Change the queued prompt")
       }
+    case .cancelEdit: return String(localized: "Cancel the edit")
     case .approve(_, let always):
       return always ? String(localized: "Always allow") : String(localized: "Allow")
     case .deny: return String(localized: "Deny")
@@ -156,10 +158,13 @@ enum ActionContent: Equatable, Sendable {
       .prompt(
         Prompt(
           id: id, action: action, agent: agent, text: content.text, mode: mode,
-          images: content.images.isEmpty ? nil : content.images))
+          images: content.images.isEmpty ? nil : content.images,
+          files: content.files.isEmpty ? nil : content.files.map(\.file)))
     case .queued(let prompt, let operation):
       .queued(
         QueuedChange(id: id, action: action, agent: agent, prompt: prompt, operation: operation))
+    case .cancelEdit(let edit):
+      .cancelEdit(CancelEdit(id: id, action: action, agent: agent, edit: edit))
     case .approve(let request, let always):
       .approve(Approve(id: id, action: action, agent: agent, request: request, always: always))
     case .deny(let request, let reason):

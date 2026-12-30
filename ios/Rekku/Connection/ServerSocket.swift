@@ -217,6 +217,14 @@ final class ServerSocket {
     Task.immediate { try await request(makeMessage) { _ in () } }
   }
 
+  /// Saves a draft or an edit of a queued prompt. Returns the new revision.
+  func saveDraft(_ makeMessage: (_ id: Int) -> ClientMessage) async throws -> Int? {
+    let ok: Acknowledgement = try await request(makeMessage) {
+      if case .ok(let ok) = $0 { ok } else { nil }
+    }
+    return ok.rev
+  }
+
   /// Gets the full content of one item of the open chat.
   func openItem(_ item: ItemID) async throws -> ItemDetail {
     try await request {
