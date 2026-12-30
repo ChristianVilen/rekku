@@ -1,3 +1,4 @@
+import RekkuProtocol
 import SwiftUI
 
 /// The state of the connection, small enough for a toolbar. Stays quiet when connected.
@@ -44,14 +45,20 @@ struct ConnectionStatusView: View {
 extension View {
   func connectionToolbar(
     connection: ServerConnection,
+    preferredUsageKind: AgentKind? = nil,
     onOpenSettings: @escaping () -> Void
   ) -> some View {
-    modifier(ConnectionToolbarModifier(connection: connection, onOpenSettings: onOpenSettings))
+    modifier(
+      ConnectionToolbarModifier(
+        connection: connection,
+        preferredUsageKind: preferredUsageKind,
+        onOpenSettings: onOpenSettings))
   }
 }
 
 private struct ConnectionToolbarModifier: ViewModifier {
   let connection: ServerConnection
+  let preferredUsageKind: AgentKind?
   let onOpenSettings: () -> Void
 
   @State private var showsUsage = false
@@ -65,7 +72,7 @@ private struct ConnectionToolbarModifier: ViewModifier {
           }
         } else if !connection.plans.isEmpty {
           ToolbarItem(placement: .topBarLeading) {
-            PlanUsageToolbarButton(plans: connection.plans) {
+            PlanUsageToolbarButton(plans: connection.plans, preferredKind: preferredUsageKind) {
               showsUsage = true
             }
           }

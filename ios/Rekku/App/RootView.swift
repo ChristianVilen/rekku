@@ -209,6 +209,16 @@ private struct ConnectedRootView: View {
     if case .past(let opened) = route { opened } else { nil }
   }
 
+  /// The kind of the open chat in the first column on iPad, if any.
+  private var openKind: AgentKind? {
+    openPastChat?.result.kind ?? kind(of: openAgent)
+  }
+
+  /// The plan kind currently shown by the sidebar toolbar indicator.
+  private var sidebarUsageKind: AgentKind? {
+    PlanUsage.highlighted(in: connection.plans, preferring: openKind)?.plan.kind
+  }
+
   /// Opens a chat on iPhone, or in the first column on iPad.
   private func show(
     _ agent: AgentID, dictate: Bool = false, message: FoundChatMessage? = nil
@@ -314,6 +324,7 @@ private struct ConnectedRootView: View {
           actions: actions,
           newAgent: newAgent,
           tailnet: tailnet,
+          preferredUsageKind: openKind,
           onSignInToTailscale: onSignInToTailscale,
           selectedAgent: sidebarSelection,
           openPastChat: openPastChat?.result.chat,
@@ -401,8 +412,9 @@ private struct ConnectedRootView: View {
                 drafts: drafts,
                 otherVisibleAgent: openAgent,
                 showsWaitingToast: false,
-                // The first chat shows the limits of its own plan.
-                showsUsage: !isSidebarOpen && kind(of: secondaryAgent) != kind(of: openAgent),
+                // Show the secondary chat's plan when it differs from what the sidebar or first chat shows.
+                showsUsage: kind(of: secondaryAgent)
+                  != (isSidebarOpen ? sidebarUsageKind : openKind),
                 onSelect: { agent in
                   if agent != openAgent { self.secondaryAgent = agent }
                 },
@@ -519,6 +531,7 @@ private struct SidebarView: View {
   let actions: ActionOutbox
   let newAgent: NewAgentModel
   let tailnet: Tailnet?
+  let preferredUsageKind: AgentKind?
   let onSignInToTailscale: () -> Void
   @Binding var selectedAgent: AgentID?
   let openPastChat: PastChatID?
@@ -553,7 +566,10 @@ private struct SidebarView: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .navigationTitle(connection.hostname ?? "Rekku")
     .navigationBarTitleDisplayMode(.inline)
-    .connectionToolbar(connection: connection, onOpenSettings: onOpenSettings)
+    .connectionToolbar(
+      connection: connection,
+      preferredUsageKind: preferredUsageKind,
+      onOpenSettings: onOpenSettings)
   }
 }
 

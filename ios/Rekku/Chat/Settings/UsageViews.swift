@@ -68,6 +68,23 @@ extension PlanUsage {
       return candidates.first { $0.group == nil } ?? candidates.max { $0.used < $1.used }
     }
   }
+
+  /// Picks the fullest main window from the preferred kind's plan, falling back to the fullest
+  /// main window across all plans when that kind has no active usage.
+  static func highlighted(
+    in plans: [PlanUsage], preferring preferredKind: AgentKind? = nil
+  ) -> (plan: PlanUsage, window: UsageWindow)? {
+    if let preferredKind,
+      let plan = plans.first(where: { $0.kind == preferredKind }),
+      let window = plan.mainWindows.max(by: { $0.used < $1.used })
+    {
+      return (plan, window)
+    }
+    return plans.compactMap { plan in
+      plan.mainWindows.max(by: { $0.used < $1.used }).map { (plan, $0) }
+    }
+    .max { $0.1.used < $1.1.used }
+  }
 }
 
 /// The used parts of the plan in the navigation bar of a chat, for example "5h 42% · 7d 18%".
@@ -136,30 +153,32 @@ extension AgentKind {
   }
 }
 
-/// The highest-used main window across all plans, sized for a navigation bar.
+/// The open agent's plan usage when available, else the fullest main window across all plans,
+/// sized for a navigation bar.
 struct PlanUsageToolbarButton: View {
   let plans: [PlanUsage]
+  var preferredKind: AgentKind? = nil
   let onOpen: () -> Void
 
   var body: some View {
-    if let window = highlightedWindow {
+    if let highlighted = PlanUsage.highlighted(in: plans, preferring: preferredKind) {
       Button(action: onOpen) {
-        UsageFigure(window: window)
-          .font(.caption)
-          .monospacedDigit()
-          .lineLimit(1)
-          .fixedSize()
+        HStack(spacing: 4) {
+          AgentKindMark(kind: highlighted.plan.kind, size: 11)
+            .accessibilityHidden(true)
+          UsageFigure(window: highlighted.window)
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .lineLimit(1)
+        .fixedSize()
       }
       // A navigation bar does not grow with the text.
       .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-      .accessibilityLabel("Plan usage")
-      .accessibilityValue(Text(verbatim: window.spokenValue))
+      .accessibilityLabel("\(highlighted.plan.kind.displayName) plan usage")
+      .accessibilityValue(Text(verbatim: highlighted.window.spokenValue))
       .accessibilityHint("Opens plan usage details")
     }
-  }
-
-  private var highlightedWindow: UsageWindow? {
-    plans.flatMap(\.mainWindows).max { $0.used < $1.used }
   }
 }
 
