@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sync"
 )
 
 const (
@@ -27,12 +28,49 @@ func logToFile(path string) error {
 		// Keep in sync with logFile in MenuBarModel.swift.
 		path = filepath.Join(home, "Library", "Logs", "Rekku", "server.log")
 	}
-	f, err := openLog(path)
+	w, err := newRotatingLog(path)
 	if err != nil {
 		return err
 	}
-	log.SetOutput(f)
-	return debug.SetCrashOutput(f, debug.CrashOptions{})
+	log.SetOutput(w)
+	return debug.SetCrashOutput(w.file, debug.CrashOptions{})
+}
+
+// rotatingLog is a log file that moves to path.1 when it is large. It is safe
+// for concurrent use.
+type rotatingLog struct {
+	path string
+	mu   sync.Mutex
+	file *os.File
+}
+
+func newRotatingLog(path string) (*rotatingLog, error) {
+	f, err := openLog(path)
+	if err != nil {
+		return nil, err
+	}
+	return &rotatingLog{path: path, file: f}, nil
+}
+
+func (w *rotatingLog) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if info, err := w.file.Stat(); err == nil && info.Size() > maxLogSize {
+		w.rotateLocked()
+	}
+	return w.file.Write(p)
+}
+
+// rotateLocked keeps the current file if it cannot open a new one. It cannot
+// log the error, because the log would call Write again.
+func (w *rotatingLog) rotateLocked() {
+	f, err := openLog(w.path)
+	if err != nil {
+		return
+	}
+	_ = debug.SetCrashOutput(f, debug.CrashOptions{})
+	w.file.Close()
+	w.file = f
 }
 
 // openLog opens the log file at path for appending. It first moves a large one
