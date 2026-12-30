@@ -91,24 +91,23 @@ final class MenuBarModel {
   }
 
   #if DEBUG
-    init(
-      client: any ControlClientProtocol,
-      launchAgent: any LaunchAgentControlling,
-      serverStatus: ServerStatus?,
-      awake: AwakeStatus?,
-      devices: [PairedDevice],
-      pairCode: PairCode? = nil,
-      stateDirectory: URL = UnixControlClient.defaultStateDirectory()
+    /// For previews. The samples are there from the start, because a preview can show only the
+    /// first frame.
+    convenience init(
+      sample serverStatus: ServerStatus?,
+      agentState: LaunchAgentState = .enabled,
+      pairCode: PairCode? = nil
     ) {
-      self.client = client
-      self.launchAgent = launchAgent
-      self.stateDirectory = stateDirectory
-      self.defaults = .standard
+      self.init(
+        client: MockControlClient(serverStatus: serverStatus),
+        launchAgent: MockLaunchAgent(status: agentState)
+      )
       self.serverStatus = serverStatus
-      self.awake = awake
-      self.devices = devices
       self.pairCode = pairCode
-      self.agentState = launchAgent.status
+      if isServerRunning {
+        awake = .sample
+        devices = PairedDevice.samples
+      }
     }
   #endif
 

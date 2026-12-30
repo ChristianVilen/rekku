@@ -229,26 +229,14 @@ private struct KeepAwakeSectionView: View {
       let scheduleDates = manualUntil > now ? [now, manualUntil] : [manualUntil]
       TimelineView(.explicit(scheduleDates)) { context in
         let activeManualUntil = manualUntil > context.date ? manualUntil : nil
-        sectionContent(
-          now: context.date,
-          activeAgents: awake?.activeAgents ?? 0,
-          manualUntil: activeManualUntil
-        )
+        sectionContent(now: context.date, manualUntil: activeManualUntil)
       }
     } else {
-      sectionContent(
-        now: Date(),
-        activeAgents: awake?.activeAgents ?? 0,
-        manualUntil: nil
-      )
+      sectionContent(now: Date(), manualUntil: nil)
     }
   }
 
-  private func sectionContent(
-    now: Date,
-    activeAgents: Int,
-    manualUntil: Date?
-  ) -> some View {
+  private func sectionContent(now: Date, manualUntil: Date?) -> some View {
     let isAwake = manualUntil != nil
 
     return VStack(alignment: .leading, spacing: 8) {
@@ -474,113 +462,22 @@ private struct MenuBarFooterView: View {
 
 #if DEBUG
   #Preview("Running") {
-    let client = MockControlClient()
-    let model = MenuBarModel(
-      client: client,
-      launchAgent: MockLaunchAgent(status: .enabled),
-      serverStatus: ServerStatus(
-        version: "0.1.0",
-        pid: 48210,
-        started: Date().addingTimeInterval(-3600 * 3),
-        host: "rekku.tail1234.ts.net",
-        owner: "christian@example.com",
-        devices: 2
-      ),
-      awake: AwakeStatus(
-        active: true,
-        activeAgents: 2,
-        manualUntil: Date().addingTimeInterval(3600)
-      ),
-      devices: [
-        PairedDevice(
-          id: "dev_iphone16",
-          name: "Christian's iPhone",
-          pairedAt: Date().addingTimeInterval(-86400 * 5),
-          lastSeen: Date().addingTimeInterval(-180)
-        ),
-        PairedDevice(
-          id: "dev_ipadpro",
-          name: "iPad Pro",
-          pairedAt: Date().addingTimeInterval(-86400 * 12),
-          lastSeen: nil
-        ),
-      ]
-    )
-    MenuBarContentView(model: model)
+    MenuBarContentView(model: MenuBarModel(sample: .sample))
   }
 
   #Preview("Pairing QR") {
-    let client = MockControlClient()
-    let model = MenuBarModel(
-      client: client,
-      launchAgent: MockLaunchAgent(status: .enabled),
-      serverStatus: ServerStatus(
-        version: "0.1.0",
-        pid: 48210,
-        started: Date().addingTimeInterval(-3600),
-        host: "rekku.tail1234.ts.net",
-        owner: "christian@example.com",
-        devices: 1
-      ),
-      awake: AwakeStatus(active: false, activeAgents: 0, manualUntil: nil),
-      devices: [
-        PairedDevice(
-          id: "dev_iphone16",
-          name: "Christian's iPhone",
-          pairedAt: Date().addingTimeInterval(-86400 * 2),
-          lastSeen: Date().addingTimeInterval(-60)
-        )
-      ],
-      pairCode: PairCode(
-        code: "K7M2P9QX",
-        expires: Date().addingTimeInterval(280),
-        url: "rekku://pair?host=rekku.tail1234.ts.net&code=K7M2P9QX"
-      )
-    )
-    MenuBarContentView(model: model)
+    MenuBarContentView(model: MenuBarModel(sample: .sample, pairCode: .sample))
   }
 
   #Preview("Sign in") {
-    let status = ServerStatus(
-      version: "0.1.0",
-      pid: 48210,
-      started: Date(),
-      host: "",
-      owner: "",
-      devices: 0,
-      state: "starting",
-      signInURL: URL(string: "https://login.tailscale.com/a/example")
-    )
-    let model = MenuBarModel(
-      client: MockControlClient(serverStatus: status),
-      launchAgent: MockLaunchAgent(status: .enabled),
-      serverStatus: status,
-      awake: nil,
-      devices: []
-    )
-    MenuBarContentView(model: model)
+    MenuBarContentView(model: MenuBarModel(sample: .signInSample))
   }
 
   #Preview("Not responding") {
-    let model = MenuBarModel(
-      client: MockControlClient(serverStatus: nil),
-      launchAgent: MockLaunchAgent(status: .enabled),
-      serverStatus: nil,
-      awake: nil,
-      devices: []
-    )
-    MenuBarContentView(model: model)
+    MenuBarContentView(model: MenuBarModel(sample: nil))
   }
 
   #Preview("Stopped") {
-    let client = MockControlClient(serverStatus: nil)
-    let model = MenuBarModel(
-      client: client,
-      launchAgent: MockLaunchAgent(status: .notRegistered),
-      serverStatus: nil,
-      awake: nil,
-      devices: []
-    )
-    MenuBarContentView(model: model)
+    MenuBarContentView(model: MenuBarModel(sample: nil, agentState: .notRegistered))
   }
 #endif

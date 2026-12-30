@@ -4,10 +4,8 @@ import Foundation
 struct ServerStatus: Decodable, Equatable, Sendable {
   let version: String
   let pid: Int
-  let started: Date
   let host: String
   let owner: String
-  let devices: Int
   var chasm: String?
   var chasmMessage: String?
   /// `running`, or `starting` while the server waits for Tailscale. An older server sends none.
@@ -32,7 +30,6 @@ struct PairedDevice: Decodable, Equatable, Identifiable, Sendable {
 
 struct AwakeStatus: Decodable, Equatable, Sendable {
   let active: Bool
-  let activeAgents: Int
   let manualUntil: Date?
 }
 
@@ -320,97 +317,3 @@ private struct DeviceListResponse: Decodable, Sendable {
 }
 
 private struct EmptyResponse: Decodable, Sendable {}
-
-#if DEBUG
-  actor MockControlClient: ControlClientProtocol {
-    var serverStatus: ServerStatus?
-    var awake: AwakeStatus
-    var pairedDevices: [PairedDevice]
-    var nextPairCode: PairCode
-
-    init(
-      serverStatus: ServerStatus? = ServerStatus(
-        version: "0.1.0",
-        pid: 48210,
-        started: Date().addingTimeInterval(-3600 * 3),
-        host: "rekku.tail1234.ts.net",
-        owner: "christian@example.com",
-        devices: 2
-      ),
-      awake: AwakeStatus = AwakeStatus(
-        active: true,
-        activeAgents: 2,
-        manualUntil: Date().addingTimeInterval(3600)
-      ),
-      pairedDevices: [PairedDevice] = [
-        PairedDevice(
-          id: "dev_iphone16",
-          name: "Christian's iPhone",
-          pairedAt: Date().addingTimeInterval(-86400 * 5),
-          lastSeen: Date().addingTimeInterval(-180)
-        ),
-        PairedDevice(
-          id: "dev_ipadpro",
-          name: "iPad Pro",
-          pairedAt: Date().addingTimeInterval(-86400 * 12),
-          lastSeen: nil
-        ),
-      ],
-      nextPairCode: PairCode = PairCode(
-        code: "K7M2P9QX",
-        expires: Date().addingTimeInterval(280),
-        url: "rekku://pair?host=rekku.tail1234.ts.net&code=K7M2P9QX"
-      )
-    ) {
-      self.serverStatus = serverStatus
-      self.awake = awake
-      self.pairedDevices = pairedDevices
-      self.nextPairCode = nextPairCode
-    }
-
-    func status() async throws -> ServerStatus {
-      guard let serverStatus else { throw ControlError.notRunning }
-      return serverStatus
-    }
-
-    func pair() async throws -> PairCode {
-      guard serverStatus != nil else { throw ControlError.notRunning }
-      return nextPairCode
-    }
-
-    func devices() async throws -> [PairedDevice] {
-      guard serverStatus != nil else { throw ControlError.notRunning }
-      return pairedDevices
-    }
-
-    func removeDevice(id: String) async throws {
-      guard serverStatus != nil else { throw ControlError.notRunning }
-      pairedDevices.removeAll { $0.id == id }
-    }
-
-    func awakeStatus() async throws -> AwakeStatus {
-      guard serverStatus != nil else { throw ControlError.notRunning }
-      return awake
-    }
-
-    func setAwake(seconds: Int) async throws -> AwakeStatus {
-      guard serverStatus != nil else { throw ControlError.notRunning }
-      awake = AwakeStatus(
-        active: true,
-        activeAgents: awake.activeAgents,
-        manualUntil: Date().addingTimeInterval(TimeInterval(seconds))
-      )
-      return awake
-    }
-
-    func awakeOff() async throws -> AwakeStatus {
-      guard serverStatus != nil else { throw ControlError.notRunning }
-      awake = AwakeStatus(
-        active: false,
-        activeAgents: awake.activeAgents,
-        manualUntil: nil
-      )
-      return awake
-    }
-  }
-#endif

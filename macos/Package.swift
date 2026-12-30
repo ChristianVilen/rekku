@@ -14,7 +14,9 @@ let package = Package(
         "Assets.xcassets", "LaunchAgents", "MenuBarContentView.swift", "QRCodeView.swift",
         "RekkuMacApp.swift",
       ],
-      sources: ["ControlClient.swift", "LaunchAgentController.swift", "MenuBarModel.swift"]
+      sources: [
+        "ControlClient.swift", "Debug", "LaunchAgentController.swift", "MenuBarModel.swift",
+      ]
     ),
     .testTarget(name: "RekkuMenuTests", dependencies: ["RekkuMenu"]),
   ],
