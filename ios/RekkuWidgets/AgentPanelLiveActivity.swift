@@ -3,9 +3,7 @@ import RekkuProtocol
 import SwiftUI
 import WidgetKit
 
-/// The Live Activity panel for all agents, on the lock screen and in the Dynamic Island. A tap on
-/// a row opens that agent's chat. A tap on another part opens the agent that has waited longest,
-/// or the agent list when no agent waits.
+/// The Live Activity panel for all agents, on the lock screen and in the Dynamic Island.
 struct AgentPanelLiveActivity: Widget {
   var body: some WidgetConfiguration {
     ActivityConfiguration(for: AgentPanelAttributes.self) { context in

@@ -8,8 +8,10 @@ private let logger = Logger(
   subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "liveActivity")
 
 /// Keeps the push-to-start token of the Live Activity panel and calls `onConfigChanged` when the
-/// token, user toggle, or system permission changes. The server starts and updates the panel; the
-/// app only registers. An iPad shows no panel, so on iPad this sends nothing.
+/// token, the setting, the permission of iOS, or the panel on the phone changes. The server starts
+/// and updates the panel. The app ends it when the owner turns it off or unpairs, and shows the
+/// owner's answer to a request in it (`AgentPanels`). An iPad shows no panel, so on iPad this sends
+/// nothing.
 @MainActor
 @Observable
 final class LiveActivityManager {
@@ -63,7 +65,6 @@ final class LiveActivityManager {
   /// Whether a panel is on this phone.
   var panelShown: Bool { !shownPanels.isEmpty }
 
-  /// `true` when the device supports Live Activities and both the user and iOS allow them.
   var enabled: Bool {
     isSupported && userEnabled && systemEnabled
   }

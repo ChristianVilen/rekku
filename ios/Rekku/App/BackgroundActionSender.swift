@@ -41,8 +41,8 @@ struct BackgroundActionRequest: Sendable {
   }
 }
 
-/// Sends an action over HTTP while the app is in the background and has no socket.
-/// `ActionOutbox` does the same over the socket of the open app.
+/// Sends an action over HTTP, because an app in the background has no socket. `ActionOutbox` sends
+/// the actions of the open app over its socket.
 @MainActor
 final class BackgroundActionSender {
   /// iOS gives about 30 seconds. The rest is for the panel and the notification.

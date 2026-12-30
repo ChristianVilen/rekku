@@ -262,7 +262,8 @@ final class PushManager {
   }
 }
 
-/// Handles APNs token callbacks, notification taps (via `PushManager`), and background notification actions (via `LiveServices`).
+/// Gives APNs tokens and notification taps to `PushManager`, and notification actions to
+/// `LiveServices`.
 @MainActor
 final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
   private weak var push: PushManager?

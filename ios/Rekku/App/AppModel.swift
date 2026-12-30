@@ -14,7 +14,8 @@ enum PairingState: Equatable {
 }
 
 /// The paired Mac, the pairing flow, and the connection to the Mac. It connects while the app is
-/// active and connects again when the network changes.
+/// active, and connects again when the network changes. The connection stays for a short time in the
+/// background.
 @MainActor
 @Observable
 final class AppModel {

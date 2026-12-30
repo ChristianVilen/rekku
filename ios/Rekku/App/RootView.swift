@@ -187,8 +187,7 @@ private struct ConnectedRootView: View {
     }
   }
 
-  /// Opens **New agent** for `project` (unless a start is already sending), or reopens it with
-  /// the project already in `newAgent` when `project` is `nil`.
+  /// Opens **New agent**. A `project` becomes the chosen one, except while a start is on its way.
   private func openNewAgent(in project: ProjectID?) {
     if let project { newAgent.chooseProject(project) }
     showsNewAgent = true

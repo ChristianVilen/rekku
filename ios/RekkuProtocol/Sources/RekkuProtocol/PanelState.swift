@@ -46,7 +46,8 @@ public enum PanelAnswer: String, Codable, Hashable, Sendable {
 public struct PanelRow: Codable, Hashable, Sendable {
   public var agent: AgentID
   public var project: String
-  /// The git branch, or the worktree name when the agent has no branch.
+  /// The git branch, or the worktree name when the agent has no branch. `Automation` for an
+  /// automation without a branch.
   public var branch: String
   public var status: AgentStatus
   public var reason: AgentReason?
@@ -62,7 +63,7 @@ public struct PanelRow: Codable, Hashable, Sendable {
   public var subagents: Int?
   /// Set only on approval rows.
   public var request: RequestID?
-  /// Shown only when the device is unlocked (`.privacySensitive()`).
+  /// The view marks it `.privacySensitive()`, so iOS can hide it.
   public var requestSummary: String?
   /// Only on this phone. The server never sends it.
   public var answer: PanelAnswer?

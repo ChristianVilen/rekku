@@ -41,7 +41,7 @@ public struct Profile: Codable, Hashable, Sendable {
   }
 }
 
-/// When a rate-limited agent resets and whether it continues on its own.
+/// When the usage limit of an agent ends, and if the agent then continues on its own.
 public struct UsageLimit: Codable, Equatable, Sendable {
   public var resetsAt: Int?
   @OmittedWhenFalse public var continues: Bool
@@ -51,7 +51,6 @@ public struct UsageLimit: Codable, Equatable, Sendable {
     self.continues = continues
   }
 
-  /// `resetsAt` as a `Date`.
   public var resetsAtDate: Date? {
     resetsAt.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }
@@ -74,7 +73,6 @@ public struct UsageWindow: Codable, Equatable, Sendable {
     self.group = group
   }
 
-  /// `ends` as a `Date`.
   public var endsDate: Date { Date(timeIntervalSince1970: TimeInterval(ends)) }
 }
 
@@ -91,7 +89,6 @@ public struct PlanUsage: Codable, Equatable, Sendable {
     self.windows = windows
   }
 
-  /// `at` as a `Date`.
   public var atDate: Date { Date(timeIntervalSince1970: TimeInterval(at)) }
 }
 
@@ -114,7 +111,6 @@ public struct Awake: Codable, Equatable, Sendable {
     self.manualUntil = manualUntil
   }
 
-  /// `manualUntil` as a `Date`.
   public var manualUntilDate: Date? {
     manualUntil.map { Date(timeIntervalSince1970: TimeInterval($0)) }
   }

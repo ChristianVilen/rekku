@@ -1,6 +1,7 @@
 import Foundation
 
-/// Monotonic clock anchored at app launch for timing logs.
+/// The time since the app launch, for logs. A `static let` gets its value at its first use, so
+/// `RekkuApp` must read `launch` at the start.
 enum LaunchClock {
   static let launch = ContinuousClock.now
 
