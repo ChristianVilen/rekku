@@ -2,7 +2,6 @@ import RekkuProtocol
 import SwiftUI
 import UIKit
 
-/// The paired Mac, keep-awake controls, notification settings, and the way to unpair.
 struct SettingsSheet: View {
   let host: PairedHost
   let hostname: String?
@@ -10,7 +9,7 @@ struct SettingsSheet: View {
   let isConnected: Bool
   let awake: Awake?
   let push: PushManager
-  var liveActivity: LiveActivityManager = .memory()
+  let liveActivity: LiveActivityManager
   let onSetAwake: (Int) -> Void
   let onUnpair: () -> Void
   var tailnet: Tailnet? = nil
@@ -249,6 +248,7 @@ private struct TailscaleSettingsSection: View {
       isConnected: false,
       awake: nil,
       push: .memory(authorizationStatus: .notDetermined),
+      liveActivity: .memory(),
       onSetAwake: { _ in },
       onUnpair: {},
       tailnet: Tailnet(hostname: "rekku-iphone"),
@@ -262,6 +262,7 @@ private struct TailscaleSettingsSection: View {
       isConnected: true,
       awake: Awake(active: false, activeAgents: 0),
       push: .memory(authorizationStatus: .notDetermined),
+      liveActivity: .memory(),
       onSetAwake: { _ in },
       onUnpair: {})
   }
