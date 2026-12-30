@@ -20,8 +20,13 @@ struct SendButton: View {
         }
         .accessibilityLabel("Send prompt")
       case .edit:
-        Button("Save") { onSend(.steer) }
-          .accessibilityLabel("Save the queued prompt")
+        Button {
+          onSend(.steer)
+        } label: {
+          Text("Save")
+            .fixedSize()
+        }
+        .accessibilityLabel("Save the queued prompt")
       case .ownAnswer:
         Button {
           onSend(.steer)

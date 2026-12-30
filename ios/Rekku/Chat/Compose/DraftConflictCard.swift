@@ -23,6 +23,7 @@ struct DraftConflictCard: View {
       Label {
         Text(isEdit ? "The prompt also changed on the Mac" : "The draft also changed on the Mac")
           .fontWeight(.semibold)
+          .fixedSize(horizontal: false, vertical: true)
       } icon: {
         Image(systemName: "exclamationmark.triangle.fill")
           .foregroundStyle(Theme.waiting)

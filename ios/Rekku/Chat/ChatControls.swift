@@ -20,6 +20,7 @@ struct ChatControls: View {
   let onInterrupt: () -> Void
   let onSelect: (AgentID) -> Void
 
+  @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @State private var editDraftTrigger = 0
   @State private var showsQuickPrompts = false
   @State private var showsSkillPicker = false
@@ -37,9 +38,11 @@ struct ChatControls: View {
     // These bring cards above the box, so the other ones must be smaller.
     let needsSpace =
       request != nil || isEditing || current.conflict != nil || compose.notice != nil
-    // With the keyboard, a small part of the queue has no space next to an edit or a conflict.
+    // With the keyboard, a small part of the queue has no space next to an edit or a conflict. With
+    // large text, a conflict needs all of it.
     let hidesPendingCards =
       (isEditing || current.conflict != nil) && availableHeight < 450
+      || current.conflict != nil && dynamicTypeSize.isAccessibilitySize
     let meaning = ComposeMeaning(request: request, isEditing: isEditing)
     // The dictation can still write into the content that was in the box before.
     let canSend =
