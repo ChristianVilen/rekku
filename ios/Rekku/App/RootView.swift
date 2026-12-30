@@ -348,6 +348,7 @@ private struct ConnectedRootView: View {
                 actions: actions,
                 drafts: drafts,
                 otherVisibleAgent: showsSecondary ? secondaryAgent : nil,
+                showsUsage: !isSidebarOpen,
                 onSelect: { show($0) },
                 onOpenPreview: { openPreview = $0 },
                 onOpenChanges: { openChanges = ChangesTarget(agent: $0) },
@@ -400,6 +401,8 @@ private struct ConnectedRootView: View {
                 drafts: drafts,
                 otherVisibleAgent: openAgent,
                 showsWaitingToast: false,
+                // The first chat shows the limits of its own plan.
+                showsUsage: !isSidebarOpen && kind(of: secondaryAgent) != kind(of: openAgent),
                 onSelect: { agent in
                   if agent != openAgent { self.secondaryAgent = agent }
                 },
@@ -416,6 +419,10 @@ private struct ConnectedRootView: View {
         .onChange(of: canSplit, initial: true) { _, canSplit in self.canSplit = canSplit }
       }
     }
+  }
+
+  private func kind(of agent: AgentID?) -> AgentKind? {
+    agent.flatMap { connection.agent(for: $0)?.kind }
   }
 
   private func openSecondaryChat(_ agent: AgentID) {

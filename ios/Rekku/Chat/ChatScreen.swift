@@ -14,6 +14,8 @@ struct ChatScreen: View {
   let actions: ActionOutbox
   let visibleAgents: Set<AgentID>
   let showsWaitingToast: Bool
+  /// `false` when the limits of the plan already show beside this chat.
+  let showsUsage: Bool
   let onSelect: (AgentID) -> Void
   let onOpenPreview: (PreviewTarget) -> Void
   let onOpenChanges: (AgentID) -> Void
@@ -49,6 +51,7 @@ struct ChatScreen: View {
     drafts: DraftStore,
     otherVisibleAgent: AgentID? = nil,
     showsWaitingToast: Bool = true,
+    showsUsage: Bool = true,
     onSelect: @escaping (AgentID) -> Void,
     onOpenPreview: @escaping (PreviewTarget) -> Void = { _ in },
     onOpenChanges: @escaping (AgentID) -> Void = { _ in },
@@ -64,6 +67,7 @@ struct ChatScreen: View {
     self.actions = actions
     visibleAgents = Set([agent, otherVisibleAgent].compactMap(\.self))
     self.showsWaitingToast = showsWaitingToast
+    self.showsUsage = showsUsage
     self.onSelect = onSelect
     self.onOpenPreview = onOpenPreview
     self.onOpenChanges = onOpenChanges
@@ -210,7 +214,7 @@ struct ChatScreen: View {
           .disabled(chat.problem != nil)
       }
     }
-    if let agent, let usage = connection.usage(of: agent.kind), hasRoomForUsage {
+    if showsUsage, hasRoomForUsage, let agent, let usage = connection.usage(of: agent.kind) {
       ToolbarItem(placement: .topBarTrailing) {
         UsageSummary(plan: usage) { showsSettings = true }
           .disabled(chat.problem != nil)
