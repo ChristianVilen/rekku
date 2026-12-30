@@ -2,6 +2,7 @@ package chasm
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -230,6 +231,76 @@ func TestAutomationsEdgeCases(t *testing.T) {
 			t.Errorf("long finding summary = %q, want %q", got[3].Summary, want)
 		}
 	})
+}
+
+func TestAutomationFailureSeenAndID(t *testing.T) {
+	automation := func(fields string) string {
+		return `{"Automation":{"id":"a1","name":"Nightly","project":"p1","harness":"Claude","created_ms":1000,` + fields + `}}`
+	}
+	run := func(id string, ended int, seen bool) string {
+		return fmt.Sprintf(`{"id":%q,"begun_ms":%d,"ended_ms":%d,"outcome":{"Failed":{"code":"spawn","message":"no binary"}},"seen":%v}`, id, ended-500, ended, seen)
+	}
+	failing := func(since int, seen bool, run string) string {
+		return fmt.Sprintf(`"failing":{"code":"spawn","since_ms":%d,"times":2,"seen":%v,"run":%s}`, since, seen, run)
+	}
+	for _, tt := range []struct {
+		name, fields string
+		seen         bool
+		id           string
+	}{
+		{"first run", failing(5000, false, run("r1", 5000, false)), false, "a1:5000"},
+		{"next run with the same failure", failing(5000, false, run("r2", 9000, false)), false, "a1:5000"},
+		{"owner opened an earlier run of the failure", failing(5000, true, run("r2", 9000, false)), true, "a1:5000"},
+		{"owner opened this run", failing(5000, false, run("r2", 9000, true)), true, "a1:5000"},
+		{"another failure", failing(12000, false, run("r3", 12000, false)), false, "a1:12000"},
+		{"no failing, so the end of the run counts", `"latest":` + run("r1", 5000, false), false, "a1:5000"},
+		{"folder is gone before a run", `"paused":{"FolderGone":{"path":"/p1"}}`, false, "a1:1000"},
+	} {
+		got := indexOf(t, automation(tt.fields)).automationsList()
+		if len(got) != 1 || got[0].Kind != protocol.AutomationFailed || got[0].Seen != tt.seen || got[0].FailureID != tt.id {
+			t.Errorf("%s: %+v, want seen %v and failure %s", tt.name, got, tt.seen, tt.id)
+		}
+	}
+
+	finding := indexOf(t, automation(`"latest":{"id":"r1","begun_ms":1500,"ended_ms":2000,"outcome":{"Reported":{"kind":"Attention","text":"Look"}}}`)).automationsList()
+	if len(finding) != 1 || finding[0].FailureID != "" {
+		t.Errorf("finding = %+v, want no failure", finding)
+	}
+}
+
+func TestMutedProject(t *testing.T) {
+	var agents []protocol.Agent
+	var runs []protocol.AutomationRun
+	c := New(Config{
+		OnAgents:      func(list []protocol.Agent) { agents = list },
+		OnAutomations: func(list []protocol.AutomationRun) { runs = list },
+	})
+	c.subs[exampleIndex] = &subscription{apply: c.index.apply}
+	index := func(msg string) {
+		c.handle(fmt.Appendf(nil, `{"Topic":{"id":%d,"msg":%s}}`, exampleIndex, msg))
+	}
+	want := func(when string, muted bool) {
+		t.Helper()
+		if len(agents) != 1 || agents[0].Muted != muted {
+			t.Errorf("%s: agents = %+v, want muted %v", when, agents, muted)
+		}
+		if len(runs) != 1 || runs[0].Muted != muted || runs[0].Chat == nil || runs[0].Chat.Muted != muted {
+			t.Errorf("%s: automations = %+v, want muted %v", when, runs, muted)
+		}
+	}
+
+	// The chat of the run has no project of its own.
+	index(`{"Snapshot":{"body":{"Index":{"rows":[
+		{"Project":{"id":"p1","name":"rekku","root":"/p1"}},
+		{"Session":{"id":"s1","harness":"Claude","cwd":"/p1","project":"p1","status":{"Working":{}}}},
+		{"Session":{"id":"s2","harness":"Claude","cwd":"/x","role":{"AutomationRun":{}},"run_of":{"automation":"a1","run":"r1"},"status":{"Working":{}}}},
+		{"Automation":{"id":"a1","name":"Nightly","project":"p1","harness":"Claude","created_ms":1000,"latest":{"id":"r1","begun_ms":1500,"session":"s2"}}}
+	]}}}}`)
+	want("at first", false)
+	index(`{"Delta":{"ops":[{"Upsert":{"Project":{"id":"p1","name":"rekku","root":"/p1","muted":true}}}]}}`)
+	want("after the owner muted the project", true)
+	index(`{"Delta":{"ops":[{"Upsert":{"Project":{"id":"p1","name":"rekku","root":"/p1"}}}]}}`)
+	want("after the owner ended that", false)
 }
 
 func TestClientAutomationsAndMarkSeen(t *testing.T) {

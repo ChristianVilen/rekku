@@ -110,6 +110,7 @@ type project struct {
 	Root         string `json:"root"`
 	CommonGitDir string `json:"common_git_dir"`
 	LastHarness  string `json:"last_harness"`
+	Muted        bool   `json:"muted"`
 	// Former are the worktrees that are gone.
 	Former []struct {
 		Path     string   `json:"path"`
@@ -410,6 +411,7 @@ func (x *index) agent(s session, c *card) protocol.Agent {
 		Main:        w.Main,
 		Added:       w.Diff.Added,
 		Deleted:     w.Diff.Deleted,
+		Muted:       x.projects[c.key.Project].Muted,
 	}
 	if c.known {
 		a.ProjectID = c.project

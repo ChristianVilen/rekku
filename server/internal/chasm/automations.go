@@ -32,6 +32,8 @@ type automationFailing struct {
 	SinceMs int64             `json:"since_ms"`
 	Run     *automationRunRow `json:"run"`
 	Times   int               `json:"times"`
+	// Seen means that the owner opened a run of this failure.
+	Seen bool `json:"seen"`
 }
 
 type automationRunRow struct {
@@ -201,6 +203,7 @@ type autoRowCtx struct {
 	harnessKnown bool
 	projName     string
 	projID       string
+	muted        bool
 	profile      *protocol.Profile
 }
 
@@ -256,6 +259,7 @@ func (b *automationBuilder) addRow(row automationRow) {
 		harnessKnown: harnessKnown,
 		projName:     proj.displayName(),
 		projID:       projID,
+		muted:        proj.Muted,
 		profile:      b.x.profileOf(cmp.Or(row.Profile, proj.Profile)),
 	}
 	liveChats := rc.collectLiveChats()
@@ -282,6 +286,7 @@ func (rc *autoRowCtx) buildChat(s session) *protocol.Agent {
 	if a.Profile == nil {
 		a.Profile = rc.profile
 	}
+	a.Muted = a.Muted || rc.muted
 	return &a
 }
 
@@ -318,6 +323,7 @@ func (rc *autoRowCtx) makeRun(runID string, kind protocol.AutomationState, summa
 		At:         optionalSeconds(atMs),
 		Seen:       seen,
 		Chat:       chat,
+		Muted:      rc.muted,
 	}
 }
 
@@ -393,11 +399,20 @@ func (rc *autoRowCtx) addFailed() {
 	default:
 		atMs = rc.row.CreatedMs
 	}
+	// Chasm's since_ms is the end of the first failed run, so atMs gives the
+	// same ID while there is only one.
+	sinceMs := atMs
+	if rc.row.Failing != nil {
+		seen = seen || rc.row.Failing.Seen
+		sinceMs = cmp.Or(rc.row.Failing.SinceMs, atMs)
+	}
 	summary, detail := failureSummary(rc.row, fr, gone)
 	if chat != nil {
 		detail = ""
 	}
-	rc.b.add(rc.makeRun(runID, protocol.AutomationFailed, summary, detail, atMs, seen, chat))
+	run := rc.makeRun(runID, protocol.AutomationFailed, summary, detail, atMs, seen, chat)
+	run.FailureID = fmt.Sprintf("%s:%d", rc.row.ID, sinceMs)
+	rc.b.add(run)
 }
 
 func (rc *autoRowCtx) addWorking(liveChats []liveAutomationChat) {
