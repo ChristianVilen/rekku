@@ -51,6 +51,14 @@ import Testing
     #expect(SearchWords("").areAll(in: []))
   }
 
+  @Test func `A query ends before the character that does not fit in 1 KiB`() {
+    let full = String(repeating: "a", count: 1024)
+    #expect(SearchWords.limitedQuery(full) == full)
+    #expect(SearchWords.limitedQuery(full + "b") == full)
+    #expect(SearchWords.limitedQuery(full.dropLast() + "äb") == full.dropLast())
+    #expect(SearchWords.limitedQuery("") == "")
+  }
+
   @Test func `The matches of the words have UTF-8 offsets`() {
     let text = "Päron and paron"
     let matches = SearchWords("paron and").matches(in: text)

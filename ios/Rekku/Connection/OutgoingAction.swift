@@ -8,12 +8,13 @@ enum OutgoingAction: Equatable, Sendable {
   case newAgent(NewAgentRequest)
   case setup(SetupAction)
   case markAutomationSeen(run: AutomationRunID)
+  case openPastChat(PastChatAction)
 
   /// The agent in whose chat the action belongs.
   var agent: AgentID? {
     switch self {
     case .agent(let agent, _): agent
-    case .newAgent, .markAutomationSeen: nil
+    case .newAgent, .markAutomationSeen, .openPastChat: nil
     case .setup(let action): action.agent
     }
   }
@@ -30,11 +31,17 @@ enum OutgoingAction: Equatable, Sendable {
     case .agent(_, let content): content.isListAction
     case .newAgent, .markAutomationSeen: false
     case .setup(let action): action.agent == nil
+    case .openPastChat: true
     }
   }
 
   var isUnarchive: Bool {
     if case .agent(_, .unarchive) = self { true } else { false }
+  }
+
+  /// The past chat that the action opens.
+  var pastChat: PastChatID? {
+    if case .openPastChat(let action) = self { action.chat } else { nil }
   }
 
   /// The title of what is not in the list as an agent.
@@ -44,6 +51,7 @@ enum OutgoingAction: Equatable, Sendable {
     case .newAgent(let request): request.projectName
     case .setup(let action): action.title
     case .markAutomationSeen: nil
+    case .openPastChat(let action): action.title
     }
   }
 
@@ -56,6 +64,8 @@ enum OutgoingAction: Equatable, Sendable {
       action.setup == otherAction.setup
     case (.markAutomationSeen(let run), .markAutomationSeen(let otherRun)):
       run == otherRun
+    case (.openPastChat(let action), .openPastChat(let otherAction)):
+      action.chat == otherAction.chat
     default: false
     }
   }
@@ -65,7 +75,7 @@ enum OutgoingAction: Equatable, Sendable {
     switch self {
     case .agent(_, let content): content.ownContent
     case .newAgent(let request): request.prompt
-    case .setup, .markAutomationSeen: nil
+    case .setup, .markAutomationSeen, .openPastChat: nil
     }
   }
 
@@ -75,6 +85,7 @@ enum OutgoingAction: Equatable, Sendable {
     case .agent(_, let content): content.canTryAgain
     // The card of the setup has the button, and it knows the attempt that runs now.
     case .newAgent, .setup, .markAutomationSeen: false
+    case .openPastChat: true
     }
   }
 
@@ -85,6 +96,7 @@ enum OutgoingAction: Equatable, Sendable {
     case .newAgent: String(localized: "New agent")
     case .setup(let action): action.summary
     case .markAutomationSeen: String(localized: "Mark as read")
+    case .openPastChat(let action): action.operation.name
     }
   }
 
@@ -99,8 +111,36 @@ enum OutgoingAction: Equatable, Sendable {
           operation: change.operation))
     case .markAutomationSeen(let run):
       .markAutomationSeen(MarkAutomationSeen(id: id, action: action, run: run))
+    case .openPastChat(let open):
+      switch open.operation {
+      case .restore(let agent): .restoreChat(RestoreChat(id: id, action: action, agent: agent))
+      case .continueChat:
+        .continueChat(ContinueChat(id: id, action: action, chat: open.chat))
+      }
     }
   }
+}
+
+/// Makes a chat that a search found live again.
+struct PastChatAction: Equatable, Sendable {
+  enum Operation: Equatable, Sendable {
+    /// Brings an archived agent back to the list.
+    case restore(AgentID)
+    /// Starts a new agent with a chat of the history.
+    case continueChat
+
+    var name: String {
+      switch self {
+      case .restore: String(localized: "Restore")
+      case .continueChat: String(localized: "Continue")
+      }
+    }
+  }
+
+  let chat: PastChatID
+  /// Only for the texts of the app.
+  let title: String
+  let operation: Operation
 }
 
 /// One tap of the owner. `ActionOutbox` and `BackgroundActionSender` can send it again and again,

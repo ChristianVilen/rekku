@@ -73,6 +73,8 @@ final class ActionOutbox {
   @ObservationIgnored private var lastInOrder: [AgentID: ActionID] = [:]
   /// The last change of each setup that did not fail.
   @ObservationIgnored private var lastChanges: [SetupID: SetupOperation] = [:]
+  /// The agents that the server named in its answers to `openPastChat`.
+  @ObservationIgnored private var openedAgents: [ActionID: AgentID] = [:]
 
   /// The protocol allows no new try after this time.
   private static let lifetime: Duration = .seconds(60)
@@ -214,6 +216,14 @@ final class ActionOutbox {
     entries.filter { $0.action.isListAction && $0.problem != nil }
   }
 
+  /// The agent that the server gave as the answer to the `openPastChat` action `id`.
+  func openedAgent(by id: ActionID) -> AgentID? { openedAgents[id] }
+
+  /// The action that did not open `chat`.
+  func failure(of chat: PastChatID) -> Entry? {
+    entries.last { $0.problem != nil && $0.action.pastChat == chat }
+  }
+
   /// The change of `setup` that failed.
   func failure(of setup: SetupID) -> Entry? {
     entries.last {
@@ -292,7 +302,8 @@ final class ActionOutbox {
 
   private func attempt(_ entry: Entry) async -> ActionOutcome {
     do {
-      try await connection.send(entry.identified).value
+      let answer = try await connection.send(entry.identified).value
+      if let agent = answer.agent { openedAgents[entry.id] = agent }
       return .done
     } catch {
       // The socket can be dead. The probe replaces a dead one.
@@ -320,6 +331,12 @@ final class ActionOutbox {
     markClosed(by: entry)
     remove(entry.id)
     if case .agent(_, .archive) = entry.action { undoableArchive = entry }
+    // There is nothing to undo any more.
+    if case .openPastChat(let open) = entry.action, case .restore(let agent) = open.operation,
+      undoableArchive?.action.agent == agent
+    {
+      undoableArchive = nil
+    }
   }
 
   /// The request, the turn, the queued prompt, the task, or the attempt of a setup is not open any

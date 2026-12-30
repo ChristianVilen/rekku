@@ -217,12 +217,24 @@ final class ServerSocket {
     Task.immediate { try await request(makeMessage) { _ in () } }
   }
 
+  /// Like `startRequest`, for a request whose `ok` tells more.
+  func startAction(
+    _ makeMessage: @escaping (_ id: Int) -> ClientMessage
+  ) -> Task<Acknowledgement, any Error> {
+    Task.immediate { try await acknowledgement(of: makeMessage) }
+  }
+
   /// Saves a draft or an edit of a queued prompt. Returns the new revision.
   func saveDraft(_ makeMessage: (_ id: Int) -> ClientMessage) async throws -> Int? {
-    let ok: Acknowledgement = try await request(makeMessage) {
+    try await acknowledgement(of: makeMessage).rev
+  }
+
+  private func acknowledgement(
+    of makeMessage: (_ id: Int) -> ClientMessage
+  ) async throws -> Acknowledgement {
+    try await request(makeMessage) {
       if case .ok(let ok) = $0 { ok } else { nil }
     }
-    return ok.rev
   }
 
   /// Gets the full content of one item of the open chat.
@@ -275,6 +287,45 @@ final class ServerSocket {
     }
   }
 
+  /// Searches the past chats. An empty query gives the latest ones.
+  func search(_ query: String) async throws -> SearchResults {
+    try await request {
+      .search(Search(id: $0, query: query))
+    } answer: {
+      if case .searchResults(let results) = $0 { results } else { nil }
+    }
+  }
+
+  /// Gets messages of a past chat.
+  func loadHistory(of chat: PastChatID, before: Int?, until: Int?) async throws -> History {
+    try await request {
+      .loadHistory(LoadHistory(id: $0, chat: chat, before: before, until: until))
+    } answer: {
+      if case .history(let history) = $0 { history } else { nil }
+    }
+  }
+
+  /// Gets the owner's prompts in the chat of an agent.
+  func loadPrompts(of agent: AgentID, before: Int?) async throws -> PromptList {
+    try await request {
+      .loadPrompts(LoadPrompts(id: $0, agent: agent, before: before))
+    } answer: {
+      if case .prompts(let list) = $0 { list } else { nil }
+    }
+  }
+
+  /// Gets the chat item of a message that a search found.
+  func findMessage(_ message: FoundChatMessage) async throws -> FoundMessage {
+    try await request {
+      .findMessage(
+        FindMessage(
+          id: $0, agent: message.agent, chat: message.chat, message: message.message,
+          find: message.find))
+    } answer: {
+      if case .found(let found) = $0 { found } else { nil }
+    }
+  }
+
   /// Queues a request before the first suspension, and waits for its `ok`. `readAnswer` gets the
   /// content that arrived before the `ok`, or else the `ok`, and returns `nil` for a wrong type.
   private func request<Answer>(
@@ -324,6 +375,10 @@ final class ServerSocket {
     case .changes(let changes): pending[changes.re]?.content = message
     case .diff(let diff): pending[diff.re]?.content = message
     case .models(let list): pending[list.re]?.content = message
+    case .searchResults(let results): pending[results.re]?.content = message
+    case .history(let history): pending[history.re]?.content = message
+    case .prompts(let list): pending[list.re]?.content = message
+    case .found(let found): pending[found.re]?.content = message
     case .ok(let ok):
       finishRequest(ok.re, with: .success(pending[ok.re]?.content ?? message))
     case .error(let error):

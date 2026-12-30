@@ -45,6 +45,18 @@ public struct SearchWords: Equatable, Sendable {
 
   public var isEmpty: Bool { words.isEmpty }
 
+  /// The start of a query that the server takes: at most 1 KiB of UTF-8.
+  public static func limitedQuery(_ query: some StringProtocol) -> String {
+    var limited = ""
+    var length = 0
+    for character in query {
+      length += character.utf8.count
+      guard length <= 1024 else { break }
+      limited.append(character)
+    }
+    return limited
+  }
+
   /// `true` when each word is in one of the texts. Upper case and accents do not count.
   public func areAll(in texts: [String]) -> Bool {
     words.allSatisfy { word in

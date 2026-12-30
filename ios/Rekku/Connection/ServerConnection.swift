@@ -32,6 +32,8 @@ final class ServerConnection {
   private(set) var hostname: String?
   /// The version of the Mac server, from `welcome`.
   private(set) var serverVersion: String?
+  /// `true` when the server can search past chats and find the prompts of a chat, from `welcome`.
+  private(set) var hasSearch = false
   /// How many times the server sent `welcome`. A new number means a new socket.
   private(set) var welcomeCount = 0
   /// The server's connection to Chasm. `nil` until the first `chasm` message.
@@ -61,6 +63,12 @@ final class ServerConnection {
 
   func agent(for id: AgentID) -> Agent? {
     agentsByID[id] ?? automations.first(where: { $0.chat?.agent == id })?.chat
+  }
+
+  /// All agents of the list, in its order. Each shows one time.
+  var listedAgents: [Agent] {
+    let agents = (agentProjects?.agents ?? []) + snoozedAgents
+    return agents + automations.compactMap(\.chat).filter { agentsByID[$0.agent] == nil }
   }
 
   func automation(for agent: AgentID) -> AutomationRun? {
@@ -259,6 +267,7 @@ final class ServerConnection {
       try Task.checkCancellation()
       hostname = welcome.hostname
       serverVersion = welcome.server
+      hasSearch = welcome.hasSearch
       state = .connected
       welcomeCount += 1
       logger.notice(
@@ -350,8 +359,12 @@ final class ServerConnection {
   }
 
   /// Sends one action one time. Use `ActionOutbox`, which also sends it again.
-  func send(_ action: IdentifiedAction) -> Task<Void, any Error> {
-    startRequest { action.message(number: $0) }
+  func send(_ action: IdentifiedAction) -> Task<Acknowledgement, any Error> {
+    do {
+      return try connectedSocket().startAction { action.message(number: $0) }
+    } catch {
+      return Task { throw error }
+    }
   }
 
   /// Sends `saveDraft` or `finishEdit` one time. Use `SharedDraft`, which also sends it again.
@@ -381,6 +394,27 @@ final class ServerConnection {
   /// Gets the models that a new agent can start with.
   func loadModels(of project: ProjectID, kind: AgentKind) async throws -> [AgentModel] {
     try await connectedSocket().loadModels(of: project, kind: kind)
+  }
+
+  /// Searches the past chats of all profiles. An empty query gives the latest ones.
+  func search(_ query: String) async throws -> SearchResults {
+    try await connectedSocket().search(query)
+  }
+
+  /// Gets messages of a past chat before the position `before`, or its newest ones. They can stop
+  /// before the position `until`.
+  func loadHistory(of chat: PastChatID, before: Int?, until: Int?) async throws -> History {
+    try await connectedSocket().loadHistory(of: chat, before: before, until: until)
+  }
+
+  /// Gets the owner's prompts in the chat of an agent.
+  func loadPrompts(of agent: AgentID, before: Int?) async throws -> PromptList {
+    try await connectedSocket().loadPrompts(of: agent, before: before)
+  }
+
+  /// Gets the chat item of a message that a search found.
+  func findMessage(_ message: FoundChatMessage) async throws -> FoundMessage {
+    try await connectedSocket().findMessage(message)
   }
 
   func setAwake(seconds: Int) -> Task<Void, any Error> {
@@ -448,9 +482,10 @@ final class ServerConnection {
     }
   }
 
-  /// Asks for the items before the oldest item. They arrive with `chatOlder`.
-  func loadOlder() async throws {
-    try await startRequest { .loadOlder(LoadOlder(id: $0)) }.value
+  /// Asks for the items before the oldest item. They arrive with `chatOlder`, and can stop before the
+  /// position `until`.
+  func loadOlder(until: Int?) async throws {
+    try await startRequest { .loadOlder(LoadOlder(id: $0, until: until)) }.value
   }
 
   /// Gets the full content of one item of the open chat.
