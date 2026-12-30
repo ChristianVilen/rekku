@@ -1,6 +1,7 @@
 package chasm
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -66,6 +67,21 @@ func TestQueueNote(t *testing.T) {
 				t.Errorf("note = %q, stuck %v; want %q, stuck %v", st.QueueNote, st.QueueStuck, tt.note, tt.stuck)
 			}
 		})
+	}
+}
+
+// The agent dies, and Chasm cannot resume it for the next prompt.
+func TestRecordedStrandedPrompts(t *testing.T) {
+	e := play(t, "stranded")
+	wantLines(t, "notes of the queue", e.notes(), []string{
+		"",
+		"runs after this turn",
+		"not sent: the agent stopped (stuck)",
+		"",
+		"not sent: Chasm has no copy of Claude's transcript to check it against. If that can't be put right, start a new session (stuck)",
+	})
+	if want := []int{0, 1, 0, 2}; !slices.Equal(e.stuck, want) {
+		t.Errorf("stuck prompts in the agent list = %v, want %v", e.stuck, want)
 	}
 }
 

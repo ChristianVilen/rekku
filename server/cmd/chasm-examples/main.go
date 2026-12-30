@@ -161,6 +161,27 @@ var scenarios = []scenario{
 			r.prompt("agents 1000 Explore:sonnet:hold", "steer"), r.runningTask,
 			r.stopTask("Done"), r.noTask, r.stopTask("Rejected"))
 	}},
+	{"drafts", func(r *recorder) error {
+		return r.steps(r.session("Claude", 50), r.storeImage, r.draftOnMac,
+			// The phone takes the file out and keeps the image.
+			r.saveDraft("Look at the login form", 1, "Done"),
+			r.saveDraft("Written before the last change", 1, "Rejected"), r.clearDraft,
+			r.prompt("work", "steer"), r.working,
+			r.prompt("later", "queue"), r.queued,
+			r.editQueued, r.saveEdit("later, but bet", "Done"), r.finishEdit("later, but better", "Done"),
+			r.editQueued, r.cancelEdit("Done"),
+			r.saveEdit("too late", "Done"), r.finishEdit("too late", "Rejected"), r.cancelEdit("Rejected"),
+			r.interrupt, r.item("later, but better"), r.idle(2))
+	}},
+	// The shell of the first prompt stops the fake agent that started it. That
+	// agent wrote no transcript, so Chasm refuses to resume it for the last
+	// prompt.
+	{"stranded", func(r *recorder) error {
+		return r.steps(r.session("Claude", 50),
+			r.prompt("run sleep 3; kill -9 $PPID", "steer"), r.working,
+			r.prompt("later", "queue"), r.queued, r.stranded,
+			r.prompt("go on", "queue"), r.resumeBlocked)
+	}},
 	// The examples from here on make worktrees or repositories, so they come
 	// last.
 	{"sidebar", func(r *recorder) error {

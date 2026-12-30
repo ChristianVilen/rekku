@@ -307,6 +307,120 @@ func (r *recorder) change(do protocol.QueuedDo) func() error {
 	}
 }
 
+// draftOnMac writes a draft as the Mac app does: its image has a name, which
+// the phone does not know, and its file is no image.
+func (r *recorder) draftOnMac() error {
+	result, err := r.setUp(object{"SetDraft": object{
+		"session": r.sess, "text": "Look at the", "base_rev": 0,
+		"attachments": []object{
+			{"Image": object{
+				"blob": r.image.Image, "media_type": r.image.Type, "name": "login form.png",
+				"width": r.image.Width, "height": r.image.Height, "bytes": r.image.Bytes,
+			}},
+			{"File": object{"path": filepath.Join(r.repo, "notes.pdf"), "bytes": 2048}},
+		},
+	}})
+	if err != nil {
+		return err
+	}
+	if result["Done"] == nil {
+		return fmt.Errorf("chasmd refused the draft: %v", result)
+	}
+	return r.draftRev(1)
+}
+
+func (r *recorder) draftRev(rev int) error {
+	return r.waitLive(fmt.Sprintf("draft %d", rev), func(live object) bool {
+		return get(live, "draft", "rev") == float64(rev)
+	})
+}
+
+// saveDraft saves the draft with the image, based on the revision rev.
+func (r *recorder) saveDraft(text string, rev int, want string) func() error {
+	return func() error {
+		id := newULID()
+		msg := protocol.SaveDraft{Action: id, Agent: r.sess, Rev: rev, Text: text, Images: []protocol.Image{r.image}}
+		if err := r.expect(id, msg, want); err != nil || want != "Done" {
+			return err
+		}
+		return r.draftRev(rev + 1)
+	}
+}
+
+func (r *recorder) clearDraft() error {
+	id := newULID()
+	rev, _ := get(r.live, "draft", "rev").(float64)
+	if err := r.expect(id, protocol.SaveDraft{Action: id, Agent: r.sess, Rev: int(rev)}, "Done"); err != nil {
+		return err
+	}
+	return r.draftRev(int(rev) + 1)
+}
+
+// editQueued opens the newest prompt, which is in the queue, for an edit.
+func (r *recorder) editQueued() error {
+	id := newULID()
+	err := r.expect(id, protocol.QueuedChange{Action: id, Agent: r.sess, Prompt: r.lastPrompt, Do: protocol.DoEdit}, "Done")
+	if err != nil {
+		return err
+	}
+	err = r.waitLive("open edit", func(live object) bool { return get(live, "edit", "id") != nil })
+	r.edit, _ = get(r.live, "edit", "id").(string)
+	return err
+}
+
+func (r *recorder) editRev() int {
+	rev, _ := get(r.live, "edit", "draft", "rev").(float64)
+	return int(rev)
+}
+
+func (r *recorder) saveEdit(text, want string) func() error {
+	return func() error {
+		id := newULID()
+		msg := protocol.SaveDraft{Action: id, Agent: r.sess, Edit: r.edit, Rev: r.editRev(), Text: text}
+		if err := r.expect(id, msg, want); err != nil {
+			return err
+		}
+		return r.settle(500 * time.Millisecond)
+	}
+}
+
+func (r *recorder) finishEdit(text, want string) func() error {
+	return func() error {
+		id := newULID()
+		msg := protocol.FinishEdit{Action: id, Agent: r.sess, Edit: r.edit, Rev: r.editRev(), Text: text}
+		if err := r.expect(id, msg, want); err != nil {
+			return err
+		}
+		return r.noEdit()
+	}
+}
+
+func (r *recorder) cancelEdit(want string) func() error {
+	return func() error {
+		id := newULID()
+		if err := r.expect(id, protocol.CancelEdit{Action: id, Agent: r.sess, Edit: r.edit}, want); err != nil {
+			return err
+		}
+		return r.noEdit()
+	}
+}
+
+func (r *recorder) noEdit() error {
+	return r.waitLive("end of the edit", func(live object) bool { return live["edit"] == nil })
+}
+
+func (r *recorder) stranded() error {
+	err := r.waitLive("stranded prompts", func(live object) bool {
+		return get(live, "state", "run", "Ended") != nil && length(live["queued"]) > 0
+	})
+	return errors.Join(err, r.settle(time.Second))
+}
+
+func (r *recorder) resumeBlocked() error {
+	err := r.waitLive("refused resume", func(live object) bool { return live["resume_blocked"] != nil })
+	return errors.Join(err, r.settle(time.Second))
+}
+
 func (r *recorder) markSeen() error {
 	id := newULID()
 	_, err := r.act(id, protocol.MarkSeen{Action: id, Agent: r.sess, Turn: turnID(get(r.live, "state", "last_turn"))}, nil)
@@ -546,7 +660,7 @@ func (r *recorder) startModels() error {
 
 // expect runs an action that must end with the result want.
 func (r *recorder) expect(id string, msg protocol.ClientMessage, want string) error {
-	result, err := r.act(id, msg, nil)
+	result, err := r.act(id, msg, r.live)
 	if err == nil && result[want] == nil {
 		err = fmt.Errorf("the result of %T is %s, not %s", msg, marshal(result), want)
 	}

@@ -32,6 +32,11 @@ type example struct {
 	statuses []string
 	states   []protocol.ChatState
 	settings []protocol.Settings
+	composes []protocol.Compose
+	// drafts and stuck hold what the agent list shows of the agent of the
+	// chat, each different value in order.
+	drafts []string
+	stuck  []int
 	// lists holds how the agent list shows the agent of the chat, each
 	// different value in order.
 	lists          []string
@@ -84,6 +89,12 @@ func playUntil(t *testing.T, name string, stop func(*example) bool) *example {
 			}
 			if a.Agent == e.chat.agent {
 				listed = listLine(a)
+				if len(e.drafts) == 0 || e.drafts[len(e.drafts)-1] != a.Draft {
+					e.drafts = append(e.drafts, a.Draft)
+				}
+				if len(e.stuck) == 0 || e.stuck[len(e.stuck)-1] != a.StuckPrompts {
+					e.stuck = append(e.stuck, a.StuckPrompts)
+				}
 				if len(e.openRequestIDs) == 0 || e.openRequestIDs[len(e.openRequestIDs)-1] != a.OpenRequestID {
 					e.openRequestIDs = append(e.openRequestIDs, a.OpenRequestID)
 				}
@@ -193,12 +204,26 @@ func (e *example) results() []string {
 		}
 		line := act.name
 		var failure *Error
-		if errors.As((&pending{}).actError(<-act.result), &failure) {
+		p := &pending{ofEdit: strings.HasSuffix(act.name, "QueuedEdit")}
+		if errors.As(p.actError(<-act.result), &failure) {
 			line += " " + string(failure.Code)
 		}
 		lines = append(lines, line)
 	}
 	return lines
+}
+
+// notes lists why the queue waited, each different reason in order.
+func (e *example) notes() []string {
+	var notes []string
+	for _, st := range e.states {
+		note := st.QueueNote
+		if st.QueueStuck {
+			note += " (stuck)"
+		}
+		notes = append(notes, note)
+	}
+	return slices.Compact(notes)
 }
 
 // stateRequestIDs returns the unique request IDs seen in e.states, in order.
@@ -246,6 +271,8 @@ func (e *example) drain() {
 			e.states = append(e.states, m)
 		case protocol.Settings:
 			e.settings = append(e.settings, m)
+		case protocol.Compose:
+			e.composes = append(e.composes, m)
 		}
 		e.now = e.now.Add(10 * time.Millisecond)
 	}

@@ -188,6 +188,46 @@ func TestComposeFollowsChatState(t *testing.T) {
 	}
 }
 
+func TestRecordedDrafts(t *testing.T) {
+	e := play(t, "drafts")
+	wantLines(t, "results", e.results(), []string{
+		"SetDraft", "SetDraft", "SetDraft draft_conflict", "SetDraft",
+		"Send", "Send",
+		"EditQueued", "SetQueuedEdit", "SaveQueuedEdit",
+		"EditQueued", "CancelQueuedEdit",
+		// Chasm keeps a text that comes after the end of its edit.
+		"SetQueuedEdit", "SaveQueuedEdit outdated", "CancelQueuedEdit outdated",
+		"Interrupt",
+	})
+	var got []string
+	for _, c := range e.composes {
+		line := fmt.Sprintf("%d %q, %d images", c.Draft.Rev, c.Draft.Text, len(c.Draft.Images))
+		for _, f := range c.Draft.Files {
+			line += ", " + f.Name
+		}
+		if c.Edit != nil {
+			line += fmt.Sprintf(", edit %d %q, holds %v", c.Edit.Draft.Rev, c.Edit.Draft.Text, c.Edit.Holds)
+		}
+		got = append(got, line)
+	}
+	wantLines(t, "drafts and edits", got, []string{
+		`0 "", 0 images`,
+		`1 "Look at the", 1 images, File notes.pdf`,
+		`2 "Look at the login form", 1 images`,
+		`3 "", 0 images`,
+		`3 "", 0 images, edit 1 "later", holds true`,
+		`3 "", 0 images, edit 2 "later, but bet", holds true`,
+		`3 "", 0 images`,
+		`3 "", 0 images, edit 1 "later, but better", holds true`,
+		`3 "", 0 images`,
+	})
+	wantLines(t, "drafts in the agent list", e.drafts, []string{"", "Look at the", "Look at the login form", ""})
+	wantLines(t, "notes of the queue", e.notes(), []string{"", "runs after this turn", "waits for your edit", "runs after this turn", "waits for your edit", "runs after this turn", ""})
+	if !slices.Contains(e.phone.chat(), "prompt complete: later, but better") {
+		t.Errorf("chat = %q", e.phone.chat())
+	}
+}
+
 // fileIDs returns the IDs of the files of a draft, as the phone sends them.
 func fileIDs(d protocol.Draft) []string {
 	var ids []string

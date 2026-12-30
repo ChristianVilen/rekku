@@ -54,6 +54,8 @@ type recorder struct {
 	setup, attempt string
 	// image is what storeImage put into the store.
 	image protocol.Image
+	// edit is the ID of the newest edit of a queued prompt.
+	edit string
 	// task is the newest background task that ran, in the phone's form.
 	task string
 	// fetches counts the fetches, for their IDs.
