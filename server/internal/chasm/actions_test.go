@@ -281,6 +281,9 @@ func TestRecentIsBounded(t *testing.T) {
 	s.put("a", json.RawMessage(`1`))
 	s.put("b", json.RawMessage(`2`))
 	s.put("a", json.RawMessage(`9`))
+	if p, ok := s.get("a"); !ok || string(p) != "1" {
+		t.Errorf("payload a = %s, want the first one", p)
+	}
 	s.put("c", json.RawMessage(`3`))
 	if _, ok := s.get("a"); ok {
 		t.Error("the oldest payload is still there")
