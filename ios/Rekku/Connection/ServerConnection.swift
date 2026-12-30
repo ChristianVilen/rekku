@@ -349,8 +349,8 @@ final class ServerConnection {
   }
 
   /// Sends one action one time. Use `ActionOutbox`, which also sends it again.
-  func send(_ action: OutgoingAction, id: ActionID) -> Task<Void, any Error> {
-    startRequest { action.message(id: $0, action: id) }
+  func send(_ action: IdentifiedAction) -> Task<Void, any Error> {
+    startRequest { action.message(number: $0) }
   }
 
   /// Opens a dev server of an agent for a web view.

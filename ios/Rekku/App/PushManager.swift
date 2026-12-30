@@ -353,7 +353,7 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     if let actionRequest = Self.backgroundActionRequest(for: response) {
       runOnMainActor {
         Task { @MainActor in
-          await LiveServices.shared.backgroundActions.sendFromNotification(actionRequest)
+          await LiveServices.shared.backgroundActions.send(actionRequest)
           completionHandler()
         }
       }
@@ -389,7 +389,8 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
           "Dropped notification action \(action.rawValue, privacy: .public): empty reply text.")
         return nil
       }
-      return .reply(agent: agent, label: title, text: text)
+      return BackgroundActionRequest(
+        .prompt(PromptContent(text: text), mode: .steer), for: agent, label: title)
     }
 
     guard let request = Self.request(of: notification) else {
@@ -400,19 +401,24 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
 
     switch action {
     case .allow:
-      return .approve(agent: agent, request: request, label: title)
+      return BackgroundActionRequest(
+        .approve(request: request, always: false), for: agent, label: title)
     case .deny:
-      return .deny(agent: agent, request: request, label: title)
+      return BackgroundActionRequest(
+        .deny(request: request, reason: nil), for: agent, label: title)
     case .denyReason:
       let reason = userText?.isEmpty == false ? userText : nil
-      return .deny(agent: agent, request: request, label: title, reason: reason)
+      return BackgroundActionRequest(
+        .deny(request: request, reason: reason), for: agent, label: title)
     case .answer:
       guard let text = userText, !text.isEmpty else {
         logger.warning(
           "Dropped notification action \(action.rawValue, privacy: .public): empty answer text.")
         return nil
       }
-      return .answer(agent: agent, request: request, label: title, text: text)
+      return BackgroundActionRequest(
+        .answer(request: request, answers: [QuestionAnswer(labels: [], text: text)]),
+        for: agent, label: title)
     case .reply:
       return nil
     }

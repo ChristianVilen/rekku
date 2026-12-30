@@ -1,4 +1,3 @@
-import ActivityKit
 import Foundation
 import RekkuProtocol
 import UIKit
@@ -8,76 +7,49 @@ import os
 private let logger = Logger(
   subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "backgroundAction")
 
+/// An action from a notification or from the Live Activity panel.
 struct BackgroundActionRequest: Sendable {
   let agent: AgentID
+  let content: ActionContent
+  /// The title of the notification when the action fails.
   let label: String
-  let failureVerb: String
-  let message: ClientMessage
-  let resolvesRequest: RequestID?
-  let answerInFlight: PanelAnswer?
-  let answerOnSuccess: PanelAnswer?
+  let action: IdentifiedAction
 
-  static func approve(agent: AgentID, request: RequestID, label: String) -> Self {
-    BackgroundActionRequest(
-      agent: agent,
-      label: normalizedLabel(label),
-      failureVerb: "allow",
-      message: .approve(Approve(id: 0, action: .makeULID(), agent: agent, request: request)),
-      resolvesRequest: request,
-      answerInFlight: .allowing,
-      answerOnSuccess: .allowed)
+  init(_ content: ActionContent, for agent: AgentID, label: String) {
+    self.agent = agent
+    self.content = content
+    self.label = label.isEmpty ? "Rekku" : label
+    action = IdentifiedAction(action: .agent(agent, content))
   }
 
-  static func deny(
-    agent: AgentID, request: RequestID, label: String, reason: String? = nil
-  ) -> Self {
-    BackgroundActionRequest(
-      agent: agent,
-      label: normalizedLabel(label),
-      failureVerb: "deny",
-      message: .deny(
-        Deny(id: 0, action: .makeULID(), agent: agent, request: request, reason: reason)),
-      resolvesRequest: request,
-      answerInFlight: .denying,
-      answerOnSuccess: .denied)
+  fileprivate var verb: String {
+    switch content {
+    case .approve: "allow"
+    case .deny: "deny"
+    case .answer: "send answer"
+    default: "send reply"
+    }
   }
 
-  static func answer(agent: AgentID, request: RequestID, label: String, text: String) -> Self {
-    BackgroundActionRequest(
-      agent: agent,
-      label: normalizedLabel(label),
-      failureVerb: "send answer",
-      message: .answer(
-        Answer(
-          id: 0, action: .makeULID(), agent: agent, request: request,
-          answers: [QuestionAnswer(labels: [], text: text)])),
-      resolvesRequest: nil,
-      answerInFlight: nil,
-      answerOnSuccess: nil)
-  }
-
-  static func reply(agent: AgentID, label: String, text: String) -> Self {
-    BackgroundActionRequest(
-      agent: agent,
-      label: normalizedLabel(label),
-      failureVerb: "send reply",
-      message: .prompt(
-        Prompt(id: 0, action: .makeULID(), agent: agent, text: text, mode: .steer)),
-      resolvesRequest: nil,
-      answerInFlight: nil,
-      answerOnSuccess: nil)
-  }
-
-  private static func normalizedLabel(_ label: String) -> String {
-    label.isEmpty ? "Rekku" : label
+  /// What the panel shows on the way and after a success.
+  fileprivate var panelAnswers: (onItsWay: PanelAnswer, done: PanelAnswer)? {
+    switch content {
+    case .approve: (.allowing, .allowed)
+    case .deny: (.denying, .denied)
+    default: nil
+    }
   }
 }
 
+/// Sends an action over HTTP while the app is in the background and has no socket.
+/// `ActionOutbox` does the same over the socket of the open app.
 @MainActor
 final class BackgroundActionSender {
+  /// iOS gives about 30 seconds. The rest is for the panel and the notification.
   private static let totalBudget: Duration = .seconds(22)
   private static let maxTailnetWait: Duration = .seconds(18)
-  private static let maxHTTPTimeout: TimeInterval = 15
+  private static let maxHTTPTimeout: Duration = .seconds(15)
+  private static let retryDelay: Duration = .seconds(1)
   private static let noRedirectDelegate = NoRedirectDelegate()
 
   private struct InFlightRequestKey: Hashable {
@@ -94,300 +66,150 @@ final class BackgroundActionSender {
     self.tailnet = tailnet
   }
 
-  func sendFromNotification(_ request: BackgroundActionRequest) async {
-    await sendInBackground(request, taskName: "RekkuBackgroundAction")
-  }
-
-  func sendFromLiveActivity(_ request: BackgroundActionRequest) async {
-    await sendInBackground(request, taskName: "RekkuLiveActivityAction")
-  }
-
-  private enum ActionOutcome {
-    case succeeded
-    case alreadyHandled
-    case failed(String)
-  }
-
-  private func sendInBackground(_ request: BackgroundActionRequest, taskName: String) async {
-    let dedupeKey = request.resolvesRequest.map {
+  func send(_ request: BackgroundActionRequest) async {
+    let key = request.content.request.map {
       InFlightRequestKey(agent: request.agent, request: $0)
     }
-    if let dedupeKey {
-      guard inFlightRequests.insert(dedupeKey).inserted else {
-        logger.notice(
-          "Ignoring duplicate background action (kind=\(Self.actionKind(of: request.message), privacy: .public), agent=\(request.agent.rawValue, privacy: .public))"
-        )
-        return
-      }
+    if let key, !inFlightRequests.insert(key).inserted {
+      logger.notice("Ignored a second answer to the same request.")
+      return
     }
-    defer {
-      if let dedupeKey {
-        inFlightRequests.remove(dedupeKey)
-      }
-    }
+    defer { if let key { inFlightRequests.remove(key) } }
 
-    let state = BackgroundTaskState()
-    state.taskID = UIApplication.shared.beginBackgroundTask(withName: taskName) {
-      MainActor.assumeIsolated {
-        state.workTask?.cancel()
-        state.expired = true
-        if !state.settled {
-          state.settled = true
-          state.failureAddInFlight = true
-          state.failureTask = Task { @MainActor in
-            await self.showInPanel(nil, for: request)
-            await Self.postFailureNotification(
-              title: request.label,
-              body: "Could not \(request.failureVerb) — tap to open",
-              agent: request.agent)
-            state.failureAddInFlight = false
-            state.endBackgroundTaskIfNeeded()
-          }
-        } else if !state.failureAddInFlight {
-          state.endBackgroundTaskIfNeeded()
-        }
-      }
+    let work = Task { await deliver(request) }
+    // When iOS takes the time back, the work ends at once with `tryAgain`. The report then takes
+    // only a moment, so the background task can end after it.
+    let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "RekkuAction") {
+      work.cancel()
     }
-
-    let task = Task { @MainActor in
-      await self.perform(request, state: state)
-      state.settled = true
-    }
-    state.workTask = task
-    await task.value
-    state.settled = true
-    await state.failureTask?.value
-    state.endBackgroundTaskIfNeeded()
+    await report(await work.value, of: request)
+    if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
   }
 
-  private func perform(
-    _ request: BackgroundActionRequest,
-    state: BackgroundTaskState
-  ) async {
-    async let pendingUpdate: Void = showInPanel(request.answerInFlight, for: request)
-    let outcome = await executeAction(request)
-    await pendingUpdate
+  private func deliver(_ request: BackgroundActionRequest) async -> ActionOutcome {
+    async let isInPanel: Void = showInPanel(request.panelAnswers?.onItsWay, for: request)
+    let outcome = await post(request)
+    await isInPanel
+    return outcome
+  }
 
+  private func report(_ outcome: ActionOutcome, of request: BackgroundActionRequest) async {
     switch outcome {
-    case .succeeded:
-      state.settled = true
-      await showInPanel(request.answerOnSuccess, for: request)
-    case .alreadyHandled:
-      await postFailureIfNeeded(
-        "Already handled — tap to open",
-        for: request, state: state)
+    case .done:
+      await showInPanel(request.panelAnswers?.done, for: request)
+    case .outdated:
       await showInPanel(.alreadyHandled, for: request)
+      await notify("Already handled — tap to open", about: request)
     case .failed(let message):
       await showInPanel(nil, for: request)
-      await postFailureIfNeeded(message, for: request, state: state)
+      let saysHow = message.range(of: "open rekku", options: .caseInsensitive) != nil
+      await notify(saysHow ? message : "\(message) Tap to open.", about: request)
+    case .tryAgain:
+      await showInPanel(nil, for: request)
+      await notify("Could not \(request.verb) — tap to open", about: request)
     }
   }
 
   private func showInPanel(_ answer: PanelAnswer?, for request: BackgroundActionRequest) async {
-    guard let closedRequest = request.resolvesRequest else { return }
-    await AgentPanels.show(answer, to: closedRequest, of: request.agent)
+    guard let answered = request.content.request else { return }
+    await AgentPanels.show(answer, to: answered, of: request.agent)
   }
 
-  private func executeAction(_ request: BackgroundActionRequest) async -> ActionOutcome {
-    let startedAt = ContinuousClock.now
-    let deadline = startedAt + Self.totalBudget
-    let kind = Self.actionKind(of: request.message)
+  // MARK: - HTTP
 
+  /// Gives `tryAgain` when the time is over.
+  private func post(_ request: BackgroundActionRequest) async -> ActionOutcome {
+    let start = ContinuousClock.now
+    let deadline = start + Self.totalBudget
     logger.notice(
-      "Background action starting (kind=\(kind, privacy: .public), sinceLaunchMs=\(LaunchClock.elapsedMilliseconds(), privacy: .public))"
+      "Background action starting (verb=\(request.verb, privacy: .public), sinceLaunchMs=\(LaunchClock.elapsedMilliseconds(), privacy: .public))"
     )
-
-    let host: PairedHost
-    let token: String
     do {
-      guard let currentHost = hosts.hosts.first,
-        let storedToken = try hosts.token(for: currentHost),
-        !storedToken.isEmpty
-      else {
+      guard let urlRequest = try makeURLRequest(for: request.action) else {
         logger.error("Background action aborted: Rekku is not paired with a Mac.")
-        return .failed("Rekku is not paired with a Mac — tap to open")
+        return .failed("Rekku is not paired with a Mac.")
       }
-      host = currentHost
-      token = storedToken
+      while true {
+        let session = try await tailnet.waitForProxySessionForBackground(
+          timeout: min(deadline - .now, Self.maxTailnetWait))
+        let outcome = await attempt(urlRequest, over: session, until: deadline)
+        let elapsed = LaunchClock.milliseconds(in: .now - start)
+        logger.notice(
+          "Background action attempt ended (verb=\(request.verb, privacy: .public), outcome=\(outcome.logName, privacy: .public), elapsedMs=\(elapsed, privacy: .public))"
+        )
+        guard outcome == .tryAgain, .now + Self.retryDelay < deadline, !Task.isCancelled else {
+          return outcome
+        }
+        try await Task.sleep(for: Self.retryDelay)
+      }
     } catch {
-      logger.error(
-        "Background action aborted: could not read device token: \(error.localizedDescription)"
-      )
-      return .failed("Rekku is not paired with a Mac — tap to open")
+      // Tailscale cannot run, for example without a sign-in, or the Keychain gave an error. The
+      // device can still be paired, so do not send the owner to pair again.
+      logger.error("Background action failed: \(error.localizedDescription)")
+      return .tryAgain
     }
+  }
 
-    let remainingForTailnet = deadline - ContinuousClock.now
-    guard remainingForTailnet > .milliseconds(500) else {
-      logger.error(
-        "Background action timed out before waiting for Tailscale (kind=\(kind, privacy: .public))"
-      )
-      return .failed("Could not \(request.failureVerb) — tap to open")
-    }
-
-    let tailnetTimeout = min(remainingForTailnet, Self.maxTailnetWait)
-    let session: URLSession
+  private func attempt(
+    _ urlRequest: URLRequest, over session: URLSession, until deadline: ContinuousClock.Instant
+  ) async -> ActionOutcome {
+    var urlRequest = urlRequest
+    let timeout = min(max(deadline - .now, .seconds(1)), Self.maxHTTPTimeout)
+    urlRequest.timeoutInterval = TimeInterval(LaunchClock.milliseconds(in: timeout)) / 1000
     do {
-      session = try await tailnet.waitForProxySessionForBackground(timeout: tailnetTimeout)
+      let (data, response) = try await session.data(
+        for: urlRequest, delegate: Self.noRedirectDelegate)
+      return ActionOutcome(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: data)
     } catch {
-      let elapsedMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
-      logger.error(
-        "Background action failed waiting for Tailscale (kind=\(kind, privacy: .public), elapsedMs=\(elapsedMs, privacy: .public)): \(error.localizedDescription)"
-      )
-      return .failed("Could not \(request.failureVerb) — tap to open")
+      logger.error("Background action HTTP request failed: \(error.localizedDescription)")
+      return ActionOutcome(of: error)
     }
+  }
 
-    let tailnetReadyMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
-    logger.notice(
-      "Background action Tailscale ready (kind=\(kind, privacy: .public), tailnetReadyMs=\(tailnetReadyMs, privacy: .public))"
-    )
-
+  /// `nil` when no Mac is paired.
+  private func makeURLRequest(for action: IdentifiedAction) throws -> URLRequest? {
+    guard let host = hosts.hosts.first, let token = try hosts.token(for: host), !token.isEmpty
+    else { return nil }
     guard let url = URL(string: "https://\(host.host)/v1/action") else {
-      logger.error("Background action aborted: invalid host URL.")
-      return .failed("Could not \(request.failureVerb) — tap to open")
+      throw URLError(.badURL)
     }
-
-    let remainingSeconds = Self.durationSeconds(deadline - ContinuousClock.now)
-    guard remainingSeconds > 0.5 else {
-      let totalMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
-      logger.error(
-        "Background action timed out before HTTP request (kind=\(kind, privacy: .public), totalMs=\(totalMs, privacy: .public))"
-      )
-      return .failed("Could not \(request.failureVerb) — tap to open")
-    }
-
-    let requestTimeout = min(remainingSeconds, Self.maxHTTPTimeout)
-    var urlRequest = URLRequest(url: url, timeoutInterval: requestTimeout)
+    var urlRequest = URLRequest(url: url)
     urlRequest.httpMethod = "POST"
     urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
     urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    do {
-      urlRequest.httpBody = try JSONEncoder().encode(request.message)
-    } catch {
-      logger.error("Background action failed encoding body: \(error.localizedDescription)")
-      return .failed("Could not \(request.failureVerb) — tap to open")
-    }
-
-    let data: Data
-    let response: URLResponse
-    do {
-      (data, response) = try await Self.sendActionRequest(
-        urlRequest, session: session, deadline: deadline, kind: kind)
-    } catch {
-      let totalMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
-      logger.error(
-        "Background action HTTP request failed (kind=\(kind, privacy: .public), totalMs=\(totalMs, privacy: .public)): \(error.localizedDescription)"
-      )
-      return .failed("Could not \(request.failureVerb) — tap to open")
-    }
-
-    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    let totalMs = LaunchClock.milliseconds(in: ContinuousClock.now - startedAt)
-    logger.notice(
-      "Background action completed (kind=\(kind, privacy: .public), status=\(status, privacy: .public), totalMs=\(totalMs, privacy: .public))"
-    )
-
-    if (200..<300).contains(status) {
-      return .succeeded
-    }
-
-    if status == 401 {
-      return .failed("Device is not paired — tap to open")
-    }
-
-    let actionError = try? JSONDecoder().decode(ActionError.self, from: data)
-    if status == 409 || actionError?.code == .outdated {
-      return .alreadyHandled
-    }
-
-    if let actionError {
-      let trimmed = actionError.message.trimmingCharacters(in: .whitespacesAndNewlines)
-      if status == 503 || actionError.code == .chasmUnavailable || trimmed.isEmpty {
-        return .failed("Could not \(request.failureVerb) — tap to open")
-      }
-      let body =
-        trimmed.range(of: "open rekku", options: .caseInsensitive) != nil
-        ? trimmed
-        : "\(trimmed) Tap to open."
-      return .failed(body)
-    }
-
-    return .failed("Could not \(request.failureVerb) — tap to open")
+    // The number is only for a socket.
+    urlRequest.httpBody = try JSONEncoder().encode(action.message(number: 0))
+    return urlRequest
   }
 
-  private func postFailureIfNeeded(
-    _ body: String,
-    for request: BackgroundActionRequest,
-    state: BackgroundTaskState
-  ) async {
-    guard !state.settled else { return }
-    state.settled = true
-    state.failureAddInFlight = true
-    await Self.postFailureNotification(
-      title: request.label, body: body, agent: request.agent)
-    state.failureAddInFlight = false
-    if state.expired {
-      state.endBackgroundTaskIfNeeded()
-    }
-  }
+  // MARK: - Failure notification
 
-  private static func makeFailureNotificationRequest(
-    title: String, body: String, agent: AgentID
-  ) -> UNNotificationRequest {
+  private func notify(_ body: String, about request: BackgroundActionRequest) async {
     let content = UNMutableNotificationContent()
-    content.title = title.isEmpty ? "Rekku" : title
+    content.title = request.label
     content.body = body
     content.sound = .default
-    content.userInfo = [NotificationUserInfoKey.agent: agent.rawValue]
-    return UNNotificationRequest(
-      identifier: "rekku-action-failed-\(agent.rawValue)",
-      content: content,
-      trigger: nil)
-  }
-
-  private static func sendActionRequest(
-    _ urlRequest: URLRequest,
-    session: URLSession,
-    deadline: ContinuousClock.Instant,
-    kind: String
-  ) async throws -> (Data, URLResponse) {
+    content.userInfo = [NotificationUserInfoKey.agent: request.agent.rawValue]
     do {
-      return try await session.data(for: urlRequest, delegate: noRedirectDelegate)
-    } catch let error as URLError
-      where (error.code == .networkConnectionLost || error.code == .cannotConnectToHost)
-      && !Task.isCancelled && deadline - ContinuousClock.now > .seconds(1)
-    {
-      logger.notice(
-        "Retrying background action after \(error.code.rawValue, privacy: .public) (kind=\(kind, privacy: .public))"
-      )
-      var retryRequest = urlRequest
-      let remainingSeconds = durationSeconds(deadline - ContinuousClock.now)
-      retryRequest.timeoutInterval = min(remainingSeconds, maxHTTPTimeout)
-      return try await session.data(for: retryRequest, delegate: noRedirectDelegate)
-    }
-  }
-
-  private static func postFailureNotification(title: String, body: String, agent: AgentID) async {
-    let request = makeFailureNotificationRequest(title: title, body: body, agent: agent)
-    do {
-      try await UNUserNotificationCenter.current().add(request)
+      try await UNUserNotificationCenter.current().add(
+        UNNotificationRequest(
+          identifier: "rekku-action-failed-\(request.agent.rawValue)", content: content,
+          trigger: nil))
     } catch {
       logger.error("Could not schedule fallback notification: \(error.localizedDescription)")
     }
   }
+}
 
-  private static func actionKind(of message: ClientMessage) -> String {
-    switch message {
-    case .approve: "approve"
-    case .deny: "deny"
-    case .answer: "answer"
-    case .prompt: "prompt"
-    default: "action"
+extension ActionOutcome {
+  /// Without the message, which can have text of the owner's project.
+  fileprivate var logName: String {
+    switch self {
+    case .done: "done"
+    case .tryAgain: "tryAgain"
+    case .outdated: "outdated"
+    case .failed: "failed"
     }
-  }
-
-  private static func durationSeconds(_ duration: Duration) -> TimeInterval {
-    let (seconds, attoseconds) = duration.components
-    return TimeInterval(seconds) + TimeInterval(attoseconds) / 1_000_000_000_000_000_000
   }
 }
 
@@ -400,22 +222,5 @@ private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendab
     completionHandler: @escaping @Sendable (URLRequest?) -> Void
   ) {
     completionHandler(nil)
-  }
-}
-
-@MainActor
-private final class BackgroundTaskState {
-  var settled = false
-  var expired = false
-  var failureAddInFlight = false
-  var taskID = UIBackgroundTaskIdentifier.invalid
-  var workTask: Task<Void, Never>?
-  var failureTask: Task<Void, Never>?
-
-  func endBackgroundTaskIfNeeded() {
-    guard taskID != .invalid else { return }
-    let id = taskID
-    taskID = .invalid
-    UIApplication.shared.endBackgroundTask(id)
   }
 }

@@ -15,10 +15,12 @@ private let logger = Logger(
 @Observable
 final class ActionOutbox {
   struct Entry: Identifiable, Equatable {
-    let id: ActionID
-    let action: OutgoingAction
+    fileprivate let identified: IdentifiedAction
     /// `nil` while the app tries to send the action.
     fileprivate(set) var problem: Problem?
+
+    var id: ActionID { identified.id }
+    var action: OutgoingAction { identified.action }
   }
 
   /// An action on its way.
@@ -94,7 +96,7 @@ final class ActionOutbox {
   @discardableResult
   func send(_ action: OutgoingAction) -> Delivery {
     let settings = settingsOnTheirWay(before: action)
-    let entry = Entry(id: .makeULID(), action: action)
+    let entry = Entry(identified: IdentifiedAction(action: action))
     removeFailures(replacedBy: entry)
     entries.append(entry)
     if let text = action.ownContent?.text, text.utf8.count > Self.maxTextBytes {
@@ -268,30 +270,33 @@ final class ActionOutbox {
         await waitForConnection(until: deadline)
         continue
       }
-      do {
-        try await connection.send(entry.action, id: entry.id).value
+      switch await attempt(entry) {
+      case .done:
         succeed(entry)
         return true
-      } catch RequestFailure.server(let error) {
-        switch error.code {
-        case .chasmUnavailable:
-          try? await Task.sleep(for: .seconds(1))
-        case .outdated where entry.action.content?.isSetting != true:
-          drop(entry, message: error.message)
-          return true
-        default:
-          fail(entry, with: .refused(error.message))
-          return false
-        }
-      } catch RequestFailure.timedOut {
-        // The socket can be dead. The probe replaces a dead one, and the action goes again.
-        connection.verifyAlive()
-        try? await Task.sleep(for: .milliseconds(100))
-      } catch {
-        try? await Task.sleep(for: .milliseconds(100))
+      case .tryAgain:
+        // Without a connection, the next round waits for one.
+        try? await Task.sleep(for: connection.isReady ? .seconds(1) : .milliseconds(100))
+      case .outdated(let message) where entry.action.content?.isSetting != true:
+        drop(entry, message: message)
+        return true
+      case .outdated(let message), .failed(let message):
+        fail(entry, with: .refused(message))
+        return false
       }
     }
     return false
+  }
+
+  private func attempt(_ entry: Entry) async -> ActionOutcome {
+    do {
+      try await connection.send(entry.identified).value
+      return .done
+    } catch {
+      // The socket can be dead. The probe replaces a dead one.
+      if case RequestFailure.timedOut = error { connection.verifyAlive() }
+      return ActionOutcome(of: error)
+    }
   }
 
   private func waitForConnection(until deadline: ContinuousClock.Instant) async {

@@ -103,6 +103,28 @@ enum OutgoingAction: Equatable, Sendable {
   }
 }
 
+/// One tap of the owner. `ActionOutbox` and `BackgroundActionSender` can send it again and again,
+/// because Chasm runs an action ID only one time.
+struct IdentifiedAction: Identifiable, Equatable, Sendable {
+  let id = ActionID.makeULID()
+  let action: OutgoingAction
+
+  /// `number` is the number of the request on its socket.
+  func message(number: Int) -> ClientMessage { action.message(id: number, action: id) }
+}
+
+extension ActionOutcome {
+  /// The outcome of an action that ended with `error`. When the answer is not from the server, the
+  /// action must go again.
+  init(of error: any Error) {
+    if case RequestFailure.server(let refusal) = error {
+      self.init(refusal: refusal.code, message: refusal.message)
+    } else {
+      self = .tryAgain
+    }
+  }
+}
+
 /// The agent that the owner wants to start.
 struct NewAgentRequest: Equatable, Sendable {
   let project: ProjectID
