@@ -2,7 +2,8 @@ import RekkuProtocol
 import SwiftUI
 
 /// Small card at the top of `ChatScreen` that opens an agent whose chat is not on the screen, when
-/// that agent starts to wait.
+/// that agent starts to wait. When more agents start to wait before the card is gone, it says how
+/// many, and opens the first.
 struct WaitingAgentToast: View {
   let connection: ServerConnection
   let visibleAgents: Set<AgentID>
@@ -10,15 +11,14 @@ struct WaitingAgentToast: View {
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var knownWaitingAgents: Set<AgentID>?
-  @State private var activeAlert: Alert?
-  @State private var alertSequence = 0
+  /// The agents on the card, oldest first.
+  @State private var alerts: [Alert] = []
 
-  private struct Alert: Equatable, Identifiable {
+  private struct Alert: Equatable {
     let agent: AgentID
     let project: String
     let title: String
     let reason: AgentReason?
-    let id: Int
   }
 
   private var waitingAgents: [Agent]? {
@@ -28,21 +28,27 @@ struct WaitingAgentToast: View {
     return all.filter { $0.status == .waiting && seen.insert($0.agent).inserted }
   }
 
+  private var spokenText: String {
+    guard alerts.count == 1 else { return String(localized: "\(alerts.count) agents wait for you") }
+    return String(localized: "\(alerts[0].project) \(alerts[0].title) waits for you")
+  }
+
   var body: some View {
     let waiting = waitingAgents.map { Set($0.map(\.agent)) }
     ZStack {
-      if let activeAlert {
+      if let first = alerts.first {
         Button {
-          self.activeAlert = nil
-          onJump(activeAlert.agent)
+          alerts = []
+          onJump(first.agent)
         } label: {
           HStack(spacing: 8) {
-            StatusMark(status: .waiting, reason: activeAlert.reason, size: 14)
-            Text(verbatim: "\(activeAlert.project) · \(activeAlert.title)")
+            StatusMark(
+              status: .waiting, reason: alerts.count == 1 ? first.reason : nil, size: 14)
+            Text(verbatim: alerts.count == 1 ? "\(first.project) · \(first.title)" : spokenText)
               .font(.footnote.weight(.semibold))
               .foregroundStyle(Theme.strong)
               .lineLimit(1)
-            Text("Open")
+            Text(alerts.count == 1 ? "Open" : "Open the first")
               .font(.footnote.weight(.semibold))
               .foregroundStyle(Theme.accent)
           }
@@ -56,7 +62,7 @@ struct WaitingAgentToast: View {
           DragGesture(minimumDistance: 12)
             .onEnded { value in
               if value.translation.height < -16 || abs(value.translation.width) > 40 {
-                self.activeAlert = nil
+                alerts = []
               }
             }
         )
@@ -69,48 +75,40 @@ struct WaitingAgentToast: View {
               .combined(with: .move(edge: .top))
               .combined(with: .scale(scale: 0.94, anchor: .top))
         )
-        .accessibilityLabel(
-          Text("\(activeAlert.project) \(activeAlert.title) waits for you. Open the chat."))
+        .accessibilityLabel(Text(verbatim: spokenText))
+        .accessibilityHint(
+          alerts.count == 1
+            ? "Opens the chat" : "Opens the chat of \(first.project) \(first.title)")
       }
     }
-    .animation(.spring(duration: 0.28, bounce: 0.08), value: activeAlert)
+    .animation(.spring(duration: 0.28, bounce: 0.08), value: alerts)
     .onChange(of: waiting, initial: true) { _, nextIDs in
       guard let nextIDs else {
         knownWaitingAgents = nil
-        activeAlert = nil
+        alerts = []
         return
       }
       guard let known = knownWaitingAgents else {
         knownWaitingAgents = nextIDs
         return
       }
-      if let activeAlert, !nextIDs.contains(activeAlert.agent) {
-        self.activeAlert = nil
-      }
+      alerts.removeAll { !nextIDs.contains($0.agent) }
       let newlyWaiting = nextIDs.subtracting(known).subtracting(visibleAgents)
       knownWaitingAgents = nextIDs
-      if let candidate = waitingAgents?.first(where: { newlyWaiting.contains($0.agent) }) {
-        alertSequence += 1
-        activeAlert = Alert(
-          agent: candidate.agent,
-          project: candidate.project,
-          title: candidate.chatTitle,
-          reason: candidate.reason,
-          id: alertSequence
-        )
-        AgentHaptics.shared.playWaitingAttention()
+      let added = (waitingAgents ?? []).filter { newlyWaiting.contains($0.agent) }
+      guard !added.isEmpty else { return }
+      alerts += added.map {
+        Alert(agent: $0.agent, project: $0.project, title: $0.chatTitle, reason: $0.reason)
       }
+      AgentHaptics.shared.playWaitingAttention()
     }
     .onChange(of: visibleAgents) { _, visible in
-      if let activeAlert, visible.contains(activeAlert.agent) {
-        self.activeAlert = nil
-      }
+      alerts.removeAll { visible.contains($0.agent) }
     }
-    .task(id: activeAlert?.id) {
-      guard let currentID = activeAlert?.id else { return }
+    .task(id: alerts.map(\.agent)) {
+      guard !alerts.isEmpty else { return }
       try? await Task.sleep(for: .seconds(7))
-      guard !Task.isCancelled, activeAlert?.id == currentID else { return }
-      activeAlert = nil
+      if !Task.isCancelled { alerts = [] }
     }
   }
 }
