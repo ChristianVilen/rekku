@@ -63,6 +63,12 @@ struct RootView: View {
   }
 }
 
+/// What shows on iPhone in place of the list, or beside it in the first column on iPad.
+private enum ChatRoute: Hashable {
+  case agent(AgentID)
+  case past(OpenPastChat)
+}
+
 private struct ConnectedRootView: View {
   let connection: ServerConnection
   let secondaryConnection: ServerConnection?
@@ -83,12 +89,13 @@ private struct ConnectedRootView: View {
 
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-  /// The chat on iPhone, or the first of the chats on iPad.
-  @State private var openAgent: AgentID?
+  @State private var route: ChatRoute?
   /// The second chat on iPad. Never the same agent as `openAgent`: they would share one draft.
   @State private var secondaryAgent: AgentID?
   /// The chat that must start dictation when it opens.
   @State private var dictationAgent: AgentID?
+  /// The message where its chat must go when it opens.
+  @State private var foundMessage: FoundChatMessage?
   /// `true` when two chats fit beside the sidebar.
   @State private var canSplit = false
   @State private var showsSettings = false
@@ -143,8 +150,8 @@ private struct ConnectedRootView: View {
       newAgent.agentToOpen = nil
       show(agent)
     }
-    .onChange(of: openAgent) { _, agent in
-      if agent != nil { newAgent.ownerWentOn() }
+    .onChange(of: route) { _, route in
+      if route != nil { newAgent.ownerWentOn() }
     }
     .onChange(of: secondaryAgent) { _, agent in
       if agent != nil { newAgent.ownerWentOn() }
@@ -166,7 +173,7 @@ private struct ConnectedRootView: View {
     )
     .modifier(
       TailnetNavigationResetModifier(tailnet: tailnet) {
-        openAgent = nil
+        route = nil
         closeSecondaryChat()
         // They would hide the Tailscale sign-in.
         showsSettings = false
@@ -193,11 +200,37 @@ private struct ConnectedRootView: View {
     showsNewAgent = true
   }
 
+  /// The live chat on iPhone, or the first of the live chats on iPad.
+  private var openAgent: AgentID? {
+    if case .agent(let agent) = route { agent } else { nil }
+  }
+
+  private var openPastChat: OpenPastChat? {
+    if case .past(let opened) = route { opened } else { nil }
+  }
+
   /// Opens a chat on iPhone, or in the first column on iPad.
-  private func show(_ agent: AgentID, dictate: Bool = false) {
+  private func show(
+    _ agent: AgentID, dictate: Bool = false, message: FoundChatMessage? = nil
+  ) {
     dictationAgent = dictate ? agent : nil
+    foundMessage = message
     if secondaryAgent == agent { closeSecondaryChat() }
-    openAgent = agent
+    route = .agent(agent)
+  }
+
+  /// Opens a chat that the search found.
+  private func open(_ row: ChatSearchList.Row) {
+    switch row {
+    case .agent(let agent, let found):
+      show(agent.agent, message: found.flatMap { FoundChatMessage($0, in: agent.agent) })
+    case .chat(let result):
+      if result.state == .open, let agent = result.agent {
+        show(agent, message: FoundChatMessage(result, in: agent))
+      } else {
+        route = .past(OpenPastChat(result: result))
+      }
+    }
   }
 
   /// Closes the chat of an agent that left the list. On iPad, the other chat takes its place.
@@ -205,14 +238,14 @@ private struct ConnectedRootView: View {
     if secondaryAgent == agent {
       closeSecondaryChat()
     } else if openAgent == agent {
-      if let secondaryAgent { show(secondaryAgent) } else { openAgent = nil }
+      if let secondaryAgent { show(secondaryAgent) } else { route = nil }
     }
   }
 
-  private var navigationPath: Binding<[AgentID]> {
+  private var navigationPath: Binding<[ChatRoute]> {
     Binding(
-      get: { openAgent.map { [$0] } ?? [] },
-      set: { openAgent = $0.last })
+      get: { route.map { [$0] } ?? [] },
+      set: { route = $0.last })
   }
 
   /// The list writes its selection here, so this must do the same as a tap.
@@ -221,7 +254,7 @@ private struct ConnectedRootView: View {
       get: { openAgent },
       set: { agent in
         guard agent != openAgent else { return }
-        if let agent { show(agent) } else { openAgent = nil }
+        if let agent { show(agent) } else { route = nil }
       })
   }
 
@@ -239,22 +272,33 @@ private struct ConnectedRootView: View {
         onOpen: { show($0) },
         onDictate: { show($0, dictate: true) },
         onOpenPreview: { openPreview = $0 },
-        onOpenChanges: { openChanges = ChangesTarget(agent: $0) }
+        onOpenChanges: { openChanges = ChangesTarget(agent: $0) },
+        onOpenFound: open
       )
-      .navigationDestination(for: AgentID.self) { agent in
-        ChatScreen(
-          agent: agent,
-          connection: connection,
-          actions: actions,
-          drafts: drafts,
-          onSelect: { show($0) },
-          onOpenPreview: { openPreview = $0 },
-          onOpenChanges: { openChanges = ChangesTarget(agent: $0) },
-          startsDictation: dictationAgent == agent,
-          onDictationStarted: { dictationAgent = nil }
-        )
-        // Another agent is another chat, with its own state and its own place in the text.
-        .id(agent)
+      .navigationDestination(for: ChatRoute.self) { route in
+        switch route {
+        case .agent(let agent):
+          ChatScreen(
+            agent: agent,
+            connection: connection,
+            actions: actions,
+            drafts: drafts,
+            onSelect: { show($0) },
+            onOpenPreview: { openPreview = $0 },
+            onOpenChanges: { openChanges = ChangesTarget(agent: $0) },
+            startsDictation: dictationAgent == agent,
+            onDictationStarted: { dictationAgent = nil },
+            foundMessage: foundMessage?.agent == agent ? foundMessage : nil,
+            onJumpStarted: { foundMessage = nil }
+          )
+          // Another agent is another chat, with its own state and its own place in the text.
+          .id(agent)
+        case .past(let opened):
+          PastChatScreen(
+            opened: opened, connection: connection, actions: actions, onOpenAgent: { show($0) }
+          )
+          .id(opened.result.chat)
+        }
       }
     }
   }
@@ -272,6 +316,7 @@ private struct ConnectedRootView: View {
           tailnet: tailnet,
           onSignInToTailscale: onSignInToTailscale,
           selectedAgent: sidebarSelection,
+          openPastChat: openPastChat?.result.chat,
           onOpen: { show($0) },
           onOpenSecondary: canSplit ? { openSecondaryChat($0) } : nil,
           onPairAgain: onUnpair,
@@ -279,16 +324,24 @@ private struct ConnectedRootView: View {
           onNewAgent: openNewAgent,
           onDictate: { show($0, dictate: true) },
           onOpenPreview: { openPreview = $0 },
-          onOpenChanges: { openChanges = ChangesTarget(agent: $0) })
+          onOpenChanges: { openChanges = ChangesTarget(agent: $0) },
+          onOpenFound: open)
       }
     } detail: {
       GeometryReader { detailGeometry in
         let canSplit = detailGeometry.size.width >= 680
-        let showsSecondary = canSplit && openAgent != nil && secondaryAgent != nil
+        let showsSecondary = canSplit && route != nil && secondaryAgent != nil
 
         HStack(spacing: 0) {
           NavigationStack {
-            if let openAgent {
+            if let openPastChat {
+              PastChatScreen(
+                opened: openPastChat, connection: connection, actions: actions,
+                onOpenAgent: { show($0) }, onDismiss: { route = nil },
+                onToggleSidebar: toggleSidebar
+              )
+              .id(openPastChat.result.chat)
+            } else if let openAgent {
               ChatScreen(
                 agent: openAgent,
                 connection: connection,
@@ -298,13 +351,15 @@ private struct ConnectedRootView: View {
                 onSelect: { show($0) },
                 onOpenPreview: { openPreview = $0 },
                 onOpenChanges: { openChanges = ChangesTarget(agent: $0) },
-                onDismiss: { self.openAgent = nil },
+                onDismiss: { route = nil },
                 onToggleSidebar: toggleSidebar,
                 splitAction: canSplit && !showsSecondary
                   ? .openPicker(onSelect: openSecondaryChat)
                   : nil,
                 startsDictation: dictationAgent == openAgent,
-                onDictationStarted: { dictationAgent = nil }
+                onDictationStarted: { dictationAgent = nil },
+                foundMessage: foundMessage?.agent == openAgent ? foundMessage : nil,
+                onJumpStarted: { foundMessage = nil }
               )
               .id(openAgent)
             } else {
@@ -364,7 +419,7 @@ private struct ConnectedRootView: View {
   }
 
   private func openSecondaryChat(_ agent: AgentID) {
-    if openAgent == nil || openAgent == agent {
+    if route == nil || openAgent == agent {
       show(agent)
       return
     }
@@ -409,7 +464,7 @@ private struct ConnectedRootView: View {
         // On iPad the sidebar is the agent list.
         if !isSidebarOpen { toggleSidebar() }
       } else {
-        openAgent = nil
+        route = nil
       }
     case nil:
       break
@@ -459,6 +514,7 @@ private struct SidebarView: View {
   let tailnet: Tailnet?
   let onSignInToTailscale: () -> Void
   @Binding var selectedAgent: AgentID?
+  let openPastChat: PastChatID?
   let onOpen: (AgentID) -> Void
   let onOpenSecondary: ((AgentID) -> Void)?
   let onPairAgain: () -> Void
@@ -467,6 +523,7 @@ private struct SidebarView: View {
   let onDictate: (AgentID) -> Void
   let onOpenPreview: (PreviewTarget) -> Void
   let onOpenChanges: (AgentID) -> Void
+  let onOpenFound: (ChatSearchList.Row) -> Void
 
   var body: some View {
     AgentListContent(
@@ -476,11 +533,13 @@ private struct SidebarView: View {
       tailnet: tailnet,
       onSignInToTailscale: onSignInToTailscale,
       selection: $selectedAgent,
+      openPastChat: openPastChat,
       onOpen: onOpen,
       onOpenSecondary: onOpenSecondary,
       onDictate: onDictate,
       onOpenPreview: onOpenPreview,
       onOpenChanges: onOpenChanges,
+      onOpenFound: onOpenFound,
       onNewAgent: onNewAgent,
       onPairAgain: onPairAgain
     )

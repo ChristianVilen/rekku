@@ -15,6 +15,7 @@ struct AgentListScreen: View {
   var onDictate: (AgentID) -> Void = { _ in }
   var onOpenPreview: (PreviewTarget) -> Void = { _ in }
   var onOpenChanges: (AgentID) -> Void = { _ in }
+  var onOpenFound: (ChatSearchList.Row) -> Void = { _ in }
 
   var body: some View {
     AgentListContent(
@@ -27,6 +28,7 @@ struct AgentListScreen: View {
       onDictate: onDictate,
       onOpenPreview: onOpenPreview,
       onOpenChanges: onOpenChanges,
+      onOpenFound: onOpenFound,
       onNewAgent: onNewAgent,
       onPairAgain: onPairAgain
     )
@@ -45,11 +47,15 @@ struct AgentListContent: View {
   var onSignInToTailscale: (() -> Void)? = nil
   /// The open chat in the iPad sidebar.
   var selection: Binding<AgentID?>?
+  /// The open past chat beside the iPad sidebar.
+  var openPastChat: PastChatID?
   let onOpen: (AgentID) -> Void
   var onOpenSecondary: ((AgentID) -> Void)?
   let onDictate: (AgentID) -> Void
   let onOpenPreview: (PreviewTarget) -> Void
   let onOpenChanges: (AgentID) -> Void
+  /// Opens a chat that the search found.
+  let onOpenFound: (ChatSearchList.Row) -> Void
   /// Opens **New agent** for `project` (unless a start is already sending), or reopens it with
   /// the project already in `newAgent` when `project` is `nil`.
   let onNewAgent: (ProjectID?) -> Void
@@ -82,6 +88,7 @@ struct AgentListContent: View {
           onOpenChanges: onOpenChanges,
           onNewAgent: onNewAgent
         )
+        .chatSearch(connection: connection, selected: selectedRow, onOpen: onOpenFound)
         .overlay(alignment: .bottom) {
           ConnectionProblemOverlay(message: displayState.failureMessage)
         }
@@ -91,7 +98,7 @@ struct AgentListContent: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
           AgentListNotices(
             connection: connection, actions: actions, newAgent: newAgent,
-            onOpenNewAgent: onNewAgent)
+            onOpenNewAgent: onNewAgent, openPastChat: openPastChat)
         }
       } else if connection.state == .connected, let message = connection.chasm?.ownerMessage {
         ContentUnavailableView {
@@ -105,6 +112,10 @@ struct AgentListContent: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Theme.panel, ignoresSafeAreaEdges: .all)
+  }
+
+  private var selectedRow: ChatSearchList.Row.ID? {
+    openPastChat.map { .chat($0) } ?? selection?.wrappedValue.map { .agent($0) }
   }
 }
 

@@ -9,12 +9,16 @@ struct AgentListNotices: View {
   let newAgent: NewAgentModel
   /// Opens the sheet **New agent** with its draft.
   let onOpenNewAgent: (ProjectID?) -> Void
+  /// The past chat beside the list on iPad. Its screen shows its own failure.
+  var openPastChat: PastChatID?
 
   @State private var openImage: ChatImage?
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
-    let failures = actions.listFailures
+    let failures = actions.listFailures.filter {
+      $0.action.pastChat == nil || $0.action.pastChat != openPastChat
+    }
     let startProblem = newAgent.listProblem
     let lateStarts = newAgent.starts.filter(\.isLate)
     let hasProblems = !failures.isEmpty || startProblem != nil || !lateStarts.isEmpty
