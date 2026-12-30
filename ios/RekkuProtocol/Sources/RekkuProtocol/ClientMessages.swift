@@ -480,12 +480,18 @@ public struct LiveActivityConfig: Codable, Equatable, Sendable {
   @OmittedWhenFalse public var sandbox: Bool
   /// `true` when the Live Activity setting is on and iOS lets the app show Live Activities.
   public var enabled: Bool
+  /// Whether the Live Activity panel is on the phone now. `nil` when the app does not report it (an
+  /// older app).
+  public var panelShown: Bool?
 
-  public init(id: Int, token: String? = nil, sandbox: Bool = false, enabled: Bool) {
+  public init(
+    id: Int, token: String? = nil, sandbox: Bool = false, enabled: Bool, panelShown: Bool? = nil
+  ) {
     self.id = id
     self.token = token
     self.sandbox = sandbox
     self.enabled = enabled
+    self.panelShown = panelShown
   }
 }
 

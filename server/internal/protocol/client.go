@@ -247,6 +247,9 @@ type LiveActivityConfig struct {
 	Token   string `json:"token,omitempty"`
 	Sandbox bool   `json:"sandbox,omitempty"`
 	Enabled bool   `json:"enabled"`
+	// PanelShown says whether the panel is on the phone now. Nil when the app
+	// does not report it (an older app).
+	PanelShown *bool `json:"panelShown,omitempty"`
 }
 
 func (Hello) messageType() string              { return "hello" }

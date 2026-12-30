@@ -610,6 +610,10 @@ func TestOptionalFieldsAbsent(t *testing.T) {
 			LiveActivityConfig{ID: 14},
 			`{"type":"liveActivityConfig","id":14,"enabled":false}`,
 		},
+		"live activity config panel not shown": {
+			LiveActivityConfig{ID: 14, PanelShown: new(bool)},
+			`{"type":"liveActivityConfig","id":14,"enabled":false,"panelShown":false}`,
+		},
 		"automation": {
 			Automations{Automations: []AutomationRun{{Automation: "a", Name: "n", Project: "p", Kind: AutomationWorking, Summary: "s"}}},
 			`{"type":"automations","automations":[{"automation":"a","name":"n","project":"p","kind":"working","summary":"s"}]}`,

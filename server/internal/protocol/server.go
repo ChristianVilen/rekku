@@ -53,6 +53,8 @@ type Agent struct {
 	// StartedBy is the action ID of the NewAgent message that started the agent.
 	StartedBy  string      `json:"startedBy,omitempty"`
 	UsageLimit *UsageLimit `json:"usageLimit,omitempty"`
+	// Muted is for the server only and is not sent: the owner muted the project in Chasm.
+	Muted bool `json:"-"`
 }
 
 type AgentPreview struct {
@@ -95,6 +97,10 @@ type AutomationRun struct {
 	At         *int64          `json:"at,omitempty"`
 	Seen       bool            `json:"seen,omitempty"`
 	Chat       *Agent          `json:"chat,omitempty"`
+	// Muted is for the server only and is not sent: the owner muted the project in Chasm.
+	Muted bool `json:"-"`
+	// FailureID is for the server only and is not sent: the same for all runs that fail in a row for one reason.
+	FailureID string `json:"-"`
 }
 
 type Automations struct {

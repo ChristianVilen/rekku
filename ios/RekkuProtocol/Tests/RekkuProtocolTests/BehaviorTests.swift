@@ -326,6 +326,15 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     #expect(pushConfig["token"] == nil)
     #expect(pushConfig["sandbox"] == nil)
 
+    let panelUnreported = try encodedObject(
+      ClientMessage.liveActivityConfig(LiveActivityConfig(id: 1, enabled: true)))
+    #expect(panelUnreported["panelShown"] == nil)
+
+    let panelHidden = try encodedObject(
+      ClientMessage.liveActivityConfig(
+        LiveActivityConfig(id: 1, enabled: true, panelShown: false)))
+    #expect(panelHidden["panelShown"] as? Bool == false)
+
     let automation = try encodedObject(
       AutomationRun(
         automation: AutomationID(rawValue: "a"), name: "n", project: "p", kind: .working,
