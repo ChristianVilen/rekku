@@ -9,9 +9,22 @@ struct NewAgentSheet: View {
   let connection: ServerConnection
 
   @Environment(\.dismiss) private var dismiss
-  @State private var dictator = SpeechDictator()
-  @State private var startsAfterDictation = false
+  @State private var dictation: DictationController
   @State private var openImage: ChatImage?
+
+  init(model: NewAgentModel, connection: ServerConnection) {
+    self.model = model
+    self.connection = connection
+    _dictation = State(initialValue: DictationController(draft: model.draft))
+  }
+
+  private var target: SendTarget {
+    SendTarget(canSend: model.canStart && model.project != nil) { _, _ in
+      guard let project = model.project else { return false }
+      model.start(in: project)
+      return true
+    }
+  }
 
   var body: some View {
     let project = model.project
@@ -24,7 +37,7 @@ struct NewAgentSheet: View {
               model: model, program: model.program(in: project), isReady: connection.isReady)
             FormPart(title: "First prompt") {
               PromptField(
-                draft: model.draft, dictator: dictator, contextualStrings: [project.name],
+                dictation: dictation, contextualStrings: [project.name],
                 onOpenImage: { openImage = $0 })
             }
           }
@@ -58,8 +71,10 @@ struct NewAgentSheet: View {
           Button("Close", systemImage: "xmark") { dismiss() }
         }
         ToolbarItem(placement: .confirmationAction) {
-          let isOff = !model.canStart || startsAfterDictation || project == nil
-          Button(action: start) {
+          let isOff = !target.canSend || !dictation.canTakeSend(as: .prompt)
+          Button {
+            dictation.send(.steer, to: target)
+          } label: {
             Text("Start").foregroundStyle(isOff ? Theme.faint : Theme.onAccent)
           }
           .buttonStyle(.glassProminent)
@@ -72,16 +87,10 @@ struct NewAgentSheet: View {
     .fullScreenCover(item: $openImage) { ImageViewer(image: $0) }
     .onAppear { model.sheetDidOpen() }
     .onDisappear {
-      startsAfterDictation = false
-      dictator.finish()
+      dictation.screenDidDisappear()
       model.sheetDidClose()
     }
-    .onChange(of: dictator.isActive) { _, isActive in
-      guard !isActive, startsAfterDictation else { return }
-      startsAfterDictation = false
-      // After an error, the text can miss its end.
-      if dictator.state == .idle { start() }
-    }
+    .dictationEvents(of: dictation, target: target)
     .onChange(of: model.sending == nil) { _, isDone in
       if isDone, model.problem == nil { dismiss() }
     }
@@ -93,16 +102,6 @@ struct NewAgentSheet: View {
       return "\(project.name) · \(detail)"
     }
     return project.name
-  }
-
-  private func start() {
-    if dictator.isActive {
-      startsAfterDictation = true
-      dictator.finish()
-      return
-    }
-    guard let project = model.project else { return }
-    model.start(in: project)
   }
 }
 

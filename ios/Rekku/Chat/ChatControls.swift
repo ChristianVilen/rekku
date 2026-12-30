@@ -11,7 +11,7 @@ struct ChatControls: View {
   let outbox: ActionOutbox
   let connectionState: ConnectionState
   let siblings: [SiblingAgent]
-  let dictator: SpeechDictator
+  let dictation: DictationController
   let dictationTrigger: Int
   /// `false` in the split view, where two compose boxes are on the screen.
   let isOnlyChat: Bool
@@ -50,7 +50,7 @@ struct ChatControls: View {
         .padding(.bottom, 8)
       }
       VStack(spacing: 0) {
-        DictationErrorOverlay(dictator: dictator)
+        DictationErrorOverlay(dictator: dictation.dictator)
         ImageNoticeOverlay(notice: $imageNotice)
         // Above the other cards, so that its Stop is far from Send and from the Stop of the turn.
         RunningTasksList(
@@ -79,14 +79,14 @@ struct ChatControls: View {
           }
           .padding(.bottom, 8)
         }
-        DictationTranscriptOverlay(draft: chat.draft, dictator: dictator) {
+        DictationTranscriptOverlay(draft: chat.draft, dictator: dictation.dictator) {
           editDraftTrigger += 1
         }
         if request == nil {
           SkillSuggestionsOverlay(
             draft: chat.draft, skills: chat.commands,
             canSend: canPrompt && chat.draft.readyImages != nil,
-            isDictating: dictator.isActive, onSend: sendWithImages)
+            isDictating: dictation.dictator.isActive, onSend: sendWithImages)
         }
         ComposeGestureHUD(feedback: gestureFeedback)
         if let agent, chat.turn == nil, request == nil {
@@ -106,8 +106,7 @@ struct ChatControls: View {
             })
         }
         ComposeBox(
-          draft: chat.draft,
-          dictator: dictator,
+          dictation: dictation,
           canSend: canSend,
           meaning: meaning,
           isTurnRunning: chat.turn != nil,

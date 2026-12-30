@@ -30,8 +30,16 @@ extension SpeechDictator {
     case .starting: "Starting…"
     case .downloading(let percent): "Downloading model… \(percent)%"
     case .finishing: "Finishing…"
-    case .idle, .listening, .permissionDenied, .failed: "Listening…"
+    case .idle, .listening, .incomplete, .permissionDenied, .failed: "Listening…"
     }
+  }
+}
+
+extension DictationController {
+  /// The text to show while the dictation is active. Without a `target`, a hold only keeps the text.
+  func statusText(for target: SendTarget?) -> LocalizedStringKey {
+    guard isHolding, dictator.state == .listening else { return dictator.statusText }
+    return sendsOnRelease(to: target) ? "Release to send…" : "Release to keep…"
   }
 }
 
@@ -131,7 +139,7 @@ struct DictationErrorOverlay: View {
       switch dictator.state {
       case .permissionDenied(let message):
         bannerCard(message: message, showsSettings: true)
-      case .failed(let message):
+      case .incomplete(let message), .failed(let message):
         bannerCard(message: message, showsSettings: false)
       case .idle, .starting, .downloading, .listening, .finishing:
         EmptyView()

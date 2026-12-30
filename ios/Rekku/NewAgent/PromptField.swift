@@ -4,8 +4,7 @@ import SwiftUI
 /// A text field for a long prompt, with dictation and images. Unlike `ComposeBox`, it sends nothing:
 /// the screen around it has the button for that.
 struct PromptField: View {
-  @Bindable var draft: ChatDraft
-  let dictator: SpeechDictator
+  @Bindable var dictation: DictationController
   let contextualStrings: [String]
   let onOpenImage: (ChatImage) -> Void
 
@@ -13,9 +12,9 @@ struct PromptField: View {
   @Environment(\.isEnabled) private var isEnabled
   @State private var imageNotice: ImageNotice?
   @State private var imageScreen: ImageSourceScreen?
-  @State private var isHolding = false
-  @State private var editsAfterDictation = false
-  @State private var listenTaps = 0
+
+  private var draft: ChatDraft { dictation.draft }
+  private var dictator: SpeechDictator { dictation.dictator }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -45,30 +44,20 @@ struct PromptField: View {
     .animation(.spring(duration: 0.2, bounce: 0), value: dictator.isActive)
     .animation(.spring(duration: 0.2, bounce: 0), value: draft.images.count)
     .onChange(of: isFocused) { _, focused in
-      if focused, dictator.isActive { finishDictation() }
+      if focused { dictation.fieldDidGetFocus() }
     }
-    .onChange(of: dictator.isListening) { _, isListening in
-      // The dictation can end during a hold, for example with a phone call.
-      if !isListening { isHolding = false }
-    }
-    .onChange(of: dictator.isActive) { _, isActive in
-      guard !isActive, editsAfterDictation else { return }
-      editsAfterDictation = false
+    .onChange(of: dictation.focusRequests) {
       // The text field must be on the screen first.
       Task {
         await Task.yield()
         isFocused = true
       }
     }
-    .sensoryFeedback(.impact(weight: .medium), trigger: listenTaps)
   }
 
   @ViewBuilder private var text: some View {
     if dictator.isActive {
-      Button {
-        editsAfterDictation = true
-        finishDictation()
-      } label: {
+      Button(action: dictation.edit) {
         Text(verbatim: draft.hasText ? draft.text : " ")
           .multilineTextAlignment(.leading)
           .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
@@ -78,7 +67,7 @@ struct PromptField: View {
       .accessibilityHint("Stops the dictation, so that you can edit the text")
     } else {
       TextField(
-        "First prompt", text: $draft.typed,
+        "First prompt", text: Bindable(draft).typed,
         prompt: Text("What must the agent do?").foregroundStyle(Theme.muted), axis: .vertical
       )
       .foregroundStyle(Theme.text)
@@ -94,7 +83,7 @@ struct PromptField: View {
   private var buttons: some View {
     HStack(spacing: 8) {
       if dictator.isActive {
-        DictationStatus(dictator: dictator, text: dictationStatus)
+        DictationStatus(dictator: dictator, text: dictation.statusText(for: nil))
       } else {
         ImageMenu(onOpen: { imageScreen = $0 }, onPaste: addImages)
         if isFocused {
@@ -105,47 +94,30 @@ struct PromptField: View {
         }
         Spacer(minLength: 0)
       }
-      if dictator.isActive, !isHolding {
-        Button("Cancel dictation", systemImage: "xmark") { dictator.cancel() }
+      if dictator.isActive, !dictation.isHolding {
+        Button("Cancel dictation", systemImage: "xmark", action: dictation.cancel)
           .buttonStyle(ComposeButtonStyle())
         if dictator.isListening {
-          Button("Stop dictation", systemImage: "stop.fill", action: finishDictation)
+          Button("Stop dictation", systemImage: "stop.fill", action: dictation.stop)
             .buttonStyle(ComposeButtonStyle(look: .recording))
         }
       } else {
         WalkieMicButton(
-          isHolding: $isHolding, isProminent: !draft.hasText, sendsOnRelease: false,
-          onTapDictate: startDictation,
+          isHolding: $dictation.isHolding, isProminent: !draft.hasText, sendsOnRelease: false,
+          onTapDictate: {
+            isFocused = false
+            dictation.start(contextualStrings: contextualStrings)
+          },
           onBeginHold: {
-            isHolding = true
-            startDictation()
+            isFocused = false
+            dictation.beginHold(for: nil, contextualStrings: contextualStrings)
           },
-          onLockHandsFree: { isHolding = false },
-          onCancelHold: {
-            isHolding = false
-            dictator.cancel()
-          },
-          onRelease: finishDictation)
+          onLockHandsFree: dictation.lockHold,
+          onCancelHold: dictation.cancel,
+          onRelease: { dictation.releaseHold(for: nil) })
       }
     }
     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-  }
-
-  private var dictationStatus: LocalizedStringKey {
-    isHolding && dictator.state == .listening ? "Release to keep…" : dictator.statusText
-  }
-
-  private func startDictation() {
-    isFocused = false
-    editsAfterDictation = false
-    listenTaps += 1
-    dictator.start(into: draft, contextualStrings: contextualStrings)
-  }
-
-  private func finishDictation() {
-    isHolding = false
-    listenTaps += 1
-    dictator.finish()
   }
 
   private func addImages(_ loads: [ImageLoad]) {

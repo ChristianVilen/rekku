@@ -24,7 +24,7 @@ struct ChatScreen: View {
   let onDictationStarted: () -> Void
 
   @State private var chat: ChatModel
-  @State private var dictator = SpeechDictator()
+  @State private var dictation: DictationController
   /// A chat opens at its end, and `onScrollGeometryChange` reports only changes after that.
   @State private var isEndVisible = true
   @State private var interruptCount = 0
@@ -67,9 +67,11 @@ struct ChatScreen: View {
     self.splitAction = splitAction
     self.startsDictation = startsDictation
     self.onDictationStarted = onDictationStarted
+    let draft = drafts.draft(for: agent)
     _chat = State(
       initialValue: ChatModel(
-        agent: agent, connection: connection, actions: actions, draft: drafts.draft(for: agent)))
+        agent: agent, connection: connection, actions: actions, draft: draft))
+    _dictation = State(initialValue: DictationController(draft: draft))
   }
 
   var body: some View {
@@ -99,7 +101,7 @@ struct ChatScreen: View {
             outbox: actions,
             connectionState: connection.displayState,
             siblings: siblings(of: agent),
-            dictator: dictator,
+            dictation: dictation,
             dictationTrigger: dictationTrigger,
             isOnlyChat: visibleAgents.count == 1,
             availableHeight: height - topOverlayHeight,
@@ -131,7 +133,7 @@ struct ChatScreen: View {
         markAutomationSeenIfNeeded()
       }
       .onDisappear {
-        dictator.finish()
+        dictation.screenDidDisappear()
         chat.close()
       }
       .onChange(of: connection.automation(for: chat.agent)) { markAutomationSeenIfNeeded() }

@@ -304,22 +304,20 @@ private struct SkillRow: View {
 
 #if DEBUG
   #Preview("Slash autocomplete") {
-    @Previewable @State var draft = ChatDraft("/re")
+    @Previewable @State var dictation = DictationController(draft: ChatDraft("/re"))
     VStack {
       Spacer()
       SkillSuggestionsOverlay(
-        draft: draft,
+        draft: dictation.draft,
         skills: DemoMac.makeCommands(),
         canSend: true,
         isDictating: false,
         onSend: { _ in true }
       )
       .padding(.horizontal, 12)
-      ComposeBox(
-        draft: draft, dictator: SpeechDictator(), canSend: true, onSend: { _, _, _ in true }
-      )
-      .padding(.horizontal, 12)
-      .padding(.bottom, 8)
+      ComposeBox(dictation: dictation, canSend: true, onSend: { _, _, _ in true })
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
   }
 
