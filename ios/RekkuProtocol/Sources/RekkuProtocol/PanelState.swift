@@ -30,11 +30,15 @@ public struct PanelState: Codable, Hashable, Sendable {
   }
 }
 
-/// Client-only in-flight state shown on a Live Activity row while a button tap reaches the Mac.
-/// Never sent by the server; omitted from JSON when `nil`.
-public enum PanelPendingAction: String, Codable, Hashable, Sendable {
+/// What the owner answered to the request of a row, on this phone. The row shows it in place of its
+/// buttons until the next update from the server. The server never sends it.
+public enum PanelAnswer: String, Codable, Hashable, Sendable {
   case allowing
   case denying
+  case allowed
+  case denied
+  /// The request was closed before the answer arrived, for example on the Mac.
+  case alreadyHandled
 }
 
 /// One agent in the Live Activity panel. It has no title, because the lock screen is visible to
@@ -60,15 +64,14 @@ public struct PanelRow: Codable, Hashable, Sendable {
   public var request: RequestID?
   /// Shown only when the device is unlocked (`.privacySensitive()`).
   public var requestSummary: String?
-  /// Client-only in-flight button state; never sent by the server.
-  public var pendingAction: PanelPendingAction?
+  /// Only on this phone. The server never sends it.
+  public var answer: PanelAnswer?
 
   public init(
     agent: AgentID, project: String, branch: String, status: AgentStatus,
     reason: AgentReason? = nil, automation: Bool = false, since: Int? = nil,
     added: Int? = nil, deleted: Int? = nil, subagents: Int? = nil,
-    request: RequestID? = nil, requestSummary: String? = nil,
-    pendingAction: PanelPendingAction? = nil
+    request: RequestID? = nil, requestSummary: String? = nil, answer: PanelAnswer? = nil
   ) {
     self.agent = agent
     self.project = project
@@ -82,6 +85,6 @@ public struct PanelRow: Codable, Hashable, Sendable {
     self.subagents = subagents
     self.request = request
     self.requestSummary = requestSummary
-    self.pendingAction = pendingAction
+    self.answer = answer
   }
 }

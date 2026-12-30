@@ -14,8 +14,8 @@ struct BackgroundActionRequest: Sendable {
   let failureVerb: String
   let message: ClientMessage
   let resolvesRequest: RequestID?
-  let marksWorkingOnSuccess: Bool
-  let pendingPanelAction: PanelPendingAction?
+  let answerInFlight: PanelAnswer?
+  let answerOnSuccess: PanelAnswer?
 
   static func approve(agent: AgentID, request: RequestID, label: String) -> Self {
     BackgroundActionRequest(
@@ -24,8 +24,8 @@ struct BackgroundActionRequest: Sendable {
       failureVerb: "allow",
       message: .approve(Approve(id: 0, action: .makeULID(), agent: agent, request: request)),
       resolvesRequest: request,
-      marksWorkingOnSuccess: true,
-      pendingPanelAction: .allowing)
+      answerInFlight: .allowing,
+      answerOnSuccess: .allowed)
   }
 
   static func deny(
@@ -38,8 +38,8 @@ struct BackgroundActionRequest: Sendable {
       message: .deny(
         Deny(id: 0, action: .makeULID(), agent: agent, request: request, reason: reason)),
       resolvesRequest: request,
-      marksWorkingOnSuccess: false,
-      pendingPanelAction: .denying)
+      answerInFlight: .denying,
+      answerOnSuccess: .denied)
   }
 
   static func answer(agent: AgentID, request: RequestID, label: String, text: String) -> Self {
@@ -52,8 +52,8 @@ struct BackgroundActionRequest: Sendable {
           id: 0, action: .makeULID(), agent: agent, request: request,
           answers: [QuestionAnswer(labels: [], text: text)])),
       resolvesRequest: nil,
-      marksWorkingOnSuccess: false,
-      pendingPanelAction: nil)
+      answerInFlight: nil,
+      answerOnSuccess: nil)
   }
 
   static func reply(agent: AgentID, label: String, text: String) -> Self {
@@ -64,8 +64,8 @@ struct BackgroundActionRequest: Sendable {
       message: .prompt(
         Prompt(id: 0, action: .makeULID(), agent: agent, text: text, mode: .steer)),
       resolvesRequest: nil,
-      marksWorkingOnSuccess: false,
-      pendingPanelAction: nil)
+      answerInFlight: nil,
+      answerOnSuccess: nil)
   }
 
   private static func normalizedLabel(_ label: String) -> String {
@@ -135,10 +135,7 @@ final class BackgroundActionSender {
           state.settled = true
           state.failureAddInFlight = true
           state.failureTask = Task { @MainActor in
-            if let resolvedRequest = request.resolvesRequest, request.pendingPanelAction != nil {
-              await self.clearLocalLiveActivityPending(
-                agent: request.agent, request: resolvedRequest)
-            }
+            await self.showInPanel(nil, for: request)
             await Self.postFailureNotification(
               title: request.label,
               body: "Could not \(request.failureVerb) — tap to open",
@@ -167,40 +164,28 @@ final class BackgroundActionSender {
     _ request: BackgroundActionRequest,
     state: BackgroundTaskState
   ) async {
-    async let pendingUpdate: Void = startPendingLiveActivityUpdate(for: request)
+    async let pendingUpdate: Void = showInPanel(request.answerInFlight, for: request)
     let outcome = await executeAction(request)
     await pendingUpdate
 
     switch outcome {
     case .succeeded:
       state.settled = true
-      if let resolvedRequest = request.resolvesRequest {
-        await updateLocalLiveActivity(
-          agent: request.agent,
-          resolvedRequest: resolvedRequest,
-          markWorking: request.marksWorkingOnSuccess)
-      }
+      await showInPanel(request.answerOnSuccess, for: request)
     case .alreadyHandled:
       await postFailureIfNeeded(
         "Already handled — tap to open",
         for: request, state: state)
-      if let resolvedRequest = request.resolvesRequest {
-        await updateLocalLiveActivity(
-          agent: request.agent, resolvedRequest: resolvedRequest, markWorking: false)
-      }
+      await showInPanel(.alreadyHandled, for: request)
     case .failed(let message):
-      if let resolvedRequest = request.resolvesRequest, request.pendingPanelAction != nil {
-        await clearLocalLiveActivityPending(agent: request.agent, request: resolvedRequest)
-      }
+      await showInPanel(nil, for: request)
       await postFailureIfNeeded(message, for: request, state: state)
     }
   }
 
-  private func startPendingLiveActivityUpdate(for request: BackgroundActionRequest) async {
-    guard let resolvedRequest = request.resolvesRequest, let pending = request.pendingPanelAction
-    else { return }
-    await setLocalLiveActivityPending(
-      agent: request.agent, request: resolvedRequest, pending: pending)
+  private func showInPanel(_ answer: PanelAnswer?, for request: BackgroundActionRequest) async {
+    guard let closedRequest = request.resolvesRequest else { return }
+    await AgentPanels.show(answer, to: closedRequest, of: request.agent)
   }
 
   private func executeAction(_ request: BackgroundActionRequest) async -> ActionOutcome {
@@ -342,95 +327,6 @@ final class BackgroundActionSender {
     state.failureAddInFlight = false
     if state.expired {
       state.endBackgroundTaskIfNeeded()
-    }
-  }
-
-  private func setLocalLiveActivityPending(
-    agent: AgentID,
-    request: RequestID,
-    pending: PanelPendingAction
-  ) async {
-    for activity in Activity<AgentPanelAttributes>.activities {
-      guard activity.activityState == .active else { continue }
-      var updated = activity.content.state
-      guard
-        let index = updated.rows.firstIndex(where: {
-          $0.agent == agent && $0.request == request
-        })
-      else { continue }
-      updated.rows[index].pendingAction = pending
-      await activity.update(ActivityContent(state: updated, staleDate: activity.content.staleDate))
-    }
-  }
-
-  private func clearLocalLiveActivityPending(
-    agent: AgentID,
-    request: RequestID
-  ) async {
-    for activity in Activity<AgentPanelAttributes>.activities {
-      guard activity.activityState == .active else { continue }
-      var updated = activity.content.state
-      guard
-        let index = updated.rows.firstIndex(where: {
-          $0.agent == agent && $0.request == request && $0.pendingAction != nil
-        })
-      else { continue }
-      updated.rows[index].pendingAction = nil
-      await activity.update(ActivityContent(state: updated, staleDate: activity.content.staleDate))
-    }
-  }
-
-  private func updateLocalLiveActivity(
-    agent: AgentID,
-    resolvedRequest: RequestID,
-    markWorking: Bool
-  ) async {
-    for activity in Activity<AgentPanelAttributes>.activities {
-      guard activity.activityState == .active else { continue }
-      var updated = activity.content.state
-      guard
-        let index = updated.rows.firstIndex(where: {
-          $0.agent == agent && $0.request == resolvedRequest
-        })
-      else { continue }
-
-      updated.rows[index].request = nil
-      updated.rows[index].requestSummary = nil
-      updated.rows[index].pendingAction = nil
-      if markWorking {
-        updated.rows[index].status = .working
-        updated.rows[index].reason = nil
-        updated.rows[index].since = Int(Date.now.timeIntervalSince1970)
-        updated.waiting = max(0, updated.waiting - 1)
-        updated.working += 1
-        updated.rows = updated.rows
-          .enumerated()
-          .sorted { lhs, rhs in
-            let lhsOrder = Self.statusSortOrder(lhs.element.status)
-            let rhsOrder = Self.statusSortOrder(rhs.element.status)
-            if lhsOrder != rhsOrder { return lhsOrder < rhsOrder }
-            if lhs.element.status == .working {
-              let lhsSince = lhs.element.since ?? 0
-              let rhsSince = rhs.element.since ?? 0
-              if (lhsSince == 0) != (rhsSince == 0) { return lhsSince != 0 }
-              if lhsSince != rhsSince { return lhsSince < rhsSince }
-            }
-            return lhs.offset < rhs.offset
-          }
-          .map(\.element)
-      } else if updated.rows[index].reason == .approval {
-        updated.rows[index].reason = nil
-      }
-      await activity.update(ActivityContent(state: updated, staleDate: activity.content.staleDate))
-    }
-  }
-
-  private static func statusSortOrder(_ status: AgentStatus) -> Int {
-    switch status {
-    case .waiting: 0
-    case .working: 1
-    case .done: 2
-    case .idle, .unknown: 3
     }
   }
 

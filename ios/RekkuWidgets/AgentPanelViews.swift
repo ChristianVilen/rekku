@@ -81,7 +81,7 @@ struct PanelRowList: View {
   let more: Int?
 
   var body: some View {
-    let firstApprovalIndex = rows.firstIndex { $0.approvalRequest != nil }
+    let firstApprovalIndex = rows.firstIndex { $0.approval != nil }
     let visibleRows = Self.visibleRows(from: rows, firstApprovalIndex: firstApprovalIndex)
     let visibleApprovalIndex = firstApprovalIndex.map { min($0, 1) }
     let effectiveMore = more.map { $0 + (rows.count - visibleRows.count) } ?? 0
@@ -97,13 +97,12 @@ struct PanelRowList: View {
           Link(destination: PanelLink(agent: item.row.agent).url) {
             PanelRowView(row: item.row)
           }
-          if item.index == visibleApprovalIndex, let request = item.row.approvalRequest {
+          if item.index == visibleApprovalIndex, let approval = item.row.approval {
             PanelApprovalBar(
               agent: item.row.agent,
-              request: request,
+              approval: approval,
               label: item.row.actionLabel,
-              summary: item.row.requestSummary,
-              pendingAction: item.row.pendingAction)
+              answer: item.row.answer)
           }
         }
       }
@@ -132,25 +131,23 @@ private struct PanelRowItem: Identifiable {
 
 struct PanelApprovalBar: View {
   let agent: AgentID
-  let request: RequestID
+  let approval: PanelApproval
   let label: String
-  let summary: String?
-  var pendingAction: PanelPendingAction? = nil
+  let answer: PanelAnswer?
 
   var body: some View {
     HStack(spacing: 6) {
-      if let summary, !summary.isEmpty {
-        Text(summary)
-          .font(.caption)
-          .foregroundStyle(Theme.muted)
-          .lineLimit(1)
-          .privacySensitive()
-      }
+      Text(approval.summary)
+        .font(.caption)
+        .foregroundStyle(Theme.muted)
+        .lineLimit(1)
+        .privacySensitive()
       Spacer(minLength: 4)
-      if let pendingAction {
-        Text(pendingAction == .allowing ? "Allowing…" : "Denying…")
+      if let answer {
+        Text(answer.label)
           .font(.caption.weight(.semibold))
-          .foregroundStyle(pendingAction == .allowing ? Theme.accent : Theme.muted)
+          .foregroundStyle(answer.color)
+          .fixedSize()
           .padding(.horizontal, 12)
           .padding(.vertical, 6)
           .background(Theme.background, in: .capsule)
@@ -159,7 +156,7 @@ struct PanelApprovalBar: View {
               .strokeBorder(Theme.border, lineWidth: 1)
           }
       } else {
-        Button(intent: DenyRequestIntent(agent: agent, request: request, label: label)) {
+        Button(intent: DenyRequestIntent(agent: agent, request: approval.request, label: label)) {
           Text("Deny")
             .font(.caption.weight(.semibold))
             .foregroundStyle(Theme.failure)
@@ -174,7 +171,8 @@ struct PanelApprovalBar: View {
         .buttonStyle(.plain)
         .contentShape(.capsule)
         .accessibilityLabel("Deny \(label)")
-        Button(intent: ApproveRequestIntent(agent: agent, request: request, label: label)) {
+        Button(intent: ApproveRequestIntent(agent: agent, request: approval.request, label: label))
+        {
           Text("Allow")
             .font(.caption.weight(.semibold))
             .foregroundStyle(Theme.onAccent)
@@ -380,11 +378,38 @@ extension PanelRow {
     branch.isEmpty ? project : "\(project) · \(branch)"
   }
 
-  var approvalRequest: RequestID? {
+  /// `nil` without a summary, because the owner must see what a button allows. The server sends a
+  /// summary only for the first row with a request.
+  var approval: PanelApproval? {
     guard status == .waiting, !agent.rawValue.isEmpty,
-      let request, !request.rawValue.isEmpty
+      let request, !request.rawValue.isEmpty,
+      let requestSummary, !requestSummary.isEmpty
     else { return nil }
-    return request
+    return PanelApproval(request: request, summary: requestSummary)
+  }
+}
+
+struct PanelApproval {
+  let request: RequestID
+  let summary: String
+}
+
+extension PanelAnswer {
+  var label: LocalizedStringResource {
+    switch self {
+    case .allowing: "Allowing…"
+    case .denying: "Denying…"
+    case .allowed: "Allowed"
+    case .denied: "Denied"
+    case .alreadyHandled: "Already handled"
+    }
+  }
+
+  var color: Color {
+    switch self {
+    case .allowing, .allowed: Theme.accent
+    case .denying, .denied, .alreadyHandled: Theme.muted
+    }
   }
 }
 

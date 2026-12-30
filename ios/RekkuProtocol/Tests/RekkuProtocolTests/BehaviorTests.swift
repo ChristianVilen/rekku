@@ -431,20 +431,29 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     #expect(try jsonValue(reencoded) == jsonValue(legacy))
   }
 
-  @Test func `Panel row omits nil pendingAction and round-trips allowing and denying`() throws {
+  @Test func `Panel row omits a nil answer and round-trips each answer`() throws {
     let base = PanelRow(
       agent: AgentID(rawValue: "a1"), project: "p", branch: "b", status: .waiting,
       request: RequestID(rawValue: "r1"))
     let encodedBase = try encodedObject(base)
-    #expect(encodedBase["pendingAction"] == nil)
+    #expect(encodedBase["answer"] == nil)
 
-    for action in [PanelPendingAction.allowing, .denying] {
+    for answer in [PanelAnswer.allowing, .denying, .allowed, .denied, .alreadyHandled] {
       var row = base
-      row.pendingAction = action
+      row.answer = answer
       let data = try JSONEncoder().encode(row)
       let decoded = try JSONDecoder().decode(PanelRow.self, from: data)
       #expect(decoded == row)
-      #expect(decoded.pendingAction == action)
+      #expect(decoded.answer == answer)
     }
+  }
+
+  @Test func `Panel row decodes the content of an app that wrote pendingAction`() throws {
+    let old = Data(
+      #"{"agent":"a1","project":"p","branch":"b","status":"waiting","request":"r1","pendingAction":"allowing"}"#
+        .utf8)
+    let row = try JSONDecoder().decode(PanelRow.self, from: old)
+    #expect(row.request == RequestID(rawValue: "r1"))
+    #expect(row.answer == nil)
   }
 }

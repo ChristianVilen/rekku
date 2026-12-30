@@ -82,6 +82,25 @@ struct AgentPanelLiveActivity: Widget {
       ],
       more: 0)
 
+    /// The second agent has no summary, so it must never get buttons, also not when the first one
+    /// has its answer.
+    fileprivate static func twoRequests(_ answer: PanelAnswer?) -> PanelState {
+      PanelState(
+        waiting: 2, working: 0, done: 0,
+        rows: [
+          PanelRow(
+            agent: AgentID(rawValue: "a1"), project: "weather-app", branch: "fix-login",
+            status: .waiting, reason: .approval, since: secondsAgo(4 * 60),
+            request: RequestID(rawValue: "1:req-1"),
+            requestSummary: "Bash: cargo test --workspace", answer: answer),
+          PanelRow(
+            agent: AgentID(rawValue: "a2"), project: "notes-server", branch: "migrate-db",
+            status: .waiting, reason: .approval, since: secondsAgo(60),
+            request: RequestID(rawValue: "2:req-1")),
+        ],
+        more: 0)
+    }
+
     fileprivate static let threeRows = PanelState(
       waiting: 1, working: 3, done: 1,
       rows: [
@@ -180,6 +199,16 @@ struct AgentPanelLiveActivity: Widget {
     AgentPanelLiveActivity()
   } contentStates: {
     PanelState.oneWaiting
+  }
+
+  #Preview("Lock screen, answers", as: .content, using: AgentPanelAttributes()) {
+    AgentPanelLiveActivity()
+  } contentStates: {
+    PanelState.twoRequests(nil)
+    PanelState.twoRequests(.allowing)
+    PanelState.twoRequests(.allowed)
+    PanelState.twoRequests(.denied)
+    PanelState.twoRequests(.alreadyHandled)
   }
 
   // The preview macro cannot make the content stale, and a widget extension shows only widget
