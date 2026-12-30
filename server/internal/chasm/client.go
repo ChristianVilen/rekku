@@ -716,7 +716,6 @@ func (c *Client) liveState(ctx context.Context, agent string) (*live, error) {
 	})
 }
 
-// fetchContent gets a part of the content of an item.
 func (c *Client) fetchContent(ctx context.Context, agent, item string, offset, limit int) (string, int, error) {
 	result, err := c.fetch(ctx, func(id uint32) (json.RawMessage, error) {
 		return FetchItem(id, agent, item, offset, limit), c.readyLocked(agent)
@@ -754,7 +753,6 @@ func (c *Client) fetch(ctx context.Context, command func(id uint32) (json.RawMes
 	}
 }
 
-// itemContent reads the body of a Fetched.
 func itemContent(result variant, log *onceLog) (text string, total int, err error) {
 	if result.name != "Ok" {
 		var reason variant

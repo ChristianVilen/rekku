@@ -25,10 +25,8 @@ import (
 // Version is the version of the rekku server and CLI.
 const Version = "0.2.0"
 
-// idleTimeout is how long a connection stays open between two requests.
 const idleTimeout = 2 * time.Minute
 
-// Server is the HTTPS server on the tailnet.
 type Server struct {
 	ts            *tsnet.Server
 	lc            *local.Client

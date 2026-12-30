@@ -67,7 +67,6 @@ func (chat *Chat) signal() {
 	}
 }
 
-// Close stops following the chat.
 func (chat *Chat) Close() {
 	c := chat.client
 	c.mu.Lock()

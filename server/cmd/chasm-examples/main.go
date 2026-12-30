@@ -161,7 +161,8 @@ var scenarios = []scenario{
 			r.prompt("agents 1000 Explore:sonnet:hold", "steer"), r.runningTask,
 			r.stopTask("Done"), r.noTask, r.stopTask("Rejected"))
 	}},
-	// The examples from here on make worktrees, so they come last.
+	// The examples from here on make worktrees or repositories, so they come
+	// last.
 	{"sidebar", func(r *recorder) error {
 		return r.steps(r.session("Claude", 50), r.workspace, r.arrangeSidebar,
 			r.prompt("subagent 3", "steer"), r.subagent, r.idle(1))

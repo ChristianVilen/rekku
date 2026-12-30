@@ -1,8 +1,8 @@
 package protocol
 
-// Messages from the phone. Each one except Hello has an ID that the server
-// repeats in Re of its OK or Error answer. Action is a ULID so retries are
-// idempotent.
+// Messages from the phone. Each one except Hello has an ID. On the WebSocket,
+// the server repeats it in Re of its answer. POST /v1/action does not use it.
+// Action is a ULID so retries are idempotent.
 
 type Hello struct {
 	Protocol int    `json:"protocol"`

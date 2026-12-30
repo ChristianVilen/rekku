@@ -94,7 +94,9 @@ func (r *recorder) close() {
 	_ = r.cmd.Wait()
 }
 
-// take records a line of the bridge.
+// take records a line of the bridge, without the owner's settings and the
+// numbers that change with each sample. It fails if the bridge refused a
+// command.
 func (r *recorder) take(line string) error {
 	var v object
 	if err := json.Unmarshal([]byte(line), &v); err != nil {
@@ -186,7 +188,7 @@ func (r *recorder) act(id string, msg protocol.ClientMessage, live object) (obje
 	return r.run(id, action)
 }
 
-// setUp runs an action that the phone does not have.
+// setUp runs a Chasm action that is not made from a message of the phone.
 func (r *recorder) setUp(action object) (object, error) {
 	return r.run(newULID(), json.RawMessage(marshal(action)))
 }
@@ -203,7 +205,6 @@ func (r *recorder) run(id string, action json.RawMessage) (object, error) {
 	return result, nil
 }
 
-// fetch sends a Fetch and returns the body of its answer.
 func (r *recorder) fetch(command func(id uint32) json.RawMessage) (object, error) {
 	id := fetchID + r.fetches
 	r.fetches++

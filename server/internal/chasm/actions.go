@@ -408,7 +408,8 @@ func action(name string, body any) json.RawMessage {
 	return encode(map[string]any{name: body})
 }
 
-// encode never fails: it gets only types of this package.
+// encode never fails: it gets only types of this package and values decoded
+// from JSON.
 func encode(v any) json.RawMessage {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -419,7 +420,8 @@ func encode(v any) json.RawMessage {
 	return bytes.TrimSpace(b.Bytes())
 }
 
-// rejection is the function rejection for the target of this action.
+// rejection returns the error for a refusal by Chasm. Some reasons have another
+// text for this action.
 func (p *pending) rejection(reason variant) *Error {
 	switch {
 	case p.on == onProject && reason.name == "NotFound":

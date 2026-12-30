@@ -296,7 +296,6 @@ func (r *recorder) storeImage() error {
 	return err
 }
 
-// change changes the newest prompt.
 func (r *recorder) change(do protocol.QueuedDo) func() error {
 	return func() error {
 		id := newULID()
@@ -661,7 +660,6 @@ func (r *recorder) writeFile(name, content string) error {
 	return os.WriteFile(filepath.Join(r.repo, name), []byte(content), 0o644)
 }
 
-// changeFiles changes, adds, deletes, and renames files.
 func (r *recorder) changeFiles() error {
 	steps := []error{
 		r.writeFile("changed.txt", strings.Replace(numbered("apple", 8), "apple 4\n", "a ripe apple\n", 1)),

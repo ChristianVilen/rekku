@@ -1,5 +1,4 @@
-// Package protocol holds the types and JSON encoding of the Rekku protocol,
-// version 2.
+// Package protocol holds the types and JSON encoding of the Rekku protocol.
 package protocol
 
 import "errors"

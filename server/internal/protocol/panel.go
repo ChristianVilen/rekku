@@ -14,8 +14,8 @@ type PanelState struct {
 }
 
 // PanelRow omits the agent title because the lock screen is visible to others.
-// RequestSummary is set only on the first waiting row with a request and is
-// hidden behind .privacySensitive() on the device.
+// RequestSummary is set only on the first waiting row with a request. The app
+// marks it .privacySensitive(), so iOS can hide it.
 type PanelRow struct {
 	Agent          string      `json:"agent"`
 	Project        string      `json:"project"`

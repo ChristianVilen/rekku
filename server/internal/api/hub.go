@@ -209,7 +209,6 @@ func (h *Hub) sendListsLocked(c *conn) {
 	}
 }
 
-// SetProjects takes a new project list and gives it to each connection.
 func (h *Hub) SetProjects(list []protocol.Project) {
 	data := mustEncode(protocol.Projects{Projects: list})
 	h.mu.Lock()
@@ -280,7 +279,6 @@ func usageMessage(plans []protocol.UsagePlan) []byte {
 	return mustEncode(protocol.Usage{Plans: current})
 }
 
-// setupAgent returns the agent of a setup, or an empty string.
 func (h *Hub) setupAgent(setup string) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

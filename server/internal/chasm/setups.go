@@ -12,7 +12,6 @@ import (
 	"rekku/internal/protocol"
 )
 
-// Wire limits for a setup.
 const (
 	maxStep          = 200
 	maxSetupMessage  = 1000

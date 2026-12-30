@@ -23,8 +23,8 @@ const maxFieldValue = 500
 
 // toolCall is what a tool call and an approval have in common.
 type toolCall struct {
-	// kind is Chasm's ToolKind, or "" for an approval, which has only the
-	// name.
+	// kind is Chasm's ToolKind. An approval has none, so kind is then the
+	// name of the tool, or "Mcp" for an MCP tool.
 	kind  string
 	name  string
 	input map[string]any

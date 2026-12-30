@@ -12,7 +12,7 @@ import (
 
 const keptToolImages = 1024
 
-// index holds the rows of Chasm's Index topic that make the agent list.
+// index holds the rows of Chasm's Index topic that make the lists for the phone.
 type index struct {
 	log         *onceLog
 	sessions    map[string]session
@@ -81,7 +81,7 @@ type session struct {
 	// Unseen means that the last turn has something that the owner has not
 	// read.
 	Unseen bool `json:"unseen"`
-	// Disposition is Snoozed or Archived.
+	// Disposition is Snoozed or Archived, or empty for an ordinary agent.
 	Disposition    variant    `json:"disposition"`
 	Subagents      []subagent `json:"subagents"`
 	CreatedMs      int64      `json:"created_ms"`
@@ -245,7 +245,8 @@ func (x *index) upsert(row variant) bool {
 			x.log.skip("index row", row.name)
 			return false
 		}
-		x.phase = d.Phase // It is not a part of the lists.
+		// The phase is not in the lists, so it does not count as a change.
+		x.phase = d.Phase
 		usage := usagePlans(d.Usage, x.log)
 		profiles := make(map[string]profileRow, len(d.Profiles))
 		for _, p := range d.Profiles {
