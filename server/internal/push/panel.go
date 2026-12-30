@@ -245,3 +245,37 @@ func environment(sandbox bool) string {
 	}
 	return "production"
 }
+
+func samePanelState(a, b protocol.PanelState) bool {
+	return a.Waiting == b.Waiting && a.Working == b.Working && a.Done == b.Done &&
+		a.More == b.More && a.AwakeUntil == b.AwakeUntil && slices.Equal(a.Rows, b.Rows)
+}
+
+func samePanelStructure(a, b protocol.PanelState) bool {
+	return a.Waiting == b.Waiting && a.Working == b.Working && a.Done == b.Done &&
+		a.More == b.More && a.AwakeUntil == b.AwakeUntil &&
+		slices.EqualFunc(a.Rows, b.Rows, samePanelRowStructure)
+}
+
+func samePanelRowStructure(a, b protocol.PanelRow) bool {
+	return a.Agent == b.Agent && a.Project == b.Project && a.Branch == b.Branch &&
+		a.Status == b.Status && a.Reason == b.Reason && a.Automation == b.Automation &&
+		a.Since == b.Since && a.Request == b.Request && a.RequestSummary == b.RequestSummary
+}
+
+func waitingNeedsAttention(prev, curr protocol.PanelState) bool {
+	if curr.Waiting > prev.Waiting {
+		return true
+	}
+	for _, row := range curr.Rows {
+		if row.Status != protocol.AgentWaiting {
+			continue
+		}
+		if !slices.ContainsFunc(prev.Rows, func(old protocol.PanelRow) bool {
+			return samePanelRowStructure(old, row)
+		}) {
+			return true
+		}
+	}
+	return false
+}

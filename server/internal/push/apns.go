@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -40,10 +41,14 @@ type apnsError struct {
 }
 
 func (e *apnsError) Error() string {
+	msg := fmt.Sprintf("APNs HTTP %d", e.Status)
 	if e.Reason != "" {
-		return fmt.Sprintf("APNs HTTP %d (%s)", e.Status, e.Reason)
+		msg += " (" + e.Reason + ")"
 	}
-	return fmt.Sprintf("APNs HTTP %d", e.Status)
+	if e.RetryAfter > 0 {
+		msg += ", retry after " + e.RetryAfter.String()
+	}
+	return msg
 }
 
 // apnsReason returns the reason of an APNs error answer, or "".
@@ -87,11 +92,16 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 	if v == "" {
 		return 0
 	}
-	if secs, err := strconv.Atoi(v); err == nil {
-		if secs <= 0 {
+	if secs, err := strconv.ParseUint(v, 10, 64); err == nil {
+		if secs == 0 {
 			return 0
 		}
+		if secs > uint64(math.MaxInt64/time.Second) {
+			return time.Duration(math.MaxInt64)
+		}
 		return time.Duration(secs) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) {
+		return time.Duration(math.MaxInt64)
 	}
 	if at, err := http.ParseTime(v); err == nil {
 		if d := at.Sub(now); d > 0 {
@@ -413,9 +423,13 @@ func (c *Client) postOnce(ctx context.Context, rawURL string, header http.Header
 	}
 	var errBody apnsErrorBody
 	_ = json.Unmarshal(respBody, &errBody)
+	var retryAfter time.Duration
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+		retryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), time.Now())
+	}
 	return nil, &apnsError{
 		Status:     resp.StatusCode,
 		Reason:     errBody.Reason,
-		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+		RetryAfter: retryAfter,
 	}
 }
