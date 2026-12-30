@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"time"
 
 	"rekku/internal/protocol"
 	"rekku/internal/redact"
@@ -395,7 +396,7 @@ func (x *index) has(agent string) bool {
 // project the agents are in the order of Chasm's sidebar.
 func (x *index) agents() []protocol.Agent {
 	list := []protocol.Agent{}
-	for _, c := range byActivity(x.cards()) {
+	for _, c := range byActivity(x.cards(), time.Now()) {
 		for _, s := range c.agents {
 			if s.shown() {
 				list = append(list, x.agent(s, c))

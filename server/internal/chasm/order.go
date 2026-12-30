@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"rekku/internal/protocol"
 )
@@ -319,10 +320,15 @@ func (x *index) compareCards(a, b *card) int {
 	)
 }
 
-// byActivity moves the projects with an active agent first, in the order that
-// they have, and then the others, latest activity first. The cards of a
-// project stay together and keep their order. A snoozed agent does not count.
-func byActivity(cards []*card) []*card {
+// quietAfter is how long after its last activity a project moves down the list,
+// so that projects do not change places each time an agent stops and starts.
+const quietAfter = 30 * time.Minute
+
+// byActivity moves the active projects first, in the order that they have, and
+// then the others, latest activity first. A project is active while one of its
+// agents is, and for quietAfter after that. The cards of a project stay
+// together and keep their order. A snoozed agent does not count.
+func byActivity(cards []*card, now time.Time) []*card {
 	type projectKey struct {
 		known   bool
 		project string
@@ -332,6 +338,7 @@ func byActivity(cards []*card) []*card {
 		latestMs int64
 	}
 	keyOf := func(c *card) projectKey { return projectKey{c.known, c.project} }
+	quietMs := now.Add(-quietAfter).UnixMilli()
 	ranks := map[projectKey]rank{}
 	for _, c := range cards {
 		r := ranks[keyOf(c)]
@@ -340,9 +347,9 @@ func byActivity(cards []*card) []*card {
 				continue
 			}
 			status, _, _ := s.status()
-			r.active = r.active || status != protocol.AgentIdle
 			// A new agent has no activity yet.
 			r.latestMs = max(r.latestMs, s.LastActivityMs, s.CreatedMs)
+			r.active = r.active || status != protocol.AgentIdle || r.latestMs > quietMs
 		}
 		ranks[keyOf(c)] = r
 	}

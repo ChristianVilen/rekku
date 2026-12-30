@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The projects and worktrees of the order tests. The projects "a" and "b"
@@ -235,6 +236,9 @@ func TestProjectsByActivity(t *testing.T) {
 		snoozed  = `,"disposition":{"Snoozed":{"since_ms":1}}`
 	)
 	working := func(row string) string { return strings.Replace(row, `{"Idle":{}}`, `{"Working":{}}`, 1) }
+	lastActive := func(minutes int) string {
+		return fmt.Sprintf(`,"last_activity_ms":%d`, time.Now().Add(-time.Duration(minutes)*time.Minute).UnixMilli())
+	}
 	quiet := chat("a1", "a", "/a", 5, "")
 	tests := []struct {
 		name     string
@@ -248,6 +252,18 @@ func TestProjectsByActivity(t *testing.T) {
 		{
 			"active projects keep the sidebar order",
 			[]string{working(chat("a1", "a", "/a", 1, "")), working(chat("b1", "b", "/b", 2, `,"last_activity_ms":99`))}, nil, "a1 b1",
+		},
+		{
+			"a project keeps its place for 30 minutes after its last activity",
+			[]string{chat("a1", "a", "/a", 1, lastActive(29)), working(chat("b1", "b", "/b", 1, lastActive(0)))}, nil, "a1 b1",
+		},
+		{
+			"projects of the last 30 minutes keep the sidebar order",
+			[]string{chat("a1", "a", "/a", 1, lastActive(29)), chat("b1", "b", "/b", 1, lastActive(1))}, nil, "a1 b1",
+		},
+		{
+			"a project moves down after 30 minutes without activity",
+			[]string{chat("a1", "a", "/a", 1, lastActive(31)), working(chat("b1", "b", "/b", 1, lastActive(0)))}, nil, "b1 a1",
 		},
 		{
 			"quiet projects by latest activity",
