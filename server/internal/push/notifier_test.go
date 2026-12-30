@@ -443,6 +443,31 @@ func TestFailedPushIsTriedAgain(t *testing.T) {
 		h.wantFailed(first)
 		h.wantSent()
 	})
+	// startAway leaves a failed push that asks the Mac again before its next
+	// try, and runs during inside that check.
+	startAway := func(t *testing.T, during func(*harness)) *harness {
+		h := newHarness(t, atMacPhone("A"))
+		h.away = true
+		h.sendErr["A"] = errNetwork
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Second)
+		h.sendErr["A"] = nil
+		h.duringAway = func() { during(h) }
+		return h
+	}
+	t.Run("not when the owner acts during the away check", func(t *testing.T) {
+		h := startAway(t, func(h *harness) { h.n.ResetAgent("a1") })
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+	t.Run("held back when the app opens during the away check", func(t *testing.T) {
+		h := startAway(t, func(h *harness) { h.n.SetDeviceActive("A", true) })
+		h.runUntil(time.Minute)
+		h.wantSent()
+		h.disconnect("A")
+		h.wantSent(at(first, time.Minute))
+	})
 	t.Run("not when APNs refused it", func(t *testing.T) {
 		for _, err := range []error{
 			&apnsError{Status: 410, Reason: "Unregistered"},
@@ -1868,6 +1893,25 @@ func TestResetAutomationRun(t *testing.T) {
 		h.runUntil(time.Minute)
 		h.wantSent()
 	})
+}
+
+func TestResetAutomationRunEndsCooldown(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	run := protocol.AutomationRun{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"}
+	working := run
+	working.Kind = protocol.AutomationWorking
+	h.n.HandleAutomations(nil)
+	h.n.HandleAutomations([]protocol.AutomationRun{run})
+	h.runUntil(10 * time.Second)
+	h.n.ResetAutomationRun("r1")
+	h.n.HandleAutomations([]protocol.AutomationRun{working})
+	h.runUntil(15 * time.Second)
+	h.n.HandleAutomations([]protocol.AutomationRun{run})
+	h.runUntil(time.Hour)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", kind: "waiting"},
+		sentPush{at: 20 * time.Second, device: "A", kind: "waiting", silent: true},
+	)
 }
 
 func TestHandleAutomationsPreservesCooldownAcrossWorking(t *testing.T) {

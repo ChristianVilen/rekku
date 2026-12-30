@@ -71,6 +71,8 @@ type fakePanelSender struct {
 	unknown    map[string]bool  // the channels that APNs does not know
 	startErr   map[string]error // device ID -> the error of its start
 	channelErr error            // the error of each update and end
+	createErr  error            // the error of each new channel
+	creates    []time.Duration  // when each new channel was asked for, since testStart
 	// While block is not nil, an update that is the only push on its way
 	// sends a value to entered and then waits until block is closed.
 	block    chan struct{}
@@ -115,6 +117,10 @@ func (f *fakePanelSender) CreatePanelChannel(_ context.Context, sandbox bool) (s
 	defer f.finish()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.creates = append(f.creates, f.clock.Now().Sub(testStart))
+	if f.createErr != nil {
+		return "", f.createErr
+	}
 	env := environment(sandbox)
 	f.made[env]++
 	return fmt.Sprintf("%s-%d", env, f.made[env]), nil
@@ -800,6 +806,47 @@ func TestPanelFailedUpdateIsTriedAgainAfterAMinute(t *testing.T) {
 	h.setChannelErr(nil)
 	h.runUntil(2 * time.Minute)
 	h.wantCalls(append(calls, updateCall(73*time.Second, "1 needs you · 1 working", true))...)
+}
+
+func TestPanelFailedChannelIsTriedAgain(t *testing.T) {
+	h := newPanelHarness(t, panelRecord{}, iphone("A"))
+	h.sender.createErr = errors.New("network down")
+	h.set("a1", "working")
+	h.runUntil(30 * time.Second)
+	h.set("a1", "waiting")
+	h.runUntil(time.Minute)
+	if want := []time.Duration{0}; !slices.Equal(h.sender.creates, want) {
+		t.Fatalf("new channels asked for at %v, want %v", h.sender.creates, want)
+	}
+	h.wantStored()
+
+	h.sender.createErr = nil
+	h.runUntil(20 * time.Minute)
+	if want := []time.Duration{0, 10 * time.Minute}; !slices.Equal(h.sender.creates, want) {
+		t.Errorf("new channels asked for at %v, want %v", h.sender.creates, want)
+	}
+	h.wantStartsAndEnds(startCall(10*time.Minute, "A", "1 needs you"))
+}
+
+func TestPanelFailedEndIsTriedAgain(t *testing.T) {
+	h := newPanelHarness(t, panelRecord{}, iphone("A"))
+	h.set("a1", "working")
+	h.runUntil(time.Minute)
+	h.set("a1", "done")
+	h.runUntil(2 * time.Minute)
+	h.setChannelErr(errors.New("network down"))
+	h.runUntil(12*time.Minute - ms)
+	calls := []panelCall{
+		startCall(0, "A", "1 working"),
+		endCall(11*time.Minute, "1 done"),
+	}
+	h.wantStartsAndEnds(calls...)
+	h.wantStored("A")
+
+	h.setChannelErr(nil)
+	h.runUntil(time.Hour)
+	h.wantStartsAndEnds(append(calls, endCall(12*time.Minute, "1 done"))...)
+	h.wantStored()
 }
 
 func TestPanelLostChannelStartsAgain(t *testing.T) {
