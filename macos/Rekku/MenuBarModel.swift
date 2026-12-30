@@ -20,6 +20,8 @@ final class MenuBarModel {
     .appendingPathComponent("Library/Logs/Rekku/server.log")
 
   private static let registeredAgentKey = "registeredLaunchAgent"
+  /// Set from before a renewal unregisters the agent until the agent is registered again.
+  private static let renewingAgentKey = "renewingLaunchAgent"
 
   private enum AgentChange {
     case starting
@@ -37,7 +39,9 @@ final class MenuBarModel {
   private(set) var pairCode: PairCode?
   private(set) var agentState: LaunchAgentState
   private(set) var isLoading = false
-  private(set) var errorMessage: String?
+  /// Stays until the next action, so that a refresh does not hide why an action failed.
+  private var actionError: String?
+  private var fetchError: String?
   private var agentChange: AgentChange?
   private var isNotResponding = false
 
@@ -60,6 +64,10 @@ final class MenuBarModel {
       return .notResponding
     }
     return agentState == .requiresApproval ? .requiresApproval : .stopped
+  }
+
+  var errorMessage: String? {
+    actionError ?? fetchError
   }
 
   var isServerRunning: Bool {
@@ -92,7 +100,6 @@ final class MenuBarModel {
       awake: AwakeStatus?,
       devices: [PairedDevice],
       pairCode: PairCode? = nil,
-      errorMessage: String? = nil,
       stateDirectory: URL = UnixControlClient.defaultStateDirectory()
     ) {
       self.client = client
@@ -104,7 +111,6 @@ final class MenuBarModel {
       self.devices = devices
       self.pairCode = pairCode
       self.agentState = launchAgent.status
-      self.errorMessage = errorMessage
     }
   #endif
 
@@ -114,13 +120,11 @@ final class MenuBarModel {
     startDirectoryWatcher()
     Task { [weak self] in
       await self?.refresh()
-      // Last, because a refresh clears the error message.
       await self?.renewOutdatedAgent()
     }
   }
 
   func refresh() async {
-    errorMessage = nil
     beginLoading()
     defer { endLoading() }
     await fetchState()
@@ -138,7 +142,6 @@ final class MenuBarModel {
       if status.isStarting {
         clearServerState()
         serverStatus = status
-        errorMessage = nil
         scheduleFollowUp()
         return
       }
@@ -151,7 +154,7 @@ final class MenuBarModel {
       awake = awakeStatus
       devices = deviceList
       isNotResponding = false
-      errorMessage = nil
+      fetchError = nil
 
       if let existingCode = pairCode, existingCode.expires <= Date() {
         pairCode = nil
@@ -162,7 +165,7 @@ final class MenuBarModel {
       if !handleNoAnswer(error) {
         clearServerState()
         isNotResponding = true
-        errorMessage = error.localizedDescription
+        fetchError = error.localizedDescription
         scheduleFollowUp()
       }
     }
@@ -170,7 +173,7 @@ final class MenuBarModel {
 
   func startServer() async {
     guard agentChange == nil else { return }
-    errorMessage = nil
+    actionError = nil
     agentChange = .starting
     beginLoading()
     defer {
@@ -185,10 +188,11 @@ final class MenuBarModel {
       // An agent that is registered already throws too. It can still have old settings.
       guard launchAgent.status == .enabled else {
         agentState = launchAgent.status
-        errorMessage = error.localizedDescription
+        actionError = error.localizedDescription
         return
       }
     }
+    defaults.set(false, forKey: Self.renewingAgentKey)
     agentState = launchAgent.status
     if agentState == .requiresApproval {
       return
@@ -206,10 +210,15 @@ final class MenuBarModel {
 
   func stopServer() async {
     guard agentChange == nil else { return }
+    defaults.set(false, forKey: Self.renewingAgentKey)
+    await unregisterAgent()
+  }
+
+  private func unregisterAgent() async {
     agentState = launchAgent.status
     guard agentState == .enabled else { return }
 
-    errorMessage = nil
+    actionError = nil
     agentChange = .stopping
     beginLoading()
     defer {
@@ -223,7 +232,7 @@ final class MenuBarModel {
       clearServerState()
     } catch {
       agentState = launchAgent.status
-      errorMessage = error.localizedDescription
+      actionError = error.localizedDescription
       return
     }
 
@@ -231,19 +240,28 @@ final class MenuBarModel {
   }
 
   /// Registers a server that is on again if an update changed its plist, because launchd keeps the
-  /// settings from the time of the registration.
+  /// settings from the time of the registration. Also completes a renewal that failed or was cut
+  /// off after the agent was unregistered.
   func renewOutdatedAgent() async {
-    guard launchAgent.status == .enabled,
-      let definition = launchAgent.definition,
-      definition != defaults.data(forKey: Self.registeredAgentKey)
-    else { return }
-    await stopServer()
-    guard launchAgent.status != .enabled else { return }
+    guard agentChange == nil else { return }
+    switch launchAgent.status {
+    case .enabled:
+      guard let definition = launchAgent.definition,
+        definition != defaults.data(forKey: Self.registeredAgentKey)
+      else { return }
+      defaults.set(true, forKey: Self.renewingAgentKey)
+      await unregisterAgent()
+      guard launchAgent.status != .enabled else { return }
+    case .notRegistered, .notFound:
+      guard defaults.bool(forKey: Self.renewingAgentKey) else { return }
+    case .requiresApproval:
+      return
+    }
     await startServer()
   }
 
   func startPairing() async {
-    errorMessage = nil
+    actionError = nil
     do {
       pairCode = try await client.pair()
     } catch {
@@ -257,7 +275,7 @@ final class MenuBarModel {
 
   func removeDevice(_ id: String) async {
     let generation = bumpGeneration()
-    errorMessage = nil
+    actionError = nil
     do {
       try await client.removeDevice(id: id)
       guard generation == refreshGeneration else { return }
@@ -270,7 +288,7 @@ final class MenuBarModel {
 
   func setAwake(seconds: Int) async {
     let generation = bumpGeneration()
-    errorMessage = nil
+    actionError = nil
     do {
       let updated = try await client.setAwake(seconds: seconds)
       guard generation == refreshGeneration else { return }
@@ -284,7 +302,7 @@ final class MenuBarModel {
 
   func turnOffAwake() async {
     let generation = bumpGeneration()
-    errorMessage = nil
+    actionError = nil
     do {
       let updated = try await client.awakeOff()
       guard generation == refreshGeneration else { return }
@@ -302,13 +320,13 @@ final class MenuBarModel {
 
   func showLog() {
     if !NSWorkspace.shared.open(Self.logFile) {
-      errorMessage = "There is no log yet at \(Self.logFile.path)."
+      actionError = "There is no log yet at \(Self.logFile.path)."
     }
   }
 
   private func handleFailure(_ error: any Error) {
     if !handleNoAnswer(error) {
-      errorMessage = error.localizedDescription
+      actionError = error.localizedDescription
     }
   }
 
@@ -403,6 +421,7 @@ final class MenuBarModel {
     devices = []
     pairCode = nil
     isNotResponding = false
+    fetchError = nil
     updateManualExpiryTimer()
   }
 }
