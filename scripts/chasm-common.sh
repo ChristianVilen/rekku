@@ -27,7 +27,7 @@ read_installed_version() {
             "Install Chasm from https://github.com/raine/chasm." \
             "If the command is not on your PATH, set CHASM_INSTALLED to its path."
     output="$("$installed" --version)" || die "$installed --version failed."
-    [[ "$output" =~ ^chasm\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]] ||
+    [[ "$output" =~ ^chasm\ ([0-9]+\.[0-9]+\.[0-9]+)(\+.+)?$ ]] ||
         die "Unexpected output from $installed --version: $output"
     version="${BASH_REMATCH[1]}"
     tag="v$version"

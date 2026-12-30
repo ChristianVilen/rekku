@@ -200,13 +200,14 @@ var scenarios = []scenario{
 			r.changeSetup(protocol.SetupSkip, "Done"), r.finished)
 	}},
 	// It works in a repository of its own, so that the files of the other
-	// examples are not in its changes.
+	// examples are not in its changes. The files change during the turn so
+	// Chasm's end-of-turn snapshot includes them in the turn's changes.
 	{"diffs", func(r *recorder) error {
 		if err := r.newRepository("diffs"); err != nil {
 			return err
 		}
-		return r.steps(r.session("Claude", 50), r.prompt("stream 1 1", "steer"), r.idle(1),
-			r.changeFiles, r.diffs)
+		return r.steps(r.session("Claude", 50), r.prompt("approval", "steer"), r.request,
+			r.changeFiles, r.approve(false), r.idle(1), r.diffs)
 	}},
 }
 

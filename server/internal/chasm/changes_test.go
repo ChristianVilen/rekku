@@ -347,7 +347,7 @@ func TestExampleDiffs(t *testing.T) {
 	var turns []protocol.ChangeTurn
 	for _, i := range []int{0, 1, 9} { // Branch, uncommitted, and the turn.
 		got := list(i)
-		if !slices.Equal(got.Files, files) || got.Message != "" || len(got.Turns) != 1 || got.Turns[0].Title != "stream 1 1" {
+		if !slices.Equal(got.Files, files) || got.Message != "" || len(got.Turns) != 1 || got.Turns[0].Title != "approval" {
 			t.Errorf("changes %d = %+v", i, got)
 		}
 		turns = got.Turns
