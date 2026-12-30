@@ -22,7 +22,8 @@ final class DraftImage: Identifiable {
   /// prompt.
   private(set) var preview: UIImage?
 
-  @ObservationIgnored private let load: @Sendable () async throws -> PickedImage
+  /// `nil` when the image is prepared, because the closure can hold a full photo of the camera.
+  @ObservationIgnored private var load: (@Sendable () async throws -> PickedImage)?
   @ObservationIgnored private let store: ImageStore?
   /// The file that `load` gave, until it is prepared. It stays after a failure, because a dropped or
   /// pasted image gives the same file at the next try.
@@ -43,7 +44,6 @@ final class DraftImage: Identifiable {
   /// An image of a prompt that was not sent.
   init(uploaded image: ChatImage) {
     store = nil
-    load = { throw ImagePreparer.Failure.unreadable }
     state = .ready(image)
   }
 
@@ -92,6 +92,7 @@ final class DraftImage: Identifiable {
 
   private func prepare() async throws -> PreparedImage {
     if let prepared { return prepared }
+    guard let load else { throw ImagePreparer.Failure.unreadable }
     let picked = try await load()
     if case .file(let url) = picked, url != copy {
       removeCopy()
@@ -104,6 +105,7 @@ final class DraftImage: Identifiable {
     let result = try await ImagePreparer.shared.prepare(picked)
     removeCopy()
     prepared = result
+    self.load = nil
     preview = result.preview
     return result
   }
