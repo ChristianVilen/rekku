@@ -49,7 +49,7 @@ func (c *conn) liveActivityConfigReq(m protocol.LiveActivityConfig) {
 		c.replyError(&m.ID, protocol.ErrorServer, "The server could not save the Live Activity settings.")
 		return
 	}
-	c.hub.liveActivityConfigChanged()
+	c.hub.liveActivityConfigChanged(c.device, m.PanelShown)
 	c.replyOK(m.ID)
 }
 

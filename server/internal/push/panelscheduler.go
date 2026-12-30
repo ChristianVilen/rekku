@@ -136,9 +136,10 @@ type PanelScheduler struct {
 	lost     bool
 	resumeAt time.Time
 
-	// rec changes only on the goroutine that sends, which saves it after
-	// each change.
-	rec panelRecord
+	// Only the goroutine that sends saves rec, so that the saves come in
+	// order. unsaved tells it that another goroutine changed rec.
+	rec     panelRecord
+	unsaved bool
 	// lastSent is the content that the panels show, or nil if the server
 	// does not know it.
 	lastSent *protocol.PanelState
@@ -153,6 +154,10 @@ type PanelScheduler struct {
 	// retryAt holds back the next update or end after one failed.
 	retryAt time.Time
 	tried   map[string]panelTry // device ID -> its last failed start
+	// turnedOff has the devices that turned Live Activities off while a push
+	// was on its way. A start that ends then shows no panel, also if the
+	// device turned them on again in the meantime.
+	turnedOff map[string]bool
 }
 
 // NewPanelScheduler returns a scheduler that sends with client to the
@@ -180,7 +185,7 @@ func newPanelScheduler(deps panelDeps) *PanelScheduler {
 	if rec.Running != nil {
 		slog.Info("the panel from before the restart runs on", "started", rec.Running.Started, "devices", len(rec.Running.Devices))
 	}
-	return &PanelScheduler{panelDeps: deps, rec: rec, tried: map[string]panelTry{}}
+	return &PanelScheduler{panelDeps: deps, rec: rec, tried: map[string]panelTry{}, turnedOff: map[string]bool{}}
 }
 
 // HandleAgents takes the latest agent snapshot. It does not wait for a push.
@@ -266,14 +271,16 @@ func (s *PanelScheduler) SetConnected(connected bool) {
 	}
 }
 
-// ShowsOn reports whether the device has a panel.
+// ShowsOn reports whether the owner can see the panel on the device. A panel
+// that the server does not know gets no updates, so it does not count, also if
+// the app reports it.
 func (s *PanelScheduler) ShowsOn(deviceID string) bool {
 	if s == nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.hasPanelLocked(deviceID)
+	return s.hasPanelLocked(deviceID) && !s.rec.Running.Dismissed[deviceID]
 }
 
 // LiveActivityConfigChanged tells the scheduler that a device saved its Live
@@ -281,15 +288,37 @@ func (s *PanelScheduler) ShowsOn(deviceID string) bool {
 // has none, the scheduler starts the panel on that device. If the device took
 // the token of another device ID, or turned Live Activities off, the scheduler
 // corrects the record of the panel.
-func (s *PanelScheduler) LiveActivityConfigChanged() {
+//
+// panelShown is what the app reports, or nil if it reports nothing. If the
+// owner removed the panel, only the next start for another reason brings it
+// back.
+func (s *PanelScheduler) LiveActivityConfigChanged(deviceID string, panelShown *bool) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.closed {
-		s.wakeLocked(s.now())
+	if s.closed {
+		return
 	}
+	// run can come after the next message, and then does not see that the
+	// owner turned Live Activities off and on.
+	devices := s.devices()
+	if s.followDevicesLocked(devices) {
+		s.unsaved = true
+	}
+	if s.sending {
+		for _, d := range devices {
+			if !d.LiveActivityEnabled {
+				s.turnedOff[d.ID] = true
+			}
+		}
+	}
+	// Without a panel in the record, the report is from before a start.
+	if panelShown != nil && s.hasPanelLocked(deviceID) && s.rec.Running.setDismissed(deviceID, !*panelShown) {
+		s.unsaved = true
+	}
+	s.wakeLocked(s.now())
 }
 
 // DeviceRemoved tells the scheduler that the store no longer has the device.
@@ -345,7 +374,7 @@ func (s *PanelScheduler) run() {
 			break
 		}
 		devices := s.devices()
-		if s.followDevicesLocked(devices) {
+		if s.followDevicesLocked(devices) || s.unsaved {
 			s.saveLocked()
 			continue
 		}
@@ -363,6 +392,7 @@ func (s *PanelScheduler) run() {
 // results into the state. The caller holds s.mu and has set s.sending, so no
 // other goroutine changes the record, and the saves come in order.
 func (s *PanelScheduler) sendLocked(act panelAction) {
+	clear(s.turnedOff)
 	s.mu.Unlock()
 	s.push(&act)
 	s.mu.Lock()
@@ -375,6 +405,7 @@ func (s *PanelScheduler) sendLocked(act panelAction) {
 // devices again afterwards. The caller holds s.mu and has set s.sending.
 func (s *PanelScheduler) saveLocked() {
 	rec := s.rec.clone()
+	s.unsaved = false
 	s.mu.Unlock()
 	if err := s.save(rec); err != nil {
 		slog.Warn("cannot save the panel record", "err", err)
@@ -660,8 +691,11 @@ func (s *PanelScheduler) applyLocked(act panelAction, now time.Time) bool {
 			changed = true
 		case act.kind == panelStart:
 			delete(s.tried, p.device.ID)
+			if s.turnedOff[p.device.ID] {
+				continue
+			}
 			if s.rec.Running == nil {
-				s.rec.Running = &panelRun{Started: now, Devices: map[string]string{}, Tokens: map[string]string{}}
+				s.rec.Running = newPanelRun(now)
 			}
 			s.rec.Running.Devices[p.device.ID] = p.channel.env
 			s.rec.Running.Tokens[p.device.ID] = p.device.LiveActivity.Token
@@ -723,8 +757,7 @@ func (s *PanelScheduler) followDevicesLocked(devices []pair.Device) bool {
 		token := d.LiveActivity.Token
 		if old := run.deviceWithToken(token); old != "" && !s.hasPanelLocked(d.ID) {
 			slog.Info("the panel moved to a new device ID", "from", old, "to", d.ID)
-			run.Devices[d.ID], run.Tokens[d.ID] = run.Devices[old], token
-			run.drop(old)
+			run.move(old, d.ID)
 			changed = true
 		}
 		switch {

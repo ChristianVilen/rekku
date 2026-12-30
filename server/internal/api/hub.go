@@ -133,11 +133,11 @@ func awakeUntil(st power.State) int64 {
 	return 0
 }
 
-func (h *Hub) liveActivityConfigChanged() {
+func (h *Hub) liveActivityConfigChanged(deviceID string, panelShown *bool) {
 	h.mu.Lock()
 	panel := h.panel
 	h.mu.Unlock()
-	panel.LiveActivityConfigChanged()
+	panel.LiveActivityConfigChanged(deviceID, panelShown)
 }
 
 func (h *Hub) setDeviceActive(deviceID string, active bool) {

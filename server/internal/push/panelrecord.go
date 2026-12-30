@@ -47,11 +47,41 @@ type panelRun struct {
 	// token that the device reported. A phone that is paired again gets a new
 	// device ID, and only its token shows that it has the panel already.
 	Tokens map[string]string `json:"tokens,omitempty"`
+	// Dismissed has the devices in Devices whose app reported that the panel
+	// is gone, because the owner removed it. It is in the file because the app
+	// reports again only when the owner opens it, which can be hours after a
+	// restart of the server.
+	Dismissed map[string]bool `json:"dismissed,omitempty"`
+}
+
+func newPanelRun(started time.Time) *panelRun {
+	return &panelRun{Started: started, Devices: map[string]string{}, Tokens: map[string]string{}, Dismissed: map[string]bool{}}
 }
 
 func (r *panelRun) drop(deviceID string) {
 	delete(r.Devices, deviceID)
 	delete(r.Tokens, deviceID)
+	delete(r.Dismissed, deviceID)
+}
+
+// move gives the panel of the device from to the device to.
+func (r *panelRun) move(from, to string) {
+	r.Devices[to], r.Tokens[to] = r.Devices[from], r.Tokens[from]
+	r.setDismissed(to, r.Dismissed[from])
+	r.drop(from)
+}
+
+// setDismissed reports whether the record changed.
+func (r *panelRun) setDismissed(deviceID string, dismissed bool) bool {
+	if r.Dismissed[deviceID] == dismissed {
+		return false
+	}
+	if dismissed {
+		r.Dismissed[deviceID] = true
+	} else {
+		delete(r.Dismissed, deviceID)
+	}
+	return true
 }
 
 // dropEnv removes the panels that listen to the channel of env.
@@ -83,9 +113,10 @@ func (r panelRecord) clone() panelRecord {
 	c := panelRecord{Channels: maps.Clone(r.Channels)}
 	if r.Running != nil {
 		c.Running = &panelRun{
-			Started: r.Running.Started,
-			Devices: maps.Clone(r.Running.Devices),
-			Tokens:  maps.Clone(r.Running.Tokens),
+			Started:   r.Running.Started,
+			Devices:   maps.Clone(r.Running.Devices),
+			Tokens:    maps.Clone(r.Running.Tokens),
+			Dismissed: maps.Clone(r.Running.Dismissed),
 		}
 	}
 	return c
@@ -105,6 +136,9 @@ func (r panelRecord) normalized() panelRecord {
 		}
 		if r.Running.Tokens == nil {
 			r.Running.Tokens = map[string]string{}
+		}
+		if r.Running.Dismissed == nil {
+			r.Running.Dismissed = map[string]bool{}
 		}
 		for _, env := range r.Running.Devices {
 			if r.Channels[env] == "" {

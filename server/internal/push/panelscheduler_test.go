@@ -79,8 +79,8 @@ type fakePanelSender struct {
 	entered  chan struct{}
 	inFlight int
 	overlap  bool
-	// duringStart runs one time, inside the next start.
-	duringStart func()
+	// Each of these runs one time, inside the next start or update.
+	duringStart, duringUpdate func()
 }
 
 // begin records c, if not nil, and counts a request on its way. It returns
@@ -149,6 +149,10 @@ func (f *fakePanelSender) UpdatePanel(_ context.Context, channel string, sandbox
 	f.states = append(f.states, st)
 	f.mu.Unlock()
 	defer f.finish()
+	if during := f.duringUpdate; during != nil {
+		f.duringUpdate = nil
+		during()
+	}
 	f.mu.Lock()
 	block, entered := f.block, f.entered
 	if f.inFlight > 1 {
@@ -299,7 +303,13 @@ func (h *panelHarness) configure(id, token string, enabled bool) {
 			d.LiveActivity = pair.PushToken{}
 		}
 	}
-	h.s.LiveActivityConfigChanged()
+	h.s.LiveActivityConfigChanged(id, nil)
+}
+
+// report tells the scheduler that the app of the device sees a panel or not.
+func (h *panelHarness) report(id string, shown bool) {
+	h.s.LiveActivityConfigChanged(id, &shown)
+	h.flush()
 }
 
 // flush runs the timers that are due now, as a real timer of 0 runs at once.
@@ -587,7 +597,7 @@ func TestPanelNewDeviceWhileRunning(t *testing.T) {
 	h.set("a1", "working")
 	h.runUntil(time.Minute)
 	h.devices = append(h.devices, iphone("B"))
-	h.s.LiveActivityConfigChanged()
+	h.s.LiveActivityConfigChanged("B", nil)
 	h.flush()
 	calls := []panelCall{
 		startCall(0, "A", "1 working"),
@@ -600,7 +610,7 @@ func TestPanelNewDeviceWhileRunning(t *testing.T) {
 	// token.
 	h.runUntil(2 * time.Minute)
 	h.devices[0].LiveActivity.Token = "la-A-2"
-	h.s.LiveActivityConfigChanged()
+	h.s.LiveActivityConfigChanged("A", nil)
 	h.flush()
 	h.wantCalls(calls...)
 }
@@ -1068,7 +1078,7 @@ func TestPanelWithoutChasm(t *testing.T) {
 		h.set("a1", "working")
 		h.s.SetConnected(false)
 		h.devices = append(h.devices, iphone("B"))
-		h.s.LiveActivityConfigChanged()
+		h.s.LiveActivityConfigChanged("B", nil)
 		h.runUntil(5 * time.Minute)
 		h.wantCalls(startCall(0, "A", "1 working"))
 		h.s.SetConnected(true)
@@ -1147,6 +1157,141 @@ func TestPanelShowsOn(t *testing.T) {
 	want("after the end", false, false)
 }
 
+func TestPanelThatTheOwnerRemoved(t *testing.T) {
+	const limit = 7*time.Hour + 50*time.Minute
+	wantShown := func(t *testing.T, h *panelHarness, id string, want bool) {
+		t.Helper()
+		if got := h.s.ShowsOn(id); got != want {
+			t.Errorf("shows on %s = %v, want %v", id, got, want)
+		}
+	}
+	// start leaves a panel on A that the owner removed after a minute.
+	start := func(t *testing.T, devices ...pair.Device) *panelHarness {
+		h := newPanelHarness(t, panelRecord{}, devices...)
+		h.set("a1", "working")
+		h.runUntil(time.Minute)
+		h.report("A", false)
+		wantShown(t, h, "A", false)
+		return h
+	}
+
+	t.Run("comes back with the next start", func(t *testing.T) {
+		h := start(t, iphone("A"))
+		h.runUntil(2 * time.Minute)
+		h.report("A", false)
+		h.set("a1", "waiting")
+		h.runUntil(limit - ms)
+		h.wantStartsAndEnds(startCall(0, "A", "1 working"))
+		wantShown(t, h, "A", false)
+		h.runUntil(limit)
+		h.wantStartsAndEnds(
+			startCall(0, "A", "1 working"),
+			endCall(limit, "1 needs you"),
+			startCall(limit, "A", "1 needs you"),
+		)
+		wantShown(t, h, "A", true)
+	})
+	t.Run("the app sees it again", func(t *testing.T) {
+		h := start(t, iphone("A"))
+		h.report("A", true)
+		wantShown(t, h, "A", true)
+	})
+	t.Run("an app that does not report changes nothing", func(t *testing.T) {
+		h := start(t, iphone("A"))
+		h.configure("A", "la-A", true)
+		wantShown(t, h, "A", false)
+	})
+	t.Run("only on that device", func(t *testing.T) {
+		h := start(t, iphone("A"), iphone("B"))
+		wantShown(t, h, "B", true)
+	})
+	t.Run("also after a restart of the server", func(t *testing.T) {
+		h := start(t, iphone("A"))
+		again := newPanelHarness(t, h.stored, iphone("A"))
+		again.set("a1", "working")
+		again.runUntil(time.Minute)
+		again.wantStartsAndEnds()
+		wantShown(t, again, "A", false)
+	})
+	t.Run("the phone pairs again", func(t *testing.T) {
+		h := start(t, iphone("A"))
+		h.devices = append(h.devices, pair.Device{ID: "B", Name: "iPhone"})
+		h.configure("B", "la-A", true)
+		wantShown(t, h, "B", false)
+		h.report("B", true)
+		wantShown(t, h, "B", true)
+	})
+	t.Run("the phone pairs again and reports at once", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.devices = []pair.Device{{ID: "A", LiveActivityEnabled: true}, {ID: "B", LiveActivity: pair.PushToken{Token: "la-A"}, LiveActivityEnabled: true}}
+		h.report("B", false)
+		h.runUntil(time.Hour)
+		h.wantStartsAndEnds(startCall(0, "A", "1 working"))
+		wantShown(t, h, "B", false)
+	})
+	t.Run("a report from before the start does not count", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.report("A", false)
+		h.sender.duringStart = func() { h.report("A", false) }
+		h.set("a1", "working")
+		wantShown(t, h, "A", true)
+	})
+	t.Run("a report without a panel of the server", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.report("A", true)
+		wantShown(t, h, "A", false)
+	})
+	for what, inFlight := range map[string]func(*panelHarness, func()){
+		"a start": func(h *panelHarness, during func()) {
+			h.sender.duringStart = during
+			h.set("a1", "working")
+		},
+		"an update": func(h *panelHarness, during func()) {
+			h.set("a1", "working")
+			h.sender.duringUpdate = during
+			h.set("a1", "waiting")
+		},
+	} {
+		t.Run("Live Activities turned off and on during "+what+" start it again", func(t *testing.T) {
+			h := newPanelHarness(t, panelRecord{}, iphone("A"))
+			inFlight(h, func() {
+				h.configure("A", "la-A", false)
+				wantShown(t, h, "A", false)
+				h.configure("A", "la-A", true)
+			})
+			h.runUntil(time.Minute)
+			starts := 0
+			for _, c := range h.calls() {
+				if c.kind == "start" {
+					starts++
+				}
+			}
+			if starts != 2 {
+				t.Errorf("%d starts, want the first and one new one: %v", starts, h.calls())
+			}
+			h.wantStored("A")
+			wantShown(t, h, "A", true)
+		})
+		t.Run("Live Activities turned off during "+what, func(t *testing.T) {
+			h := newPanelHarness(t, panelRecord{}, iphone("A"))
+			inFlight(h, func() { h.configure("A", "la-A", false) })
+			h.runUntil(time.Hour)
+			h.wantStartsAndEnds(startCall(0, "A", "1 working"))
+			h.wantStored()
+		})
+	}
+	t.Run("Live Activities turned off and on start it again", func(t *testing.T) {
+		h := start(t, iphone("A"))
+		// Both messages come before the scheduler evaluates.
+		h.configure("A", "la-A", false)
+		h.configure("A", "la-A", true)
+		h.report("A", false)
+		h.wantCalls(startCall(0, "A", "1 working"), startCall(time.Minute, "A", "1 working"))
+		wantShown(t, h, "A", true)
+	})
+}
+
 func TestPanelSendsNothingAfterClose(t *testing.T) {
 	h := newPanelHarness(t, panelRecord{}, iphone("A"))
 	h.set("a1", "working")
@@ -1157,7 +1302,7 @@ func TestPanelSendsNothingAfterClose(t *testing.T) {
 	h.runUntil(time.Hour)
 	h.set("a1", "done")
 	h.devices = append(h.devices, iphone("B"))
-	h.s.LiveActivityConfigChanged()
+	h.s.LiveActivityConfigChanged("B", nil)
 	h.runUntil(10 * time.Hour)
 	h.wantCalls(startCall(0, "A", "1 working"))
 	// The server does not end the panel when it stops.
@@ -1393,7 +1538,7 @@ func TestPanelEnvironmentSwitchDropsOldRecord(t *testing.T) {
 	h.wantCalls(startCall(0, "A", "1 working").on("sandbox-1"))
 
 	h.devices[0].LiveActivity.Sandbox = false
-	h.s.LiveActivityConfigChanged()
+	h.s.LiveActivityConfigChanged("A", nil)
 	h.flush()
 	h.set("a1", "waiting")
 	h.runUntil(2 * time.Minute)
