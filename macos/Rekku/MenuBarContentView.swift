@@ -53,15 +53,13 @@ struct MenuBarContentView: View {
 
       MenuBarFooterView(
         isServerRunning: model.isServerRunning,
-        isLoading: model.isLoading,
-        onRefresh: { Task { await model.refresh() } },
         onQuit: { NSApplication.shared.terminate(nil) }
       )
     }
     .padding(14)
     .frame(width: 320)
     .task {
-      await model.refresh()
+      await model.pollWhileMenuIsOpen()
     }
   }
 }
@@ -456,16 +454,10 @@ private struct PairedDeviceRow: View {
 
 private struct MenuBarFooterView: View {
   let isServerRunning: Bool
-  let isLoading: Bool
-  let onRefresh: () -> Void
   let onQuit: () -> Void
 
   var body: some View {
     HStack(alignment: .center, spacing: 8) {
-      Button("Refresh", action: onRefresh)
-        .controlSize(.small)
-        .disabled(isLoading)
-
       Spacer(minLength: 4)
 
       if isServerRunning {

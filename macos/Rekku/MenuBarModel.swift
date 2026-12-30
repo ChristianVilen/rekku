@@ -38,7 +38,6 @@ final class MenuBarModel {
   private(set) var devices: [PairedDevice] = []
   private(set) var pairCode: PairCode?
   private(set) var agentState: LaunchAgentState
-  private(set) var isLoading = false
   /// Stays until the next action, so that a refresh does not hide why an action failed.
   private var actionError: String?
   private var fetchError: String?
@@ -46,7 +45,6 @@ final class MenuBarModel {
   private var isNotResponding = false
 
   @ObservationIgnored private var refreshGeneration: UInt64 = 0
-  @ObservationIgnored private var activeRefreshes = 0
   @ObservationIgnored private var isMonitoring = false
   @ObservationIgnored private var directorySource: (any DispatchSourceFileSystemObject)?
   @ObservationIgnored private var debounceRefreshTask: Task<Void, Never>?
@@ -124,10 +122,23 @@ final class MenuBarModel {
     }
   }
 
+  /// Ends when its task is cancelled. SwiftUI cancels the task of the view when the menu closes.
+  func pollWhileMenuIsOpen() async {
+    if let pairCode, pairCode.expires <= Date() {
+      self.pairCode = nil
+    }
+    while !Task.isCancelled {
+      await refresh()
+      try? await Task.sleep(for: .seconds(3))
+    }
+  }
+
   func refresh() async {
-    beginLoading()
-    defer { endLoading() }
     await fetchState()
+    followUpTask?.cancel()
+    if isNotResponding {
+      scheduleFollowUp()
+    }
   }
 
   private func fetchState() async {
@@ -142,7 +153,6 @@ final class MenuBarModel {
       if status.isStarting {
         clearServerState()
         serverStatus = status
-        scheduleFollowUp()
         return
       }
 
@@ -155,10 +165,6 @@ final class MenuBarModel {
       devices = deviceList
       isNotResponding = false
       fetchError = nil
-
-      if let existingCode = pairCode, existingCode.expires <= Date() {
-        pairCode = nil
-      }
       updateManualExpiryTimer()
     } catch {
       guard generation == refreshGeneration else { return }
@@ -166,7 +172,6 @@ final class MenuBarModel {
         clearServerState()
         isNotResponding = true
         fetchError = error.localizedDescription
-        scheduleFollowUp()
       }
     }
   }
@@ -175,11 +180,7 @@ final class MenuBarModel {
     guard agentChange == nil else { return }
     actionError = nil
     agentChange = .starting
-    beginLoading()
-    defer {
-      agentChange = nil
-      endLoading()
-    }
+    defer { agentChange = nil }
 
     do {
       try launchAgent.register()
@@ -220,11 +221,7 @@ final class MenuBarModel {
 
     actionError = nil
     agentChange = .stopping
-    beginLoading()
-    defer {
-      agentChange = nil
-      endLoading()
-    }
+    defer { agentChange = nil }
 
     do {
       try await launchAgent.unregister()
@@ -261,11 +258,12 @@ final class MenuBarModel {
   }
 
   func startPairing() async {
+    let generation = bumpGeneration()
     actionError = nil
     do {
       pairCode = try await client.pair()
     } catch {
-      handleFailure(error)
+      handleFailure(error, generation: generation)
     }
   }
 
@@ -281,8 +279,7 @@ final class MenuBarModel {
       guard generation == refreshGeneration else { return }
       await refresh()
     } catch {
-      guard generation == refreshGeneration else { return }
-      handleFailure(error)
+      handleFailure(error, generation: generation)
     }
   }
 
@@ -295,8 +292,7 @@ final class MenuBarModel {
       awake = updated
       updateManualExpiryTimer()
     } catch {
-      guard generation == refreshGeneration else { return }
-      handleFailure(error)
+      handleFailure(error, generation: generation)
     }
   }
 
@@ -309,8 +305,7 @@ final class MenuBarModel {
       awake = updated
       updateManualExpiryTimer()
     } catch {
-      guard generation == refreshGeneration else { return }
-      handleFailure(error)
+      handleFailure(error, generation: generation)
     }
   }
 
@@ -324,10 +319,10 @@ final class MenuBarModel {
     }
   }
 
-  private func handleFailure(_ error: any Error) {
-    if !handleNoAnswer(error) {
-      actionError = error.localizedDescription
-    }
+  private func handleFailure(_ error: any Error, generation: UInt64) {
+    // If a poll started during the action, its state is newer. Then show only the error.
+    if generation == refreshGeneration, handleNoAnswer(error) { return }
+    actionError = error.localizedDescription
   }
 
   /// Clears the old state if the server did not answer at all, and reports whether that is so.
@@ -337,18 +332,15 @@ final class MenuBarModel {
     clearServerState()
     // launchd keeps the server of an enabled agent running, so it must answer.
     isNotResponding = error == .timedOut || agentState == .enabled
-    if isNotResponding {
-      scheduleFollowUp()
-    }
     return true
   }
 
-  /// Looks again soon, because nothing tells the app that the server is ready.
+  /// Looks one more time, for the icon while the menu is closed. The directory watcher does not see
+  /// that a server which was too busy answers again.
   private func scheduleFollowUp() {
     guard isMonitoring else { return }
-    followUpTask?.cancel()
     followUpTask = Task { [weak self] in
-      try? await Task.sleep(for: .seconds(3))
+      try? await Task.sleep(for: .seconds(30))
       guard !Task.isCancelled else { return }
       await self?.fetchState()
     }
@@ -357,16 +349,6 @@ final class MenuBarModel {
   private func bumpGeneration() -> UInt64 {
     refreshGeneration &+= 1
     return refreshGeneration
-  }
-
-  private func beginLoading() {
-    activeRefreshes += 1
-    isLoading = true
-  }
-
-  private func endLoading() {
-    activeRefreshes = max(0, activeRefreshes - 1)
-    isLoading = activeRefreshes > 0
   }
 
   private func startDirectoryWatcher() {
