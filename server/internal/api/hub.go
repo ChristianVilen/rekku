@@ -17,10 +17,28 @@ import (
 	"rekku/internal/push"
 )
 
-// busyInterval is the shortest time between two agent lists for the phones
-// when only the counts of changes, the subagents, or the last activity of
-// idle agents changed.
+// busyInterval is the shortest time between two agent lists, and between two
+// automation lists, for the phones when only the counts of changes, the
+// subagents, or the last activity of idle agents changed.
 const busyInterval = time.Second
+
+// busyList is a list for the phones that waits up to busyInterval if it has
+// only busy changes.
+type busyList struct {
+	data []byte // the encoded message, nil before the first list
+	put  func(*writeQueue, []byte)
+	// sentAt is when the connections last got the list, and timer sends the
+	// changes that wait, or is nil.
+	sentAt time.Time
+	timer  *time.Timer
+}
+
+func (l *busyList) stopTimer() {
+	if l.timer != nil {
+		l.timer.Stop()
+		l.timer = nil
+	}
+}
 
 type pushNotifier interface {
 	SetDeviceActive(deviceID string, active bool)
@@ -47,22 +65,19 @@ type Hub struct {
 	panel       *push.PanelScheduler
 	connected   bool   // to Chasm
 	state       []byte // the encoded chasm message
-	agents      []byte // the encoded agents message, nil before the first list
-	list        []protocol.Agent
+	agents      busyList
+	agentList   []protocol.Agent
 	projects    []byte // the encoded projects message, nil before the first list
 	setups      []byte // the encoded setups message, nil before the first list
 	setupList   []protocol.Setup
-	automations []byte // the encoded automations message, nil before the first list
+	automations busyList
+	runList     []protocol.AutomationRun
 	// usage is nil before the first list. It is not encoded, because the
 	// windows that ended are left out each time that it is sent.
-	usage []protocol.UsagePlan
-	// agentsSentAt is when the connections last got an agent list, and
-	// agentsTimer sends the changes that wait, or is nil.
-	agentsSentAt time.Time
-	agentsTimer  *time.Timer
-	awake        []byte // the encoded awake message
-	conns        map[*conn]struct{}
-	closed       bool
+	usage  []protocol.UsagePlan
+	awake  []byte // the encoded awake message
+	conns  map[*conn]struct{}
+	closed bool
 	// wg counts the connections in conns. Shutdown waits for it.
 	wg sync.WaitGroup
 }
@@ -74,10 +89,12 @@ func NewHub(pm *power.Manager) *Hub {
 		awake = awakeMessage(pm.State())
 	}
 	return &Hub{
-		power: pm,
-		state: mustEncode(protocol.Chasm{State: protocol.ChasmConnecting}),
-		awake: mustEncode(awake),
-		conns: map[*conn]struct{}{},
+		power:       pm,
+		state:       mustEncode(protocol.Chasm{State: protocol.ChasmConnecting}),
+		agents:      busyList{put: (*writeQueue).setAgents},
+		automations: busyList{put: (*writeQueue).setAutomations},
+		awake:       mustEncode(awake),
+		conns:       map[*conn]struct{}{},
 	}
 }
 
@@ -175,8 +192,8 @@ func (h *Hub) SetChasm(st protocol.Chasm) {
 
 // sendListsLocked gives c the lists that came from Chasm so far.
 func (h *Hub) sendListsLocked(c *conn) {
-	if h.agents != nil {
-		c.queue.setAgents(h.agents)
+	if h.agents.data != nil {
+		c.queue.setAgents(h.agents.data)
 	}
 	if h.projects != nil {
 		c.queue.setProjects(h.projects)
@@ -184,8 +201,8 @@ func (h *Hub) sendListsLocked(c *conn) {
 	if h.setups != nil {
 		c.queue.setSetups(h.setups)
 	}
-	if h.automations != nil {
-		c.queue.setAutomations(h.automations)
+	if h.automations.data != nil {
+		c.queue.setAutomations(h.automations.data)
 	}
 	if h.usage != nil {
 		c.queue.setUsage(usageMessage(h.usage))
@@ -216,16 +233,17 @@ func (h *Hub) SetSetups(list []protocol.Setup) {
 }
 
 // SetAutomations takes a new list of automation runs and gives it to each
-// connection, the notifier, and the panel.
+// connection, the notifier, and the panel. A connection can get a list with
+// only busy changes up to busyInterval later. The hub keeps list, so the
+// caller must not change it.
 func (h *Hub) SetAutomations(list []protocol.AutomationRun) {
 	data := mustEncode(protocol.Automations{Automations: list})
 	h.mu.Lock()
-	h.automations = data
+	busy := slices.EqualFunc(h.runList, list, onlyBusyRunChange)
+	h.runList = list
+	h.setBusyListLocked(&h.automations, data, busy)
 	notifier := h.notifier
 	panel := h.panel
-	for c := range h.conns {
-		c.queue.setAutomations(data)
-	}
 	h.mu.Unlock()
 
 	if notifier != nil {
@@ -281,17 +299,11 @@ func (h *Hub) setupAgent(setup string) string {
 func (h *Hub) SetAgents(list []protocol.Agent) {
 	data := mustEncode(protocol.Agents{Agents: list})
 	h.mu.Lock()
-	wait := time.Until(h.agentsSentAt.Add(busyInterval))
-	busy := slices.EqualFunc(h.list, list, onlyBusyChange)
-	h.agents, h.list = data, list
+	busy := slices.EqualFunc(h.agentList, list, onlyBusyChange)
+	h.agentList = list
+	h.setBusyListLocked(&h.agents, data, busy)
 	notifier := h.notifier
 	panel := h.panel
-	switch {
-	case !busy || wait <= 0:
-		h.sendAgentsLocked()
-	case h.agentsTimer == nil:
-		h.agentsTimer = time.AfterFunc(wait, h.sendLateAgents)
-	}
 	h.mu.Unlock()
 
 	if h.power != nil {
@@ -303,23 +315,30 @@ func (h *Hub) SetAgents(list []protocol.Agent) {
 	panel.HandleAgents(list)
 }
 
-// sendLateAgents sends the changes that SetAgents held back.
-func (h *Hub) sendLateAgents() {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.agentsTimer != nil {
-		h.sendAgentsLocked()
+// setBusyListLocked gives data to each connection. If busy, it first waits
+// until busyInterval after the last list, and a later list replaces data.
+func (h *Hub) setBusyListLocked(l *busyList, data []byte, busy bool) {
+	l.data = data
+	wait := time.Until(l.sentAt.Add(busyInterval))
+	switch {
+	case !busy || wait <= 0:
+		h.sendBusyListLocked(l)
+	case l.timer == nil:
+		l.timer = time.AfterFunc(wait, func() {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if l.timer != nil {
+				h.sendBusyListLocked(l)
+			}
+		})
 	}
 }
 
-func (h *Hub) sendAgentsLocked() {
-	if h.agentsTimer != nil {
-		h.agentsTimer.Stop()
-		h.agentsTimer = nil
-	}
-	h.agentsSentAt = time.Now()
+func (h *Hub) sendBusyListLocked(l *busyList) {
+	l.stopTimer()
+	l.sentAt = time.Now()
 	for c := range h.conns {
-		c.queue.setAgents(h.agents)
+		l.put(c.queue, l.data)
 	}
 }
 
@@ -333,6 +352,17 @@ func onlyBusyChange(a, b protocol.Agent) bool {
 			// This is the last activity, not the time of a new status.
 			agent.Since = nil
 		}
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+// onlyBusyRunChange is onlyBusyChange for the chat of an automation run.
+func onlyBusyRunChange(a, b protocol.AutomationRun) bool {
+	if a.Chat != nil && b.Chat != nil {
+		if !onlyBusyChange(*a.Chat, *b.Chat) {
+			return false
+		}
+		a.Chat, b.Chat = nil, nil
 	}
 	return reflect.DeepEqual(a, b)
 }
@@ -395,10 +425,8 @@ func (h *Hub) CloseDevice(id string) {
 func (h *Hub) Shutdown(ctx context.Context) error {
 	h.mu.Lock()
 	h.closed = true
-	if h.agentsTimer != nil {
-		h.agentsTimer.Stop()
-		h.agentsTimer = nil
-	}
+	h.agents.stopTimer()
+	h.automations.stopTimer()
 	for c := range h.conns {
 		go c.ws.Close(websocket.StatusGoingAway, "server stopping")
 	}

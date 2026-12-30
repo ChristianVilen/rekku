@@ -117,6 +117,82 @@ func TestHubSendsBusyChangesOncePerSecond(t *testing.T) {
 	})
 }
 
+// automationCounter counts the automation lists that the notifier gets.
+type automationCounter struct {
+	spyNotifier
+	lists int
+}
+
+func (n *automationCounter) HandleAutomations([]protocol.AutomationRun) { n.lists++ }
+
+func TestHubLimitsBusyAutomationChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := connectedHub()
+		notifier := &automationCounter{}
+		h.notifier = notifier
+		c := &conn{device: "phone", queue: newWriteQueue(8, 8)}
+		h.add(c)
+		// received returns the last automation list that waits for the phone,
+		// or nil.
+		received := func() []protocol.AutomationRun {
+			t.Helper()
+			var list []protocol.AutomationRun
+			for {
+				data, ok := c.queue.takeState()
+				if !ok {
+					return list
+				}
+				var msg protocol.Automations
+				if err := json.Unmarshal(data, &msg); err != nil {
+					t.Fatal(err)
+				}
+				list = msg.Automations
+			}
+		}
+		run := protocol.AutomationRun{Automation: "a", Run: "r", Kind: protocol.AutomationWorking}
+		set := func(added int) {
+			run.Chat = &protocol.Agent{Agent: "chat", Status: protocol.AgentWorking, Added: added}
+			h.SetAutomations([]protocol.AutomationRun{run})
+		}
+		wantAdded := func(when string, added int) {
+			t.Helper()
+			if list := received(); len(list) != 1 || list[0].Chat.Added != added {
+				t.Errorf("%s: automations = %+v, want %d added lines", when, list, added)
+			}
+		}
+
+		received() // the messages of a new connection
+		set(1)
+		wantAdded("first list", 1)
+		for added := 2; added <= 5; added++ {
+			set(added)
+		}
+		if list := received(); list != nil {
+			t.Errorf("busy changes at once: the phone got %+v", list)
+		}
+		if notifier.lists != 5 {
+			t.Errorf("the notifier got %d lists, want 5", notifier.lists)
+		}
+		time.Sleep(busyInterval)
+		wantAdded("after the interval", 5)
+
+		set(6)
+		run.Kind = protocol.AutomationAsks
+		set(7)
+		wantAdded("a new state of the run", 7)
+		time.Sleep(time.Minute)
+		if list := received(); list != nil {
+			t.Errorf("without a change: the phone got %+v", list)
+		}
+
+		run.Chat = nil
+		h.SetAutomations([]protocol.AutomationRun{run})
+		if list := received(); len(list) != 1 || list[0].Chat != nil {
+			t.Errorf("run without a chat: automations = %+v", list)
+		}
+	})
+}
+
 func TestHubSendsStatusChangeAtOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := connectedHub()
