@@ -18,6 +18,7 @@ struct RootView: View {
           secondaryConnection: model.secondaryConnection,
           actions: actions,
           drafts: model.drafts,
+          unsentTexts: model.unsentTexts,
           newAgent: newAgent,
           host: host,
           push: model.push,
@@ -67,6 +68,7 @@ private struct ConnectedRootView: View {
   let secondaryConnection: ServerConnection?
   let actions: ActionOutbox
   let drafts: DraftStore
+  let unsentTexts: UnsentTexts
   let newAgent: NewAgentModel
   let host: PairedHost
   let push: PushManager
@@ -157,6 +159,11 @@ private struct ConnectedRootView: View {
       openPendingLinkIfReady()
     }
     .followsArchives(of: actions, onArchived: closeChat)
+    .modifier(
+      UnsentTextRestorer(
+        unsentTexts: unsentTexts, drafts: drafts,
+        openAgents: [openAgent, secondaryAgent].compactMap(\.self))
+    )
     .modifier(
       TailnetNavigationResetModifier(tailnet: tailnet) {
         openAgent = nil
@@ -407,6 +414,28 @@ private struct ConnectedRootView: View {
       }
     case nil:
       break
+    }
+  }
+}
+
+/// Moves the texts that a notification could not send into the drafts of the open chats. Not in the
+/// background and not for a closed chat: a draft is only in memory, so the text must stay on disk
+/// until the owner sees it.
+private struct UnsentTextRestorer: ViewModifier {
+  let unsentTexts: UnsentTexts
+  let drafts: DraftStore
+  let openAgents: [AgentID]
+
+  @Environment(\.scenePhase) private var scenePhase
+
+  func body(content: Content) -> some View {
+    let failed = scenePhase == .active ? unsentTexts.failed(for: openAgents) : []
+    content.onChange(of: failed, initial: true) { _, items in
+      // `restore` puts each text before the ones that are there.
+      for item in items.reversed() {
+        drafts.draft(for: item.agent).restore(PromptContent(text: item.text))
+        unsentTexts.remove(item.id)
+      }
     }
   }
 }

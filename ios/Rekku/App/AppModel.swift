@@ -22,6 +22,7 @@ final class AppModel {
   let push: PushManager
   let liveActivity: LiveActivityManager
   let tailnet: Tailnet?
+  let unsentTexts: UnsentTexts
   private(set) var connection: ServerConnection?
   /// The connection of the second chat, when iPad shows two side by side.
   private(set) var secondaryConnection: ServerConnection?
@@ -63,6 +64,7 @@ final class AppModel {
     push: PushManager = .memory(),
     liveActivity: LiveActivityManager = .memory(),
     tailnet: Tailnet? = nil,
+    unsentTexts: UnsentTexts = UnsentTexts(backing: .memory),
     makePairingSession: @escaping @MainActor () async throws -> URLSession = {
       throw Tailnet.Failure.notRunning
     },
@@ -78,6 +80,7 @@ final class AppModel {
     self.push = push
     self.liveActivity = liveActivity
     self.tailnet = tailnet
+    self.unsentTexts = unsentTexts
     self.makePairingSession = makePairingSession
     self.imageFiles = imageFiles
     self.makeTransport = makeTransport
@@ -117,6 +120,7 @@ final class AppModel {
       push: .live(),
       liveActivity: .live(),
       tailnet: tailnet,
+      unsentTexts: services.unsentTexts,
       makePairingSession: { try await tailnet.waitForProxySession() },
       makeTransport: { host, token in
         let session = try await tailnet.waitForProxySession()
@@ -331,8 +335,9 @@ final class AppModel {
   }
 
   private func replaceConnection() {
-    // It can name an agent of the old Mac.
+    // Both can name an agent of the old Mac.
     pendingLink = nil
+    unsentTexts.removeAll()
     endBackgroundGrace()
     disconnectAll()
     secondaryConnection = nil

@@ -59,19 +59,25 @@ final class BackgroundActionSender {
 
   private let hosts: HostStore
   private let tailnet: Tailnet
+  private let unsentTexts: UnsentTexts
   private var inFlightRequests: Set<InFlightRequestKey> = []
 
-  init(hosts: HostStore, tailnet: Tailnet) {
+  init(hosts: HostStore, tailnet: Tailnet, unsentTexts: UnsentTexts) {
     self.hosts = hosts
     self.tailnet = tailnet
+    self.unsentTexts = unsentTexts
   }
 
   func send(_ request: BackgroundActionRequest) async {
+    if let text = request.content.ownContent?.text {
+      unsentTexts.willSend(text, with: request.action.id, to: request.agent)
+    }
     let key = request.content.request.map {
       InFlightRequestKey(agent: request.agent, request: $0)
     }
     if let key, !inFlightRequests.insert(key).inserted {
       logger.notice("Ignored a second answer to the same request.")
+      unsentTexts.didEnd(request.action.id, worked: false)
       return
     }
     defer { if let key { inFlightRequests.remove(key) } }
@@ -82,7 +88,9 @@ final class BackgroundActionSender {
     let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "RekkuAction") {
       work.cancel()
     }
-    await report(await work.value, of: request)
+    let outcome = await work.value
+    unsentTexts.didEnd(request.action.id, worked: outcome == .done)
+    await report(outcome, of: request)
     if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
   }
 

@@ -8,6 +8,7 @@ final class LiveServices {
 
   let hosts: HostStore
   let tailnet: Tailnet
+  let unsentTexts = UnsentTexts(backing: .persistent(.standard))
   let backgroundActions: BackgroundActionSender
 
   init() {
@@ -16,6 +17,7 @@ final class LiveServices {
     let tailnet = Tailnet()
     self.hosts = hosts
     self.tailnet = tailnet
-    self.backgroundActions = BackgroundActionSender(hosts: hosts, tailnet: tailnet)
+    self.backgroundActions = BackgroundActionSender(
+      hosts: hosts, tailnet: tailnet, unsentTexts: unsentTexts)
   }
 }
