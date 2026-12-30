@@ -468,14 +468,16 @@ func TestOnChangeDeliveredInMonotonicOrder(t *testing.T) {
 	// While callback 1 is blocked, update state twice concurrently.
 	// Neither update blocks on m.mu, and callbacks must serialize without
 	// delivering an older snapshot after a newer one.
-	wg.Go(func() { m.SetActiveAgents(2) })
-	// Wait until SetActiveAgents(2) has updated state, then move to 3.
-	for m.State().ActiveAgents != 2 {
-		time.Sleep(time.Millisecond)
-	}
-	wg.Go(func() { m.SetActiveAgents(3) })
-	for m.State().ActiveAgents != 3 {
-		time.Sleep(time.Millisecond)
+	deadline := time.Now().Add(10 * time.Second)
+	for _, n := range []int{2, 3} {
+		wg.Go(func() { m.SetActiveAgents(n) })
+		for m.State().ActiveAgents != n {
+			if time.Now().After(deadline) {
+				close(releaseFirst)
+				t.Fatalf("SetActiveAgents(%d) waits for the callback", n)
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
 
 	close(releaseFirst)

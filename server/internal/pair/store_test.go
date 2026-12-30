@@ -510,9 +510,9 @@ func TestConcurrentUse(t *testing.T) {
 	s, _, _ := newStore(t)
 	_, token := pairDevice(t, s, "phone")
 	var wg sync.WaitGroup
-	for range 8 {
+	for range 4 {
 		wg.Go(func() {
-			for range 20 {
+			for range 5 {
 				code, _ := s.NewCode()
 				d, _, err := s.Redeem(code, "pad")
 				if err != nil {

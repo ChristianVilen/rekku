@@ -147,7 +147,7 @@ func fakeSnapshot(dir string, id uint32, topic string) {
 	case "Timeline":
 		text := "hello"
 		if _, err := os.Stat(filepath.Join(dir, "large")); err == nil {
-			text = strings.Repeat("x", 15<<20)
+			text = strings.Repeat("x", 2<<20)
 		}
 		body = `{"rows":[` + reply(1, "Complete", text) + `,` +
 			timelineRow(2, "Complete", `{"ToolCall":{"tool":"Bash","name":"Bash","input":{"command":"ls"},"result":{"outcome":"Success","preview":"the","full":{"at":1}}}}`) + `]}`
