@@ -127,7 +127,7 @@ func (n *Notifier) SetDeviceActive(deviceID string, active bool) {
 		switch {
 		case c == nil:
 		case !active && c.state == copyHeld:
-			n.dropLocked(c)
+			delete(p.copies, deviceID)
 		// A try that is running holds the copy itself if it fails.
 		case active && (c.state == copyRetrying || c.state == copyMissed):
 			n.setCopyLocked(p, deviceID, copyHeld)

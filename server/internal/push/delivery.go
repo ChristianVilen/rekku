@@ -41,7 +41,8 @@ const (
 )
 
 // push is the push for the last event of one target. It waits until the event
-// settles, and only then finds out which devices get it.
+// settles, and only then finds out which devices get it. It stays without
+// copies when no device needs it any more, until the event is over.
 type push struct {
 	target pushTarget
 	kind   pushKind
@@ -51,8 +52,6 @@ type push struct {
 	worked bool
 	timer  stopper                // ends the settle time
 	copies map[string]*deviceCopy // by device ID, nil while the event settles
-	// missedSince is when the first of the missed copies was missed.
-	missedSince time.Time
 }
 
 func (p *push) settling() bool {
@@ -71,11 +70,12 @@ const (
 // deviceCopy is the copy of a push for one device, until the device got it or
 // does not need it.
 type deviceCopy struct {
-	push   *push
-	device string
-	state  copyState
-	tries  int
-	timer  stopper // only in copyRetrying
+	push        *push
+	device      string
+	state       copyState
+	tries       int
+	timer       stopper   // only in copyRetrying
+	missedSince time.Time // only in copyMissed
 }
 
 // cooldown is the rate limit of one agent and push kind. An action of the
@@ -204,9 +204,6 @@ func (n *Notifier) fire(p *push) {
 			n.missLocked(p, d.ID)
 		}
 	}
-	if len(p.copies) == 0 {
-		n.cancelLocked(p)
-	}
 	n.mu.Unlock()
 	n.deliverAll(deliveries)
 }
@@ -222,14 +219,6 @@ func (n *Notifier) setCopyLocked(p *push, deviceID string, state copyState) *dev
 	return c
 }
 
-func (n *Notifier) dropLocked(c *deviceCopy) {
-	c.stopTimer()
-	delete(c.push.copies, c.device)
-	if len(c.push.copies) == 0 {
-		n.cancelLocked(c.push)
-	}
-}
-
 func (n *Notifier) isCurrentLocked(c *deviceCopy) bool {
 	return n.pushes[c.push.target.id] == c.push && c.push.copies[c.device] == c
 }
@@ -241,15 +230,8 @@ func (c *deviceCopy) stopTimer() {
 }
 
 func (n *Notifier) missLocked(p *push, deviceID string) {
-	if !slices.ContainsFunc(slices.Collect(maps.Values(p.copies)), (*deviceCopy).isMissed) {
-		p.missedSince = n.now()
-	}
-	n.setCopyLocked(p, deviceID, copyMissed)
+	n.setCopyLocked(p, deviceID, copyMissed).missedSince = n.now()
 	n.checkMissedLaterLocked()
-}
-
-func (c *deviceCopy) isMissed() bool {
-	return c.state == copyMissed
 }
 
 func (n *Notifier) checkMissedLaterLocked() {
@@ -263,7 +245,7 @@ func (n *Notifier) missedLocked() []*deviceCopy {
 	var out []*deviceCopy
 	for _, id := range slices.Sorted(maps.Keys(n.pushes)) {
 		for _, c := range n.pushes[id].copies {
-			if c.isMissed() {
+			if c.state == copyMissed {
 				out = append(out, c)
 			}
 		}
@@ -275,7 +257,7 @@ func (n *Notifier) missedLocked() []*deviceCopy {
 func (n *Notifier) dueLocked() []*deviceCopy {
 	now := n.now()
 	return slices.DeleteFunc(n.missedLocked(), func(c *deviceCopy) bool {
-		start := c.push.missedSince
+		start := c.missedSince
 		if n.lastActivation.After(start) {
 			start = n.lastActivation
 		}
@@ -318,7 +300,7 @@ func (n *Notifier) checkMissed() {
 			sending := n.setCopyLocked(c.push, c.device, copySending)
 			deliveries = append(deliveries, n.startTryLocked(sending, targets[i]))
 		} else if missing[c.device] && !hasDevice(devices, c.device) {
-			n.dropLocked(c)
+			delete(c.push.copies, c.device)
 		}
 	}
 	n.checkMissedLaterLocked()
@@ -435,7 +417,7 @@ func (n *Notifier) try(c *deviceCopy) {
 	case len(device) > 0 && p.kind == pushWaiting:
 		n.missLocked(p, c.device)
 	default:
-		n.dropLocked(c)
+		delete(p.copies, c.device)
 	}
 	n.mu.Unlock()
 }
@@ -483,7 +465,7 @@ func (n *Notifier) deliver(d delivery) {
 		slog.Debug("APNs push sent", append(attrs, "silent", d.notif.Silent)...)
 		d.cooldown.last = n.now()
 		if current {
-			n.dropLocked(c)
+			delete(c.push.copies, c.device)
 		}
 		return
 	}
@@ -494,7 +476,7 @@ func (n *Notifier) deliver(d delivery) {
 	switch {
 	case !current:
 	case !isTemporary(err) || c.tries >= maxPushTries:
-		n.dropLocked(c)
+		delete(c.push.copies, c.device)
 	case n.active[c.device]:
 		n.setCopyLocked(c.push, c.device, copyHeld)
 	default:
