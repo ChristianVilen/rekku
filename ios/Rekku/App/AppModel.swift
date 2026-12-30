@@ -306,12 +306,13 @@ final class AppModel {
     updateSignInSheet()
     if new == .running {
       dismissedLoginURL = nil
-      if isActive {
+      if isActive || isInBackgroundGrace {
         connection?.resume()
         secondaryConnection?.resume()
       }
     } else if new.blocksConnection || old == .running {
-      endBackgroundGrace()
+      // After a restart of the node, an action that waits can still go out in the grace period.
+      if new.blocksConnection { endBackgroundGrace() }
       disconnectAll()
     }
   }
@@ -468,7 +469,8 @@ final class AppModel {
     sendAppStateOnConnectedConnections(active: false)
     let hasLiveConnection =
       connection?.state == .connected || secondaryConnection?.state == .connected
-    guard hasLiveConnection else {
+    // An action can wait for a new socket. The connection keeps trying during the grace period.
+    guard hasLiveConnection || actions?.isSendingAny == true else {
       endBackgroundGrace()
       disconnectAll()
       return
@@ -480,6 +482,8 @@ final class AppModel {
     connection?.disconnect()
     secondaryConnection?.disconnect()
   }
+
+  private var isInBackgroundGrace: Bool { backgroundTaskID != .invalid }
 
   private func beginBackgroundGrace() {
     endBackgroundGrace()

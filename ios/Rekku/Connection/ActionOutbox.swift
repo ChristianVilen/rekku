@@ -205,6 +205,9 @@ final class ActionOutbox {
     undoableArchive = nil
   }
 
+  /// `true` while the app still tries to send an action.
+  var isSendingAny: Bool { entries.contains { $0.problem == nil } }
+
   // MARK: - State for the UI
 
   /// The actions of the agent list that failed.
