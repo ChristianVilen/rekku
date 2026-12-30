@@ -9,6 +9,7 @@ final class ImageStore {
   private let makeTransport: @MainActor () async throws -> any ImageTransport
   private let previews = NSCache<NSString, UIImage>()
   private var downloads: [ImageID: Task<Data, any Error>] = [:]
+  private let previewPlaces = WorkPlaces(count: 3)
 
   /// For the full screen. An image from the phone has at most 1568 pixels, but one from the Mac can
   /// have more.
@@ -35,10 +36,16 @@ final class ImageStore {
     previews.object(forKey: image.rawValue as NSString)
   }
 
-  /// The image at the size of a chat bubble.
+  /// The image at the size of a chat bubble. Only a few load at the same time. The others wait, and
+  /// a cancelled task gives up its place in the line.
   func preview(of image: ImageID) async throws -> UIImage {
     if let preview = cachedPreview(of: image) { return preview }
+    try await previewPlaces.take()
+    defer { previewPlaces.giveBack() }
+    // Another view of the same image can have loaded it in the meantime.
+    if let preview = cachedPreview(of: image) { return preview }
     let file = try await file(of: image)
+    try Task.checkCancellation()
     guard let preview = await Self.decode({ ImageDecoder.preview(of: file) }) else {
       throw ImagePreparer.Failure.unreadable
     }
@@ -46,6 +53,7 @@ final class ImageStore {
     return preview
   }
 
+  /// Does not wait for the previews, because the owner looks at an empty screen until it is here.
   func fullImage(of image: ImageID) async throws -> UIImage {
     let file = try await file(of: image)
     let full = await Self.decode { ImageDecoder.image(of: file, maxPixels: Self.maxPixels) }
@@ -77,6 +85,50 @@ final class ImageStore {
     _ work: @Sendable () -> UIImage?
   ) async -> UIImage? {
     work()
+  }
+}
+
+/// Limits how much work runs at the same time. The work that waits starts in the order in which it
+/// came.
+@MainActor
+private final class WorkPlaces {
+  private var free: Int
+  private var waiting: [(id: UUID, continuation: CheckedContinuation<Void, any Error>)] = []
+
+  init(count: Int) {
+    free = count
+  }
+
+  /// Returns when there is a place. Throws `CancellationError` when the task is cancelled before
+  /// that. Then there is nothing to give back.
+  func take() async throws {
+    try Task.checkCancellation()
+    if free > 0 {
+      free -= 1
+      return
+    }
+    let id = UUID()
+    try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        // `onCancel` can come before this. It hops to the main actor, so it finds the entry.
+        waiting.append((id, continuation))
+      }
+    } onCancel: {
+      Task { @MainActor in self.stopWaiting(id) }
+    }
+  }
+
+  func giveBack() {
+    if waiting.isEmpty {
+      free += 1
+    } else {
+      waiting.removeFirst().continuation.resume()
+    }
+  }
+
+  private func stopWaiting(_ id: UUID) {
+    guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+    waiting.remove(at: index).continuation.resume(throwing: CancellationError())
   }
 }
 

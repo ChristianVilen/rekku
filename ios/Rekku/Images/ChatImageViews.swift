@@ -87,8 +87,9 @@ private struct ImageGrid: View {
   }
 }
 
-/// An image that loads itself. It fills the space that it gets. A tap opens it, or loads it again
-/// after a failure.
+/// An image that loads itself when it comes near the screen, and lets go of its bitmap when it is far
+/// away. The transcript is not a lazy stack, so all its images exist at the same time. The image fills
+/// the space that it gets. A tap opens it, or loads it again after a failure.
 private struct ChatImageButton: View {
   let image: ChatImage
   let number: Int
@@ -108,11 +109,14 @@ private struct ChatImageButton: View {
   private struct Load: Equatable {
     let image: ImageID
     let attempt: Int
+    let isNear: Bool?
   }
 
   @Environment(\.imageStore) private var store
   @State private var phase = Phase.loading
   @State private var attempt = 0
+  /// `true` on the screen and up to one screen above and below it. `nil` until the first layout.
+  @State private var isNear: Bool?
 
   var body: some View {
     let phase = shownPhase
@@ -127,7 +131,7 @@ private struct ChatImageButton: View {
         .overlay {
           switch phase {
           case .loading:
-            ProgressView()
+            if isNear == true { ProgressView() }
           case .loaded(let preview):
             Image(uiImage: preview)
               .resizable()
@@ -150,23 +154,41 @@ private struct ChatImageButton: View {
     .accessibilityHint(Self.hint(of: phase))
     .accessibilityAddTraits(.isImage)
     .accessibilityRemoveTraits(phase == .missing ? .isButton : [])
-    .task(id: Load(image: image.id, attempt: attempt)) { await load() }
+    .onGeometryChange(for: Bool.self, of: Self.isNearScreen) { isNear = $0 }
+    .task(id: Load(image: image.id, attempt: attempt, isNear: isNear)) { await load() }
+  }
+
+  /// `true` also when no scroll view is around the image.
+  private nonisolated static func isNearScreen(_ geometry: GeometryProxy) -> Bool {
+    guard let screen = geometry.bounds(of: .scrollView(axis: .vertical)) else { return true }
+    let height = screen.height
+    let frame = geometry.frame(in: .scrollView(axis: .vertical))
+    return frame.maxY > -height && frame.minY < 2 * height
   }
 
   /// An image from memory shows in the first frame.
   private var shownPhase: Phase {
-    if phase == .loading, let preview = store?.cachedPreview(of: image.id) {
+    if phase == .loading, isNear != false, let preview = store?.cachedPreview(of: image.id) {
       return .loaded(preview)
     }
     return phase
   }
 
   private func load() async {
-    guard let store else { return }
-    if case .loaded = phase { return }
-    phase = .loading
+    guard let store, let isNear else { return }
+    guard isNear else {
+      if case .loaded = phase { phase = .loading }
+      return
+    }
+    switch phase {
+    case .loaded, .missing: return
+    case .loading, .failed: phase = .loading
+    }
     do {
-      phase = .loaded(try await store.preview(of: image.id))
+      let preview = try await store.preview(of: image.id)
+      // Else an image that is far away again would keep its bitmap.
+      guard !Task.isCancelled else { return }
+      phase = .loaded(preview)
     } catch {
       guard !Task.isCancelled else { return }
       phase = error.isUnknownImage ? .missing : .failed
