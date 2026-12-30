@@ -575,6 +575,16 @@ func TestSlowSend(t *testing.T) {
 		h.wantFailed(first)
 		h.wantSent(sentPush{at: 13 * time.Second, device: "A", agent: "a1", kind: "waiting"})
 	})
+	t.Run("the app opens during the send: no second push", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.duringSend = func() { h.n.SetDeviceActive("A", true) }
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Second)
+		h.disconnect("A")
+		h.runUntil(time.Hour)
+		h.wantSent(first)
+	})
 	t.Run("the owner acts: no cooldown", func(t *testing.T) {
 		h := newHarness(t, phone("A"))
 		h.duringSend = func() { h.n.ResetAgent("a1", "") }
@@ -1506,225 +1516,165 @@ func TestNoSendsAfterClose(t *testing.T) {
 	})
 }
 
+// waits sends a list in which a1 waits.
+func (h *harness) waits(reason protocol.AgentReason, requestID, request string) {
+	h.n.HandleAgents([]protocol.Agent{{
+		Agent: "a1", Project: "rekku", Branch: "feature",
+		Status: protocol.AgentWaiting, Reason: reason, OpenRequestID: requestID, OpenRequest: request,
+	}})
+}
+
+func (h *harness) wantDetailCalls(want int) {
+	h.t.Helper()
+	if h.detailCalls != want {
+		h.t.Fatalf("detail calls = %d, want %d", h.detailCalls, want)
+	}
+}
+
+// wantText checks the text of the last push, which must be number count.
+func (h *harness) wantText(count int, subtitle, body string) {
+	h.t.Helper()
+	if len(h.notifs) != count || h.notifs[count-1].Subtitle != subtitle || h.notifs[count-1].Body != body {
+		h.t.Errorf("notifications = %+v, want %d, the last with %q and %q", h.notifs, count, subtitle, body)
+	}
+}
+
 func TestDetailFetchedOnlyWhenPushGoesOut(t *testing.T) {
+	always := func(d Detail) func(context.Context, protocol.Agent) Detail {
+		return func(context.Context, protocol.Agent) Detail { return d }
+	}
+
 	t.Run("not fetched while owner at Mac, fetched when owner leaves", func(t *testing.T) {
 		h := newHarness(t, atMacPhone("A"))
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			return Detail{RequestDetail: "Bash: go test ./..."}
-		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval}})
+		h.detailFn = always(Detail{RequestDetail: "Bash: go test ./..."})
+		h.set("a1", "working")
+		h.waits(protocol.ReasonApproval, "", "")
 		h.runUntil(20 * time.Second)
-		if h.detailCalls != 0 {
-			t.Fatalf("detailCalls while at Mac = %d, want 0", h.detailCalls)
-		}
+		h.wantDetailCalls(0)
 
 		h.away = true
 		h.runUntil(time.Minute)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls after leaving Mac = %d, want 1", h.detailCalls)
-		}
-		if len(h.notifs) != 1 || h.notifs[0].Subtitle != "Needs approval" || h.notifs[0].Body != "Bash: go test ./..." {
-			t.Errorf("notif = %+v", h.notifs)
-		}
+		h.wantDetailCalls(1)
+		h.wantText(1, "Needs approval", "Bash: go test ./...")
 	})
 
 	t.Run("not fetched while app active, fetched on disconnect", func(t *testing.T) {
 		h := newHarness(t, phone("A"))
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			return Detail{ReplyPreview: "All green."}
-		}
+		h.detailFn = always(Detail{ReplyPreview: "All green."})
 		h.n.SetDeviceActive("A", true)
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentDone}})
+		h.set("a1", "working")
+		h.set("a1", "done")
 		h.runUntil(20 * time.Second)
-		if h.detailCalls != 0 {
-			t.Fatalf("detailCalls while active = %d, want 0", h.detailCalls)
-		}
+		h.wantDetailCalls(0)
 
 		h.disconnect("A")
 		h.runUntil(time.Minute)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls after disconnect = %d, want 1", h.detailCalls)
-		}
-		if len(h.notifs) != 1 || h.notifs[0].Subtitle != "Done" || h.notifs[0].Body != "All green." {
-			t.Errorf("notif = %+v", h.notifs)
-		}
+		h.wantDetailCalls(1)
+		h.wantText(1, "Done", "All green.")
 	})
 
 	t.Run("retry reuses fetched detail without calling detail again", func(t *testing.T) {
 		h := newHarness(t, phone("A"))
 		h.sendErr["A"] = errNetwork
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			return Detail{ErrorMessage: "API Error: 529 — Overloaded"}
-		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWaiting, Reason: protocol.ReasonTurnFailed}})
+		h.detailFn = always(Detail{ErrorMessage: "API Error: 529 — Overloaded"})
+		h.set("a1", "working")
+		h.waits(protocol.ReasonTurnFailed, "", "")
 		h.runUntil(10 * time.Second)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls after first try = %d, want 1", h.detailCalls)
-		}
+		h.wantDetailCalls(1)
 
 		h.sendErr["A"] = nil
 		h.runUntil(time.Minute)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls after retry = %d, want 1", h.detailCalls)
-		}
-		if len(h.notifs) != 1 || h.notifs[0].Subtitle != "Turn failed" || h.notifs[0].Body != "API Error: 529 — Overloaded" {
-			t.Errorf("notif = %+v", h.notifs)
-		}
+		h.wantDetailCalls(1)
+		h.wantText(1, "Turn failed", "API Error: 529 — Overloaded")
 	})
 
-	t.Run("stale detail discarded when OpenRequestID changes during fetchDetail", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			h.n.HandleAgents([]protocol.Agent{{
-				Agent: "a1", Project: "rekku", Branch: "feat",
-				Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
-				OpenRequestID: "2:req-new", OpenRequest: "Bash: new command",
-			}})
-			return Detail{RequestDetail: "Bash: old command"}
+	for when, device := range map[string]pair.Device{
+		"as the push fires":        phone("A"),
+		"as a missed push is sent": atMacPhone("A"),
+	} {
+		for what, tt := range map[string]struct {
+			reason                       protocol.AgentReason
+			requestID, request, subtitle string
+		}{
+			"request": {protocol.ReasonApproval, "2:r-new", "Bash: fresh", "Needs approval"},
+			"reason":  {protocol.ReasonQuestion, "1:r-old", "Continue?", "Question"},
+		} {
+			t.Run("stale detail discarded when the "+what+" changes "+when, func(t *testing.T) {
+				h := newHarness(t, device)
+				h.detailFn = func(_ context.Context, a protocol.Agent) Detail {
+					if a.OpenRequestID != "1:r-old" {
+						return Detail{}
+					}
+					h.waits(tt.reason, tt.requestID, tt.request)
+					return Detail{RequestDetail: "Bash: stale"}
+				}
+				h.set("a1", "working")
+				h.waits(protocol.ReasonApproval, "1:r-old", "")
+				h.runUntil(10 * time.Second)
+				h.away = true
+				h.runUntil(time.Minute)
+				h.wantText(1, tt.subtitle, tt.request)
+			})
 		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat",
-			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
-			OpenRequestID: "1:req-old",
-		}})
-		h.runUntil(time.Minute)
-		if len(h.notifs) != 1 || h.notifs[0].Body != "Bash: new command" {
-			t.Errorf("notif = %+v, want fresh request without stale detail", h.notifs)
-		}
-	})
+	}
 
-	t.Run("stale detail discarded when Reason changes during fire fetch", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			h.n.HandleAgents([]protocol.Agent{{
-				Agent: "a1", Project: "rekku", Branch: "feat",
-				Status: protocol.AgentWaiting, Reason: protocol.ReasonQuestion,
-				OpenRequestID: "1:req-1", OpenRequest: "Which branch?",
-			}})
-			return Detail{RequestDetail: "Bash: old command"}
-		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat",
-			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
-			OpenRequestID: "1:req-1",
-		}})
-		h.runUntil(time.Minute)
-		if len(h.notifs) != 1 || h.notifs[0].Subtitle != "Question" || h.notifs[0].Body != "Which branch?" {
-			t.Errorf("notif = %+v, want Question with fresh openRequest", h.notifs)
-		}
-	})
+	for name, tt := range map[string]struct {
+		reason         protocol.AgentReason
+		calls          int
+		subtitle, body string
+	}{
+		"empty detail fetched again if the reason needs it": {protocol.ReasonApproval, 2, "Needs approval", "Bash: recovered"},
+		"empty detail kept if the reason does not need it":  {protocol.ReasonTurnFailed, 1, "", "The last turn failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, phone("A"))
+			h.sendErr["A"] = errNetwork
+			h.detailFn = always(Detail{})
+			h.set("a1", "working")
+			h.waits(tt.reason, "", "")
+			h.runUntil(10 * time.Second)
+			h.wantDetailCalls(1)
 
-	t.Run("empty detail on live-fetch reason retries instead of caching", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.sendErr["A"] = errNetwork
-		calls := 0
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			calls++
-			if calls == 1 {
-				return Detail{}
-			}
-			return Detail{RequestDetail: "Bash: recovered"}
-		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat",
-			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:req-1",
-		}})
-		h.runUntil(10 * time.Second)
-		if calls != 1 {
-			t.Fatalf("calls after first try = %d, want 1", calls)
-		}
-		h.sendErr["A"] = nil
-		h.runUntil(time.Minute)
-		if calls != 2 {
-			t.Fatalf("calls after retry = %d, want 2", calls)
-		}
-		if len(h.notifs) != 1 || h.notifs[0].Body != "Bash: recovered" {
-			t.Errorf("notif = %+v", h.notifs)
-		}
-	})
+			h.sendErr["A"] = nil
+			h.detailFn = always(Detail{RequestDetail: "Bash: recovered", ErrorMessage: "recovered"})
+			h.runUntil(time.Minute)
+			h.wantDetailCalls(tt.calls)
+			h.wantText(1, tt.subtitle, tt.body)
+		})
+	}
 
-	t.Run("empty detail on non-live-fetch reason caches and does not re-fetch on retry", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.sendErr["A"] = errNetwork
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			return Detail{}
-		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat",
-			Status: protocol.AgentWaiting, Reason: protocol.ReasonTurnFailed,
-		}})
-		h.runUntil(10 * time.Second)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls after first try = %d, want 1", h.detailCalls)
-		}
-		h.sendErr["A"] = nil
-		h.runUntil(time.Minute)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls after retry = %d, want 1", h.detailCalls)
-		}
-		if len(h.notifs) != 1 || h.notifs[0].Body != "The last turn failed" {
-			t.Errorf("notif = %+v", h.notifs)
-		}
-	})
-
-	t.Run("fire preserves fetched detail on held push", func(t *testing.T) {
+	t.Run("fetched detail stays on a push that is held", func(t *testing.T) {
 		h := newHarness(t, atMacPhone("A"))
 		h.away = true
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+		h.detailFn = func(context.Context, protocol.Agent) Detail {
 			h.n.SetDeviceActive("A", true)
 			return Detail{RequestDetail: "Bash: fetched-before-hold"}
 		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat",
-			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:req-1",
-		}})
+		h.set("a1", "working")
+		h.waits(protocol.ReasonApproval, "1:req-1", "")
 		h.runUntil(20 * time.Second)
 		h.wantSent()
 		h.disconnect("A")
 		h.runUntil(time.Minute)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls = %d, want 1 (should reuse detail from hold)", h.detailCalls)
-		}
-		if len(h.notifs) != 1 || h.notifs[0].Body != "Bash: fetched-before-hold" {
-			t.Errorf("notif = %+v", h.notifs)
-		}
+		h.wantDetailCalls(1)
+		h.wantText(1, "Needs approval", "Bash: fetched-before-hold")
 	})
 
-	t.Run("HandleAgents preserves cached detail on missed push when request unchanged", func(t *testing.T) {
+	t.Run("fetched detail stays on a missed push with the same request", func(t *testing.T) {
 		h := newHarness(t, phone("A"), atMacPhone("B"))
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			return Detail{RequestDetail: "Bash: cached-detail"}
-		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat",
-			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:req-1",
-		}})
+		h.detailFn = always(Detail{RequestDetail: "Bash: cached-detail"})
+		h.set("a1", "working")
+		h.waits(protocol.ReasonApproval, "1:req-1", "")
 		h.runUntil(10 * time.Second)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls after first push = %d, want 1", h.detailCalls)
-		}
-		// Another snapshot with the same Status/Reason/OpenRequestID must keep cached detail.
+		h.wantDetailCalls(1)
 		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat", Title: "Updated title",
+			Agent: "a1", Project: "rekku", Branch: "feature", Title: "Updated title",
 			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:req-1",
 		}})
 		h.away = true
 		h.runUntil(time.Minute)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls after checkMissed = %d, want 1", h.detailCalls)
-		}
-		if len(h.notifs) != 2 || h.notifs[1].Body != "Bash: cached-detail" || h.notifs[1].Subtitle != "Needs approval · Updated title" {
-			t.Errorf("notifs = %+v", h.notifs)
-		}
+		h.wantDetailCalls(1)
+		h.wantText(2, "Needs approval · Updated title", "Bash: cached-detail")
 	})
 
 	t.Run("checkMissed fetches details concurrently", func(t *testing.T) {
@@ -1754,76 +1704,22 @@ func TestDetailFetchedOnlyWhenPushGoesOut(t *testing.T) {
 
 	t.Run("Close during checkMissed sends nothing and leaves missedTimer nil", func(t *testing.T) {
 		h := newHarness(t, atMacPhone("A"))
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
+		h.detailFn = func(context.Context, protocol.Agent) Detail {
 			h.n.Close()
 			return Detail{RequestDetail: "Bash: after-close"}
 		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat",
-			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:r1",
-		}})
+		h.set("a1", "working")
+		h.waits(protocol.ReasonApproval, "1:r1", "")
 		h.runUntil(10 * time.Second)
 		h.away = true
 		h.runUntil(time.Minute)
-		if h.detailCalls != 1 {
-			t.Fatalf("detailCalls = %d, want 1", h.detailCalls)
-		}
+		h.wantDetailCalls(1)
 		h.wantSent()
 		h.n.mu.Lock()
 		timer := h.n.missedTimer
 		h.n.mu.Unlock()
 		if timer != nil {
 			t.Errorf("missedTimer should be nil after Close")
-		}
-	})
-
-	t.Run("checkMissed discards stale detail when OpenRequestID changes mid-fetch", func(t *testing.T) {
-		h := newHarness(t, atMacPhone("A"))
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			if ag.OpenRequestID != "1:r-old" {
-				return Detail{}
-			}
-			h.n.HandleAgents([]protocol.Agent{{
-				Agent: "a1", Project: "rekku", Branch: "feat",
-				Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
-				OpenRequestID: "2:r-new", OpenRequest: "Bash: fresh",
-			}})
-			return Detail{RequestDetail: "Bash: stale"}
-		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat",
-			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:r-old",
-		}})
-		h.runUntil(10 * time.Second)
-		h.away = true
-		h.runUntil(time.Minute)
-		if len(h.notifs) != 1 || h.notifs[0].Body != "Bash: fresh" {
-			t.Errorf("notifs = %+v, want fresh openRequest without stale detail", h.notifs)
-		}
-	})
-
-	t.Run("checkMissed discards stale detail when Reason changes mid-fetch", func(t *testing.T) {
-		h := newHarness(t, atMacPhone("A"))
-		h.detailFn = func(_ context.Context, ag protocol.Agent) Detail {
-			h.n.HandleAgents([]protocol.Agent{{
-				Agent: "a1", Project: "rekku", Branch: "feat",
-				Status: protocol.AgentWaiting, Reason: protocol.ReasonQuestion,
-				OpenRequestID: "1:r-1", OpenRequest: "Continue?",
-			}})
-			return Detail{RequestDetail: "Bash: stale"}
-		}
-		h.n.HandleAgents([]protocol.Agent{{Agent: "a1", Project: "rekku", Branch: "feat", Status: protocol.AgentWorking}})
-		h.n.HandleAgents([]protocol.Agent{{
-			Agent: "a1", Project: "rekku", Branch: "feat",
-			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, OpenRequestID: "1:r-1",
-		}})
-		h.runUntil(10 * time.Second)
-		h.away = true
-		h.runUntil(time.Minute)
-		if len(h.notifs) != 1 || h.notifs[0].Subtitle != "Question" || h.notifs[0].Body != "Continue?" {
-			t.Errorf("notifs = %+v, want Question with Continue?", h.notifs)
 		}
 	})
 }
@@ -1877,234 +1773,107 @@ func TestHandleAutomationsPushes(t *testing.T) {
 	}
 }
 
-func TestHandleAutomationsCancelledWhenSeenDuringDwell(t *testing.T) {
-	h := newHarness(t, phone("A"))
+func TestHandleAutomationsMissedWhileAtMac(t *testing.T) {
+	h := newHarness(t, atMacPhone("A"))
 	h.n.HandleAutomations(nil)
 	h.n.HandleAutomations([]protocol.AutomationRun{
-		{Automation: "a1", Run: "r1", Name: "Check", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 2 files"},
+		{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
 	})
-	h.runUntil(2 * time.Second)
-	h.n.HandleAutomations([]protocol.AutomationRun{
-		{Automation: "a1", Run: "r1", Name: "Check", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 2 files", Seen: true},
-	})
-	h.runUntil(time.Minute)
+	h.runUntil(20 * time.Second)
 	h.wantSent()
-}
 
-func TestHandleAutomationsMissedWhileAtMac(t *testing.T) {
-	t.Run("sent by checkMissed when owner leaves", func(t *testing.T) {
-		h := newHarness(t, atMacPhone("A"))
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
-		})
-		h.runUntil(20 * time.Second)
-		h.wantSent()
-
-		h.away = true
-		h.runUntil(time.Minute)
-		h.wantSent(sentPush{at: 35 * time.Second, device: "A", agent: "", kind: "waiting"})
-	})
-
-	t.Run("cancelled when seen before checkMissed", func(t *testing.T) {
-		h := newHarness(t, atMacPhone("A"))
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
-		})
-		h.runUntil(20 * time.Second)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue", Seen: true},
-		})
-		h.away = true
-		h.runUntil(time.Minute)
-		h.wantSent()
-	})
+	h.away = true
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 35 * time.Second, device: "A", agent: "", kind: "waiting"})
 }
 
 func TestHandleAutomationsHeldWhileActive(t *testing.T) {
-	t.Run("sent on DeviceDisconnected", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.n.SetDeviceActive("A", true)
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Failed"},
-		})
-		h.runUntil(20 * time.Second)
-		h.wantSent()
-
-		h.disconnect("A")
-		h.runUntil(time.Minute)
-		h.wantSent(sentPush{at: 28 * time.Second, device: "A", agent: "", kind: "waiting"})
-	})
-
-	t.Run("cancelled when seen while active", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.n.SetDeviceActive("A", true)
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Failed"},
-		})
-		h.runUntil(20 * time.Second)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Failed", Seen: true},
-		})
-		h.disconnect("A")
-		h.runUntil(time.Minute)
-		h.wantSent()
-	})
-}
-
-func TestHandleAutomationsOutgoingRetryCancelledWhenSeen(t *testing.T) {
 	h := newHarness(t, phone("A"))
-	h.sendErr["A"] = errors.New("network down")
+	h.n.SetDeviceActive("A", true)
 	h.n.HandleAutomations(nil)
 	h.n.HandleAutomations([]protocol.AutomationRun{
-		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 1 file"},
+		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Failed"},
 	})
+	h.runUntil(20 * time.Second)
+	h.wantSent()
+
+	h.disconnect("A")
+	h.runUntil(time.Minute)
+	h.wantSent(sentPush{at: 28 * time.Second, device: "A", agent: "", kind: "waiting"})
+}
+
+// pushStates bring the push of an event that just came into each state.
+var pushStates = map[string]func(*harness){
+	"settling": func(h *harness) { h.runUntil(2 * time.Second) },
+	"held":     func(h *harness) { h.n.SetDeviceActive("A", true); h.runUntil(10 * time.Second) },
+	"missed":   func(h *harness) { h.devices = []pair.Device{atMacPhone("A")}; h.runUntil(10 * time.Second) },
+	"retried":  func(h *harness) { h.sendErr["A"] = errNetwork; h.runUntil(10 * time.Second) },
+}
+
+// release ends all states of pushStates, so that the push can go out.
+func (h *harness) release() {
+	h.sendErr["A"], h.away = nil, true
+	h.disconnect("A")
+	h.runUntil(time.Hour)
+}
+
+func TestAutomationPushCancelled(t *testing.T) {
+	run := func(kind protocol.AutomationState, seen bool, chat *protocol.Agent) []protocol.AutomationRun {
+		return []protocol.AutomationRun{{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: kind, Summary: "Left 2 files", Seen: seen, Chat: chat}}
+	}
+	for cause, tt := range map[string]struct {
+		runs   []protocol.AutomationRun
+		cancel func(*harness)
+	}{
+		"the owner saw it": {
+			run(protocol.AutomationChanges, false, nil),
+			func(h *harness) { h.n.HandleAutomations(run(protocol.AutomationChanges, true, nil)) },
+		},
+		"the owner acted on the chat": {
+			run(protocol.AutomationAsks, false, &protocol.Agent{Agent: "chat-1"}),
+			func(h *harness) { h.n.ResetAgent("chat-1", "") },
+		},
+		"the owner acted on the run": {
+			run(protocol.AutomationFinding, false, nil),
+			func(h *harness) { h.n.ResetAutomationRun("r1") },
+		},
+	} {
+		for state, enter := range pushStates {
+			t.Run(cause+" while "+state, func(t *testing.T) {
+				h := newHarness(t, phone("A"))
+				h.n.HandleAutomations(nil)
+				h.n.HandleAutomations(tt.runs)
+				enter(h)
+				tt.cancel(h)
+				h.release()
+				h.wantSent()
+			})
+		}
+	}
+}
+
+func TestResetAgentEndsAutomationCooldown(t *testing.T) {
+	h := newHarness(t, phone("A"))
+	h.n.HandleAutomations(nil)
+	asks := []protocol.AutomationRun{
+		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
+	}
+	working := []protocol.AutomationRun{
+		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationWorking, Summary: "Working", Chat: &protocol.Agent{Agent: "chat-1"}},
+	}
+	h.n.HandleAutomations(asks)
 	h.runUntil(10 * time.Second)
-	h.wantSent()
+	h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"})
 
-	h.sendErr["A"] = nil
-	h.n.HandleAutomations([]protocol.AutomationRun{
-		{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationChanges, Summary: "Left 1 file", Seen: true},
-	})
-	h.runUntil(2 * time.Minute)
-	h.wantSent()
-}
-
-func TestResetAgentCancelsAutomationChatPush(t *testing.T) {
-	t.Run("pending push", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
-		})
-		h.runUntil(2 * time.Second)
-		h.n.ResetAgent("chat-1", "")
-		h.runUntil(time.Minute)
-		h.wantSent()
-	})
-
-	t.Run("missed push", func(t *testing.T) {
-		h := newHarness(t, atMacPhone("A"))
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
-		})
-		h.runUntil(10 * time.Second)
-		h.n.ResetAgent("chat-1", "")
-		h.away = true
-		h.runUntil(time.Minute)
-		h.wantSent()
-	})
-
-	t.Run("outgoing push", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.sendErr["A"] = errNetwork
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
-		})
-		h.runUntil(10 * time.Second)
-		h.n.ResetAgent("chat-1", "")
-		h.sendErr["A"] = nil
-		h.runUntil(2 * time.Minute)
-		h.wantSent()
-	})
-
-	t.Run("held push", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.n.SetDeviceActive("A", true)
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a2", Run: "r2", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
-		})
-		h.runUntil(20 * time.Second)
-		h.n.ResetAgent("chat-1", "")
-		h.disconnect("A")
-		h.runUntil(time.Minute)
-		h.wantSent()
-	})
-
-	t.Run("ends cooldown", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.n.HandleAutomations(nil)
-		asks := []protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationAsks, Summary: "Allow push", Chat: &protocol.Agent{Agent: "chat-1"}},
-		}
-		working := []protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: protocol.AutomationWorking, Summary: "Working", Chat: &protocol.Agent{Agent: "chat-1"}},
-		}
-		h.n.HandleAutomations(asks)
-		h.runUntil(10 * time.Second)
-		h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"})
-
-		h.n.ResetAgent("chat-1", "")
-		h.n.HandleAutomations(working)
-		h.runUntil(15 * time.Second)
-		h.n.HandleAutomations(asks)
-		h.runUntil(25 * time.Second)
-		h.wantSent(
-			sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"},
-			sentPush{at: 20 * time.Second, device: "A", agent: "chat-1", kind: "waiting", silent: true},
-		)
-	})
-}
-
-func TestResetAutomationRun(t *testing.T) {
-	t.Run("cancels pending push", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
-		})
-		h.runUntil(2 * time.Second)
-		h.n.ResetAutomationRun("r1")
-		h.runUntil(time.Minute)
-		h.wantSent()
-	})
-
-	t.Run("missed push", func(t *testing.T) {
-		h := newHarness(t, atMacPhone("A"))
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a1", Run: "r1", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
-		})
-		h.runUntil(10 * time.Second)
-		h.n.ResetAutomationRun("r1")
-		h.away = true
-		h.runUntil(time.Minute)
-		h.wantSent()
-	})
-
-	t.Run("outgoing push", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.sendErr["A"] = errNetwork
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a2", Run: "r2", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
-		})
-		h.runUntil(10 * time.Second)
-		h.n.ResetAutomationRun("r2")
-		h.sendErr["A"] = nil
-		h.runUntil(2 * time.Minute)
-		h.wantSent()
-	})
-
-	t.Run("held push", func(t *testing.T) {
-		h := newHarness(t, phone("A"))
-		h.n.SetDeviceActive("A", true)
-		h.n.HandleAutomations(nil)
-		h.n.HandleAutomations([]protocol.AutomationRun{
-			{Automation: "a3", Run: "r3", Name: "Audit", Project: "rekku", Kind: protocol.AutomationFinding, Summary: "Found issue"},
-		})
-		h.runUntil(20 * time.Second)
-		h.n.ResetAutomationRun("r3")
-		h.disconnect("A")
-		h.runUntil(time.Minute)
-		h.wantSent()
-	})
+	h.n.ResetAgent("chat-1", "")
+	h.n.HandleAutomations(working)
+	h.runUntil(15 * time.Second)
+	h.n.HandleAutomations(asks)
+	h.runUntil(25 * time.Second)
+	h.wantSent(
+		sentPush{at: 5 * time.Second, device: "A", agent: "chat-1", kind: "waiting"},
+		sentPush{at: 20 * time.Second, device: "A", agent: "chat-1", kind: "waiting", silent: true},
+	)
 }
 
 func TestResetAutomationRunEndsCooldown(t *testing.T) {
@@ -2135,23 +1904,14 @@ func TestAutomationPushHasTheLastContent(t *testing.T) {
 			Chat: &protocol.Agent{Agent: "chat-1", Reason: protocol.ReasonApproval, OpenRequestID: request},
 		}}
 	}
-	for state, tt := range map[string]struct{ hold, release func(*harness) }{
-		"settling": {func(*harness) {}, func(*harness) {}},
-		"held":     {func(h *harness) { h.n.SetDeviceActive("A", true) }, func(h *harness) { h.disconnect("A") }},
-		"missed":   {func(h *harness) { h.devices = []pair.Device{atMacPhone("A")} }, func(h *harness) { h.away = true }},
-		"retried":  {func(h *harness) { h.sendErr["A"] = errNetwork }, func(h *harness) { h.sendErr["A"] = nil }},
-	} {
+	for state, enter := range pushStates {
 		t.Run(state, func(t *testing.T) {
 			h := newHarness(t, phone("A"))
-			tt.hold(h)
 			h.n.HandleAutomations(nil)
 			h.n.HandleAutomations(asks("Needs your approval", ""))
-			if state != "settling" {
-				h.runUntil(10 * time.Second)
-			}
+			enter(h)
 			h.n.HandleAutomations(asks("Bash: ls", "1:A"))
-			tt.release(h)
-			h.runUntil(time.Hour)
+			h.release()
 			h.wantRequests("1:A")
 			if h.notifs[0].Body != "Bash: ls" {
 				t.Errorf("body = %q, want the last one", h.notifs[0].Body)
@@ -2203,22 +1963,15 @@ func TestMutedProjectGetsNoPush(t *testing.T) {
 			h.runUntil(time.Hour)
 			h.wantRequests("1:B")
 		})
-		for state, prepare := range map[string]func(*harness){
-			"settling": func(*harness) {},
-			"held":     func(h *harness) { h.n.SetDeviceActive("A", true); h.runUntil(10 * time.Second) },
-			"missed":   func(h *harness) { h.devices = []pair.Device{atMacPhone("A")}; h.runUntil(10 * time.Second) },
-			"retried":  func(h *harness) { h.sendErr["A"] = errNetwork; h.runUntil(10 * time.Second) },
-		} {
+		for state, enter := range pushStates {
 			t.Run(name+" muted while its push is "+state, func(t *testing.T) {
 				h := newHarness(t, phone("A"))
 				tt.quiet(h)
 				tt.asks(h)
-				prepare(h)
+				enter(h)
 				tt.asksMuted(h)
 				tt.asks(h)
-				h.sendErr["A"], h.away = nil, true
-				h.disconnect("A")
-				h.runUntil(time.Hour)
+				h.release()
 				h.wantSent()
 			})
 		}

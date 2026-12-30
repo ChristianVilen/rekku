@@ -436,71 +436,38 @@ func TestPanelStartAlert(t *testing.T) {
 	}
 }
 
-func TestClientPanelPayloadAndSizeCap(t *testing.T) {
+func TestClientStartPanelPayload(t *testing.T) {
 	var body []byte
 	client := newTestAPNsClient(t, func(w http.ResponseWriter, r *http.Request) {
 		body, _ = io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
 	})
-	now := time.Unix(1_796_886_000, 0)
-
-	t.Run("start panel sends alert and content-state JSON", func(t *testing.T) {
-		st := protocol.PanelState{
-			Waiting: 1,
-			Rows: []protocol.PanelRow{{
-				Agent: "a1", Project: "rekku", Branch: "main",
-				Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
-				Request: "1:r1", RequestSummary: "Bash: go test",
-			}},
-		}
-		if err := client.StartPanel(context.Background(), "tok", false, "ch-1", st, now); err != nil {
-			t.Fatal(err)
-		}
-		var decoded struct {
-			APS struct {
-				Alert        apnsAlert           `json:"alert"`
-				ContentState protocol.PanelState `json:"content-state"`
-			} `json:"aps"`
-		}
-		if err := json.Unmarshal(body, &decoded); err != nil {
-			t.Fatal(err)
-		}
-		if decoded.APS.Alert != (apnsAlert{Title: "rekku · main", Body: "Needs your approval"}) {
-			t.Errorf("alert = %+v", decoded.APS.Alert)
-		}
-		if decoded.APS.ContentState.Rows[0].RequestSummary != "Bash: go test" {
-			t.Errorf("content-state = %+v", decoded.APS.ContentState)
-		}
-	})
-
-	t.Run("update panel shrinks RequestSummary then Branch then Project to fit 4096 bytes", func(t *testing.T) {
-		huge := strings.Repeat("🚀", 800)
-		st := protocol.PanelState{
-			Waiting: 1,
-			Rows: []protocol.PanelRow{{
-				Agent: "a1", Project: huge, Branch: huge,
-				Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
-				Request: "1:r1", RequestSummary: huge,
-			}},
-		}
-		if err := client.UpdatePanel(context.Background(), "ch-1", false, st, now, true); err != nil {
-			t.Fatal(err)
-		}
-		if len(body) > maxAPNsPayloadBytes {
-			t.Errorf("panel JSON length = %d, want <= %d", len(body), maxAPNsPayloadBytes)
-		}
-		var decoded struct {
-			APS struct {
-				ContentState protocol.PanelState `json:"content-state"`
-			} `json:"aps"`
-		}
-		if err := json.Unmarshal(body, &decoded); err != nil {
-			t.Fatalf("invalid panel JSON: %v", err)
-		}
-		if decoded.APS.ContentState.Rows[0].RequestSummary != "" {
-			t.Errorf("expected RequestSummary to be shrunk first, got len=%d", len(decoded.APS.ContentState.Rows[0].RequestSummary))
-		}
-	})
+	st := protocol.PanelState{
+		Waiting: 1,
+		Rows: []protocol.PanelRow{{
+			Agent: "a1", Project: "rekku", Branch: "main",
+			Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval,
+			Request: "1:r1", RequestSummary: "Bash: go test",
+		}},
+	}
+	if err := client.StartPanel(context.Background(), "tok", false, "ch-1", st, time.Unix(1_796_886_000, 0)); err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		APS struct {
+			Alert        apnsAlert           `json:"alert"`
+			ContentState protocol.PanelState `json:"content-state"`
+		} `json:"aps"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.APS.Alert != (apnsAlert{Title: "rekku · main", Body: "Needs your approval"}) {
+		t.Errorf("alert = %+v", decoded.APS.Alert)
+	}
+	if decoded.APS.ContentState.Rows[0].RequestSummary != "Bash: go test" {
+		t.Errorf("content-state = %+v", decoded.APS.ContentState)
+	}
 }
 
 func TestFitPanelPayload(t *testing.T) {

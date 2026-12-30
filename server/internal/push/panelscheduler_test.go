@@ -870,22 +870,6 @@ func TestPanelFailedEndIsTriedAgain(t *testing.T) {
 	h.wantStored()
 }
 
-func TestPanelLostChannelStartsAgain(t *testing.T) {
-	h := newPanelHarness(t, panelRecord{}, iphone("A"))
-	h.set("a1", "working")
-	h.runUntil(10 * time.Second)
-	h.setChannelErr(&apnsError{Status: 400, Reason: "ChannelNotRegistered"})
-	h.set("a1", "waiting")
-	h.runUntil(time.Minute)
-	h.wantCalls(
-		startCall(0, "A", "1 working"),
-		updateCall(13*time.Second, "1 needs you", true),
-		startCall(13*time.Second, "A", "1 needs you").on("production-2"),
-	)
-	h.wantStored("A")
-	h.wantChannels(map[string]string{"production": "production-2"})
-}
-
 func TestPanelLostChannelStartsOnlyItsPanelsAgain(t *testing.T) {
 	h := newPanelHarness(t, panelRecord{}, iphone("A"), sandboxIPhone("S"))
 	h.set("a1", "working")
@@ -1443,33 +1427,22 @@ func TestPanelSchedulerWithAutomations(t *testing.T) {
 		h.wantStored()
 	})
 
-	t.Run("automations arriving before agents on restart do not end panel", func(t *testing.T) {
-		old := runningRecord(testStart.Add(-8*time.Hour), "A")
-		h := newPanelHarness(t, old, iphone("A"))
-		h.s.HandleAutomations(nil)
-		h.runUntil(time.Minute)
-		h.wantCalls()
+	for age, want := range map[time.Duration][]panelCall{
+		time.Hour:     {updateCall(15*time.Minute+3*time.Second, "1 working", true)},
+		8 * time.Hour: {endCall(15*time.Minute, "1 working"), startCall(15*time.Minute, "A", "1 working")},
+	} {
+		t.Run("after a restart, a panel of "+age.String()+" waits for the first agent list", func(t *testing.T) {
+			h := newPanelHarness(t, runningRecord(testStart.Add(-age), "A"), iphone("A"))
+			h.s.HandleAutomations(nil)
+			h.runUntil(15 * time.Minute)
+			h.wantCalls()
 
-		h.set("a1", "working")
-		h.wantCalls(
-			endCall(time.Minute, "1 working"),
-			startCall(time.Minute, "A", "1 working"),
-		)
-		h.wantStored("A")
-	})
-
-	t.Run("young panel on restart waits for first agent snapshot", func(t *testing.T) {
-		young := runningRecord(testStart.Add(-time.Hour), "A")
-		h := newPanelHarness(t, young, iphone("A"))
-		h.s.HandleAutomations(nil)
-		h.runUntil(15 * time.Minute)
-		h.wantCalls()
-
-		h.set("a1", "working")
-		h.runUntil(16 * time.Minute)
-		h.wantCalls(updateCall(15*time.Minute+3*time.Second, "1 working", true))
-		h.wantStored("A")
-	})
+			h.set("a1", "working")
+			h.runUntil(16 * time.Minute)
+			h.wantCalls(want...)
+			h.wantStored("A")
+		})
+	}
 }
 
 func (h *panelHarness) state(i int) protocol.PanelState {
