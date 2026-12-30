@@ -246,21 +246,24 @@ func environment(sandbox bool) string {
 	return "production"
 }
 
-func samePanelState(a, b protocol.PanelState) bool {
+func samePanel(a, b protocol.PanelState, rowEq func(protocol.PanelRow, protocol.PanelRow) bool) bool {
 	return a.Waiting == b.Waiting && a.Working == b.Working && a.Done == b.Done &&
-		a.More == b.More && a.AwakeUntil == b.AwakeUntil && slices.Equal(a.Rows, b.Rows)
+		a.More == b.More && a.AwakeUntil == b.AwakeUntil &&
+		slices.EqualFunc(a.Rows, b.Rows, rowEq)
+}
+
+func samePanelState(a, b protocol.PanelState) bool {
+	return samePanel(a, b, func(x, y protocol.PanelRow) bool { return x == y })
 }
 
 func samePanelStructure(a, b protocol.PanelState) bool {
-	return a.Waiting == b.Waiting && a.Working == b.Working && a.Done == b.Done &&
-		a.More == b.More && a.AwakeUntil == b.AwakeUntil &&
-		slices.EqualFunc(a.Rows, b.Rows, samePanelRowStructure)
+	return samePanel(a, b, samePanelRowStructure)
 }
 
 func samePanelRowStructure(a, b protocol.PanelRow) bool {
-	return a.Agent == b.Agent && a.Project == b.Project && a.Branch == b.Branch &&
-		a.Status == b.Status && a.Reason == b.Reason && a.Automation == b.Automation &&
-		a.Since == b.Since && a.Request == b.Request && a.RequestSummary == b.RequestSummary
+	a.Added, a.Deleted, a.Subagents = 0, 0, 0
+	b.Added, b.Deleted, b.Subagents = 0, 0, 0
+	return a == b
 }
 
 func waitingNeedsAttention(prev, curr protocol.PanelState) bool {

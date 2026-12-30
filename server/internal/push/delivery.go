@@ -19,8 +19,9 @@ const (
 	sendTimeout         = 15 * time.Second
 	// A push that fails for a short time, for example because the Mac just
 	// woke up, goes out again after pushRetryDelay, for about 10 minutes.
-	pushRetryDelay = 30 * time.Second
-	maxPushTries   = 20
+	pushRetryDelay    = 30 * time.Second
+	maxPushRetryDelay = 5 * time.Minute
+	maxPushTries      = 20
 	// sendingWait is the wait of a new push while an earlier one of the same
 	// agent and kind is on its way, because its result sets the cooldown.
 	sendingWait = time.Second
@@ -480,6 +481,10 @@ func (n *Notifier) deliver(d delivery) {
 	case n.active[c.device]:
 		n.setCopyLocked(c.push, c.device, copyHeld)
 	default:
-		n.tryLaterLocked(c, pushRetryDelay)
+		delay := pushRetryDelay
+		if ra := apnsRetryAfter(err); ra > delay {
+			delay = min(ra, maxPushRetryDelay)
+		}
+		n.tryLaterLocked(c, delay)
 	}
 }

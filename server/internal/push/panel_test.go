@@ -631,3 +631,193 @@ func TestMergePanelRowAndPanelApproval(t *testing.T) {
 		}
 	})
 }
+
+func TestWaitingNeedsAttention(t *testing.T) {
+	w1 := protocol.PanelRow{
+		Agent: "a1", Project: "rekku", Branch: "b1",
+		Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, Since: 100,
+		Request: "1:r1", RequestSummary: "Bash: ls",
+	}
+	w2 := protocol.PanelRow{
+		Agent: "a2", Project: "rekku", Branch: "b2",
+		Status: protocol.AgentWaiting, Reason: protocol.ReasonApproval, Since: 200,
+		Request: "2:r2",
+	}
+	w3 := protocol.PanelRow{
+		Agent: "a3", Project: "rekku", Branch: "b3",
+		Status: protocol.AgentWaiting, Reason: protocol.ReasonQuestion, Since: 300,
+	}
+	working := protocol.PanelRow{
+		Agent: "a4", Project: "rekku", Branch: "b4",
+		Status: protocol.AgentWorking, Since: 400, Added: 10,
+	}
+
+	w1ReqChanged := w1
+	w1ReqChanged.Request = "1:r2"
+	w1SummaryChanged := w1
+	w1SummaryChanged.RequestSummary = "Bash: pwd"
+	w1ReasonChanged := w1
+	w1ReasonChanged.Reason = protocol.ReasonQuestion
+	w1AutoChanged := w1
+	w1AutoChanged.Automation = true
+	w1ProgressChanged := w1
+	w1ProgressChanged.Added, w1ProgressChanged.Deleted, w1ProgressChanged.Subagents = 10, 2, 1
+	w2Promoted := w2
+	w2Promoted.RequestSummary = "Bash: pwd"
+	workingMoreProgress := working
+	workingMoreProgress.Added, workingMoreProgress.Deleted, workingMoreProgress.Subagents = 50, 12, 2
+
+	cases := []struct {
+		name string
+		prev protocol.PanelState
+		curr protocol.PanelState
+		want bool
+	}{
+		{
+			name: "waiting count increases",
+			prev: protocol.PanelState{Working: 1, Rows: []protocol.PanelRow{working}},
+			curr: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1}},
+			want: true,
+		},
+		{
+			name: "off-screen fourth waiting agent increases Waiting and More with identical visible rows",
+			prev: protocol.PanelState{Waiting: 3, Rows: []protocol.PanelRow{w1, w2, w3}},
+			curr: protocol.PanelState{Waiting: 4, More: 1, Rows: []protocol.PanelRow{w1, w2, w3}},
+			want: true,
+		},
+		{
+			name: "new waiting agent replacing another with same count",
+			prev: protocol.PanelState{Waiting: 1, Working: 1, Rows: []protocol.PanelRow{w1, working}},
+			curr: protocol.PanelState{Waiting: 1, Done: 1, Rows: []protocol.PanelRow{w2, {Agent: "a1", Status: protocol.AgentDone}}},
+			want: true,
+		},
+		{
+			name: "changed Request on waiting row",
+			prev: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1}},
+			curr: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1ReqChanged}},
+			want: true,
+		},
+		{
+			name: "changed RequestSummary on waiting row",
+			prev: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1}},
+			curr: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1SummaryChanged}},
+			want: true,
+		},
+		{
+			name: "promoted waiting row gaining RequestSummary",
+			prev: protocol.PanelState{Waiting: 2, Rows: []protocol.PanelRow{w1, w2}},
+			curr: protocol.PanelState{Waiting: 1, Done: 1, Rows: []protocol.PanelRow{w2Promoted, {Agent: "a1", Status: protocol.AgentDone}}},
+			want: true,
+		},
+		{
+			name: "changed Reason on waiting row",
+			prev: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1}},
+			curr: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1ReasonChanged}},
+			want: true,
+		},
+		{
+			name: "changed Automation on waiting row",
+			prev: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1}},
+			curr: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1AutoChanged}},
+			want: true,
+		},
+		{
+			name: "waiting count drop with unchanged remaining waiting row",
+			prev: protocol.PanelState{Waiting: 2, Rows: []protocol.PanelRow{w1, w3}},
+			curr: protocol.PanelState{Waiting: 1, Done: 1, Rows: []protocol.PanelRow{w1, {Agent: "a3", Status: protocol.AgentDone}}},
+			want: false,
+		},
+		{
+			name: "unchanged waiting row with working, done, awake, and progress changes",
+			prev: protocol.PanelState{Waiting: 1, Working: 1, Rows: []protocol.PanelRow{w1, working}},
+			curr: protocol.PanelState{Waiting: 1, Working: 1, Done: 1, AwakeUntil: 9999, Rows: []protocol.PanelRow{w1, workingMoreProgress}},
+			want: false,
+		},
+		{
+			name: "progress-only changes on a waiting row",
+			prev: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1}},
+			curr: protocol.PanelState{Waiting: 1, Rows: []protocol.PanelRow{w1ProgressChanged}},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := waitingNeedsAttention(tc.prev, tc.curr); got != tc.want {
+				t.Errorf("waitingNeedsAttention = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSamePanelStructure(t *testing.T) {
+	baseRow := protocol.PanelRow{
+		Agent: "a1", Project: "rekku", Branch: "feat",
+		Status: protocol.AgentWorking, Reason: protocol.ReasonApproval,
+		Automation: false, Since: 100,
+		Request: "1:r1", RequestSummary: "Bash: ls",
+		Added: 10, Deleted: 2, Subagents: 1,
+	}
+	base := protocol.PanelState{
+		Waiting: 1, Working: 1, Done: 1, More: 1, AwakeUntil: 500,
+		Rows: []protocol.PanelRow{baseRow},
+	}
+
+	t.Run("progress fields are not structural", func(t *testing.T) {
+		curr := base
+		row := baseRow
+		row.Added, row.Deleted, row.Subagents = 99, 44, 5
+		curr.Rows = []protocol.PanelRow{row}
+		if !samePanelStructure(base, curr) {
+			t.Error("samePanelStructure = false for progress-only change, want true")
+		}
+		if samePanelState(base, curr) {
+			t.Error("samePanelState = true for progress-only change, want false")
+		}
+	})
+
+	rowMutations := []struct {
+		name   string
+		mutate func(*protocol.PanelRow)
+	}{
+		{"Agent", func(r *protocol.PanelRow) { r.Agent = "a2" }},
+		{"Project", func(r *protocol.PanelRow) { r.Project = "other" }},
+		{"Branch", func(r *protocol.PanelRow) { r.Branch = "main" }},
+		{"Status", func(r *protocol.PanelRow) { r.Status = protocol.AgentDone }},
+		{"Reason", func(r *protocol.PanelRow) { r.Reason = protocol.ReasonQuestion }},
+		{"Automation", func(r *protocol.PanelRow) { r.Automation = true }},
+		{"Since", func(r *protocol.PanelRow) { r.Since = 200 }},
+		{"Request", func(r *protocol.PanelRow) { r.Request = "1:r2" }},
+		{"RequestSummary", func(r *protocol.PanelRow) { r.RequestSummary = "Bash: pwd" }},
+	}
+	for _, tc := range rowMutations {
+		t.Run("row "+tc.name+" is structural", func(t *testing.T) {
+			curr := base
+			row := baseRow
+			tc.mutate(&row)
+			curr.Rows = []protocol.PanelRow{row}
+			if samePanelStructure(base, curr) {
+				t.Errorf("samePanelStructure = true after mutating %s, want false", tc.name)
+			}
+		})
+	}
+
+	headerMutations := []struct {
+		name   string
+		mutate func(*protocol.PanelState)
+	}{
+		{"Waiting", func(s *protocol.PanelState) { s.Waiting++ }},
+		{"Working", func(s *protocol.PanelState) { s.Working++ }},
+		{"Done", func(s *protocol.PanelState) { s.Done++ }},
+		{"More", func(s *protocol.PanelState) { s.More++ }},
+		{"AwakeUntil", func(s *protocol.PanelState) { s.AwakeUntil = 0 }},
+	}
+	for _, tc := range headerMutations {
+		t.Run("header "+tc.name+" is structural", func(t *testing.T) {
+			curr := base
+			tc.mutate(&curr)
+			if samePanelStructure(base, curr) {
+				t.Errorf("samePanelStructure = true after mutating %s, want false", tc.name)
+			}
+		})
+	}
+}

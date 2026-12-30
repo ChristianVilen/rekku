@@ -46,7 +46,7 @@ func (e *apnsError) Error() string {
 		msg += " (" + e.Reason + ")"
 	}
 	if e.RetryAfter > 0 {
-		msg += ", retry after " + e.RetryAfter.String()
+		msg += ", retry after " + max(e.RetryAfter.Round(time.Second), time.Second).String()
 	}
 	return msg
 }
@@ -93,9 +93,6 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 		return 0
 	}
 	if secs, err := strconv.ParseUint(v, 10, 64); err == nil {
-		if secs == 0 {
-			return 0
-		}
 		if secs > uint64(math.MaxInt64/time.Second) {
 			return time.Duration(math.MaxInt64)
 		}

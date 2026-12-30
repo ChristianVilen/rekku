@@ -521,6 +521,35 @@ func TestFailedPushIsTriedAgain(t *testing.T) {
 			h.wantSent(at(first, 35*time.Second))
 		}
 	})
+	t.Run("honors RetryAfter on 429 and 503 with floor and cap", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			status     int
+			retryAfter time.Duration
+			wantDelay  time.Duration
+		}{
+			{"429 short RetryAfter uses 30s floor", 429, 10 * time.Second, pushRetryDelay},
+			{"429 2m RetryAfter", 429, 2 * time.Minute, 2 * time.Minute},
+			{"429 huge RetryAfter caps at 5m", 429, 30 * time.Minute, maxPushRetryDelay},
+			{"503 2m RetryAfter", 503, 2 * time.Minute, 2 * time.Minute},
+			{"503 huge RetryAfter caps at 5m", 503, 30 * time.Minute, maxPushRetryDelay},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newHarness(t, phone("A"))
+				h.sendErr["A"] = &apnsError{Status: tc.status, RetryAfter: tc.retryAfter}
+				h.set("a1", "working")
+				h.set("a1", "waiting")
+				h.runUntil(10 * time.Second)
+				h.wantFailed(first)
+				h.sendErr["A"] = nil
+				wantAt := 5*time.Second + tc.wantDelay
+				h.runUntil(wantAt - ms)
+				h.wantSent()
+				h.runUntil(wantAt + time.Second)
+				h.wantSent(at(first, wantAt))
+			})
+		}
+	})
 }
 
 func TestFailedPushStartsNoCooldown(t *testing.T) {

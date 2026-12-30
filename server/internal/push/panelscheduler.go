@@ -112,14 +112,6 @@ type panelTry struct {
 	at    time.Time
 }
 
-// panelPace tracks per-environment broadcast pacing and HTTP 429 backoff.
-// It persists across panel runs because the broadcast channel persists.
-type panelPace struct {
-	lastBroadcastAt  time.Time
-	rateLimitedUntil time.Time
-	rateLimitStrikes int
-}
-
 // PanelScheduler starts, updates, and ends the Live Activity panel from the
 // agent and automation snapshots, and keeps the record of the panel and its
 // channels. Only one goroutine at a time sends a push, and it evaluates the
@@ -160,17 +152,9 @@ type PanelScheduler struct {
 	// lastSendAt is when the first panel started, or the last update that
 	// reached the panels.
 	lastSendAt time.Time
-	// waitingChangeAt is when a change that needs attention started, or zero.
-	waitingChangeAt time.Time
-	// changeAt is when the panels started to show old structural content, or zero.
-	changeAt time.Time
-	// progressChangeAt is when only working progress (diff counts or subagents)
-	// changed since lastSent, or zero.
-	progressChangeAt time.Time
-	// retryAt holds back the next update or end after one failed.
-	retryAt time.Time
-	pace    map[string]panelPace // environment -> broadcast pacing and 429 backoff
-	tried   map[string]panelTry  // device ID -> its last failed start
+	changes    panelChanges
+	pacer      panelPacer
+	tried      map[string]panelTry // device ID -> its last failed start
 	// turnedOff has the devices that turned Live Activities off while a push
 	// was on its way. A start that ends then shows no panel, also if the
 	// device turned them on again in the meantime.
@@ -205,7 +189,7 @@ func newPanelScheduler(deps panelDeps) *PanelScheduler {
 	return &PanelScheduler{
 		panelDeps: deps,
 		rec:       rec,
-		pace:      map[string]panelPace{},
+		pacer:     panelPacer{},
 		tried:     map[string]panelTry{},
 		turnedOff: map[string]bool{},
 	}
@@ -493,7 +477,7 @@ func (s *PanelScheduler) nextLocked(now time.Time, devices []pair.Device) (panel
 			ends = s.shownChannelsLocked()
 		}
 		if final || len(ends) > 0 {
-			if now.Before(s.waitingAtLocked(ends)) {
+			if now.Before(s.pacer.waitingFloor(ends)) {
 				return panelAction{}, false
 			}
 			return s.channelActionLocked(panelEnd, ends, false, final), true
@@ -511,15 +495,15 @@ func (s *PanelScheduler) nextLocked(now time.Time, devices []pair.Device) (panel
 	if len(shown) == 0 {
 		return panelAction{}, false
 	}
-	due, urgent := s.nextUpdateLocked(shown)
-	if now.Before(due) {
+	due, urgent := s.changes.nextUpdate(s.lastSendAt, s.pacer, shown)
+	if due.IsZero() || now.Before(due) {
 		return panelAction{}, false
 	}
-	s.waitingChangeAt, s.changeAt, s.progressChangeAt = time.Time{}, time.Time{}, time.Time{}
+	s.changes.clear()
 	grey := !s.lastSendAt.IsZero() && !now.Before(s.lastSendAt.Add(panelStaleAfter))
 	// A panel that is grey already needs priority 10, because a locked
 	// phone shows a quiet update late.
-	return s.channelActionLocked(panelUpdate, shown, urgent || grey || s.structuralChangeLocked(), false), true
+	return s.channelActionLocked(panelUpdate, shown, urgent || grey, false), true
 }
 
 // startActionLocked returns the start of the panel on targets, or first the
@@ -590,11 +574,11 @@ func (s *PanelScheduler) nextDeadlineLocked(devices []pair.Device) time.Time {
 	paused := s.pausedLocked()
 	if s.rec.Running != nil {
 		if !(paused && s.active) {
-			add(later(s.endAtLocked(), s.waitingAtLocked(s.shownChannelsLocked())))
+			add(later(s.endAtLocked(), s.pacer.waitingFloor(s.shownChannelsLocked())))
 		}
 		// An end that failed or is rate-limited is tried again after the wait.
 		if ends := s.channelsToEndLocked(devices); len(ends) > 0 {
-			add(s.waitingAtLocked(ends))
+			add(s.pacer.waitingFloor(ends))
 		}
 	}
 	if paused {
@@ -604,7 +588,7 @@ func (s *PanelScheduler) nextDeadlineLocked(devices []pair.Device) time.Time {
 	switch {
 	case s.rec.shown():
 		// A failed start is tried again at the next change or heartbeat.
-		due, _ := s.nextUpdateLocked(s.shownChannelsLocked())
+		due, _ := s.changes.nextUpdate(s.lastSendAt, s.pacer, s.shownChannelsLocked())
 		add(due)
 	case s.rec.Running != nil || s.active:
 		// No heartbeat runs while no device shows the panel, so a failed
@@ -664,38 +648,29 @@ func (s *PanelScheduler) hasPanelLocked(deviceID string) bool {
 func (s *PanelScheduler) applyLocked(act panelAction, now time.Time) bool {
 	wasShown := s.rec.shown()
 	changed, failed := false, false
-	var retryDelay time.Duration
 	for _, p := range act.pushes {
-		lost := isChannelLost(p.err)
-		if lost {
-			slog.Info("APNs does not know the panel channel; the next start makes a new one", "environment", p.channel.env)
-			s.forgetChannelLocked(p.channel.env)
-			changed = true
-		}
-		switch {
-		case p.err != nil && (act.kind == panelNewChannel || act.kind == panelStart):
-			s.tried[p.device.ID] = panelTry{token: p.device.LiveActivity.Token, at: now}
-		case p.err != nil && !lost:
-			failed = true
-			delay := panelRetryDelay
-			if isRateLimited(p.err) {
-				pace := s.pace[p.channel.env]
-				pace.rateLimitStrikes++
-				delay = min(panelRetryDelay<<min(pace.rateLimitStrikes-1, 10), panelMaxRateLimitDelay)
-				if ra := apnsRetryAfter(p.err); ra > delay {
-					delay = min(ra, panelStaleAfter)
-				}
-				pace.rateLimitedUntil = later(pace.rateLimitedUntil, now.Add(delay))
-				s.pace[p.channel.env] = pace
-			} else if ra := apnsRetryAfter(p.err); ra > delay {
-				delay = min(ra, panelStaleAfter)
+		if p.err != nil {
+			lost := isChannelLost(p.err)
+			if lost {
+				slog.Info("APNs does not know the panel channel; the next start makes a new one", "environment", p.channel.env)
+				s.forgetChannelLocked(p.channel.env)
+				changed = true
 			}
-			retryDelay = max(retryDelay, delay)
-		case act.kind == panelNewChannel:
+			switch {
+			case act.kind == panelNewChannel || act.kind == panelStart:
+				s.tried[p.device.ID] = panelTry{token: p.device.LiveActivity.Token, at: now}
+			case !lost:
+				failed = true
+				s.pacer.recordFailure(p.channel.env, p.err, now)
+			}
+			continue
+		}
+		switch act.kind {
+		case panelNewChannel:
 			s.rec.Channels[p.channel.env] = p.channel.id
-			delete(s.pace, p.channel.env)
+			s.pacer.forget(p.channel.env)
 			changed = true
-		case act.kind == panelStart:
+		case panelStart:
 			delete(s.tried, p.device.ID)
 			if s.turnedOff[p.device.ID] {
 				continue
@@ -706,59 +681,41 @@ func (s *PanelScheduler) applyLocked(act panelAction, now time.Time) bool {
 			s.rec.Running.Devices[p.device.ID] = p.channel.env
 			s.rec.Running.Tokens[p.device.ID] = p.device.LiveActivity.Token
 			changed = true
-		case act.kind == panelUpdate:
-			if p.err == nil {
-				s.recordBroadcastLocked(p.channel.env, now)
-			}
-		case act.kind == panelEnd:
-			if p.err == nil {
-				s.recordBroadcastLocked(p.channel.env, now)
-			}
+		case panelUpdate:
+			s.pacer.recordSuccess(p.channel.env, now)
+		case panelEnd:
+			s.pacer.recordSuccess(p.channel.env, now)
 			s.dropPanelsLocked(p.channel.env)
 			changed = true
 		}
 	}
 	switch {
 	case failed:
-		s.retryAt = now.Add(retryDelay)
 	case act.kind == panelUpdate:
 		state := act.state
-		s.lastSent, s.lastSendAt, s.retryAt = &state, now, time.Time{}
-	case act.kind == panelEnd:
-		s.retryAt = time.Time{}
-		if act.final {
-			s.rec.Running = nil
-			changed = true
-		}
+		s.lastSent, s.lastSendAt = &state, now
+	case act.kind == panelEnd && act.final:
+		s.rec.Running = nil
+		changed = true
 	}
 	switch {
 	case !s.rec.shown():
 		s.lastSent, s.lastSendAt = nil, time.Time{}
-		s.waitingChangeAt, s.changeAt, s.progressChangeAt, s.retryAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+		s.changes.clear()
 	case !wasShown:
 		state := act.state
 		s.lastSent, s.lastSendAt = &state, now
-		s.waitingChangeAt, s.changeAt, s.progressChangeAt, s.retryAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+		s.changes.clear()
 	}
 	s.noteChangeLocked(now)
 	return changed
-}
-
-func (s *PanelScheduler) recordBroadcastLocked(env string, now time.Time) {
-	pace := s.pace[env]
-	pace.lastBroadcastAt = now
-	if pace.rateLimitStrikes > 0 {
-		pace.rateLimitedUntil = now.Add(panelMinInterval)
-		pace.rateLimitStrikes = 0
-	}
-	s.pace[env] = pace
 }
 
 // forgetChannelLocked removes the channel of env and the panels that listen
 // to it, so that the next start makes a new channel.
 func (s *PanelScheduler) forgetChannelLocked(env string) {
 	delete(s.rec.Channels, env)
-	delete(s.pace, env)
+	s.pacer.forget(env)
 	s.dropPanelsLocked(env)
 }
 
@@ -808,91 +765,8 @@ func (s *PanelScheduler) followDevicesLocked(devices []pair.Device) bool {
 	return changed
 }
 
-// noteChangeLocked keeps waitingChangeAt, changeAt, and progressChangeAt in
-// step with how current differs from lastSent.
 func (s *PanelScheduler) noteChangeLocked(now time.Time) {
-	if !s.rec.shown() || !s.unsentLocked() {
-		s.waitingChangeAt, s.changeAt, s.progressChangeAt = time.Time{}, time.Time{}, time.Time{}
-		return
-	}
-	if s.waitingChangeLocked() {
-		if s.waitingChangeAt.IsZero() {
-			s.waitingChangeAt = now
-		}
-	} else {
-		s.waitingChangeAt = time.Time{}
-	}
-	if s.structuralChangeLocked() {
-		if s.changeAt.IsZero() {
-			s.changeAt = now
-		}
-		return
-	}
-	if s.progressChangeAt.IsZero() {
-		if !s.changeAt.IsZero() {
-			s.progressChangeAt = s.changeAt
-		} else {
-			s.progressChangeAt = now
-		}
-	}
-	s.changeAt = time.Time{}
-}
-
-func (s *PanelScheduler) unsentLocked() bool {
-	return s.lastSent == nil || !samePanelState(*s.lastSent, s.current)
-}
-
-func (s *PanelScheduler) structuralChangeLocked() bool {
-	return s.lastSent == nil || !samePanelStructure(*s.lastSent, s.current)
-}
-
-func (s *PanelScheduler) waitingChangeLocked() bool {
-	if s.lastSent == nil {
-		return s.current.Waiting > 0
-	}
-	return waitingNeedsAttention(*s.lastSent, s.current)
-}
-
-func (s *PanelScheduler) waitingAtLocked(channels []panelChannel) time.Time {
-	at := s.retryAt
-	for _, ch := range channels {
-		at = later(at, s.pace[ch.env].rateLimitedUntil)
-	}
-	return at
-}
-
-func (s *PanelScheduler) routineAtLocked(channels []panelChannel) time.Time {
-	at := s.waitingAtLocked(channels)
-	for _, ch := range channels {
-		if last := s.pace[ch.env].lastBroadcastAt; !last.IsZero() {
-			at = later(at, last.Add(panelMinInterval))
-		}
-	}
-	return at
-}
-
-// nextUpdateLocked returns when the next panel update is due and whether it is
-// urgent. Waiting changes use waitingFloor (only retry/429 cooldown); routine
-// structural and progress changes also wait for routineFloor (60 s after a
-// broadcast); a due heartbeat supersedes a later progress update.
-func (s *PanelScheduler) nextUpdateLocked(channels []panelChannel) (time.Time, bool) {
-	waitingFloor := s.waitingAtLocked(channels)
-	routineFloor := s.routineAtLocked(channels)
-	heartbeatDue := later(s.lastSendAt.Add(panelHeartbeat), waitingFloor)
-	switch {
-	case !s.waitingChangeAt.IsZero():
-		return later(s.waitingChangeAt.Add(panelDebounce), waitingFloor), true
-	case !s.changeAt.IsZero():
-		return later(s.changeAt.Add(panelDebounce), routineFloor), true
-	case !s.progressChangeAt.IsZero():
-		due := later(s.progressChangeAt.Add(panelProgressDebounce), routineFloor)
-		if !heartbeatDue.IsZero() && heartbeatDue.Before(due) {
-			return heartbeatDue, false
-		}
-		return due, false
-	default:
-		return heartbeatDue, false
-	}
+	s.changes.note(now, s.rec.shown(), s.lastSent, s.current)
 }
 
 // wakeLocked makes run evaluate no later than at. While a push is on its
