@@ -50,14 +50,14 @@ iOS, from `ios/`:
 - Build, install, and run the app on the worktree's Chasm device (`chasm device`). Read `chasm skill device` first. From the repo root, build with `chasm device build --project ios/Rekku.xcodeproj --scheme Rekku`, install with `chasm device install`, and launch with `chasm device launch <REKKU_IOS_BUNDLE_ID> -- -demo` (read `REKKU_IOS_BUNDLE_ID` from `config/Local.xcconfig`). Leave the device open with the app on screen when you finish, so the user can try it beside the chat. Use the Xcode MCP tools (server `xcode`, with `ios/Rekku.xcodeproj` open) for `xcodebuild` tests or as a fallback when Chasm devices are not available.
 - Run the app without a Mac: the launch argument `-demo` (debug builds only) uses an invented Mac. `ios/Rekku/Debug/DemoServer.swift` lists the other `-demo...` arguments, for example `-demoOutdatedAfter <seconds>`.
 - Test the protocol package: `swift test --package-path RekkuProtocol`
-- Check format: `swift format lint --recursive .`
+- Check format: `swift format lint --strict --recursive .`
 
 macOS, from `macos/`:
 
 - Generate the Xcode project: `xcodegen generate`. Run it after each change to `project.yml` and after you add or remove files.
 - Build and run `Rekku.app` with Xcode (`macos/RekkuMac.xcodeproj`). The build phase compiles the `rekku` Go helper into `Contents/Helpers/rekku`.
 - Test the model: `swift test --package-path .`
-- Check format: `swift format lint --recursive .`
+- Check format: `swift format lint --strict --recursive .`
 
 ## Rules
 

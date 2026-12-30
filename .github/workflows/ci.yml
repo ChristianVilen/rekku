@@ -58,7 +58,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Check Swift formatting
-        run: swift format lint --recursive ios macos
+        run: swift format lint --strict --recursive ios macos
 
       - name: Test RekkuProtocol
         run: swift test --package-path ios/RekkuProtocol

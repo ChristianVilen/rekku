@@ -31,7 +31,7 @@ iPhone or iPad --- your tailnet --- rekku server on the Mac --- bridge --- Chasm
 
 A Go server on your Mac joins your [Tailscale](https://tailscale.com) network as its own device. The app has Tailscale built in, so the phone needs no VPN app. The server talks to Chasm through `chasm ctl bridge`, a command from [a fork of Chasm](https://github.com/ChristianVilen/chasm).
 
-There is no Rekku cloud service. Pushes go from your Mac to Apple. The text of a push contains the project, the branch or worktree, the title of the chat, and why the agent needs you.
+There is no Rekku cloud service. Pushes go from your Mac to Apple, and they contain text from your chats. Read [what a push contains](SECURITY.md#what-a-push-contains).
 
 A paired phone can approve commands on your Mac. Read [how Rekku limits access](SECURITY.md) before you install it.
 
@@ -80,22 +80,7 @@ just chasm-bridge
 
 If the script does not find Chasm, set the environment variable `CHASM_INSTALLED` to the path of your `chasm` command. The first build takes several minutes. At the end, the command prints `Installed the bridge for Chasm`, with your version.
 
-### 4. Sign the server in to Tailscale
-
-The first start must be in Terminal, because the server prints a sign-in link there.
-
-1. Start the server:
-
-	```sh
-	(cd server && go run ./cmd/rekku serve)
-	```
-
-2. Open the link that the server prints, and sign in with your own Tailscale account. That account becomes the owner. The server refuses all other accounts.
-3. Wait for a log line that contains `serving`. Then press Control-C to stop the server.
-
-Tailscale sign-ins expire. If you do not want to sign the server in again after some months, [turn off key expiry](https://tailscale.com/kb/1028/key-expiry) for the device `rekku` in the Tailscale admin console.
-
-### 5. Install the Mac app
+### 4. Install the Mac app
 
 1. Build and install the app:
 
@@ -104,10 +89,15 @@ Tailscale sign-ins expire. If you do not want to sign the server in again after 
 	```
 
 2. In the menu bar, click the Rekku icon, then click **Start**. If macOS asks for approval, turn on Rekku in **Login Items & Extensions**.
+3. Click the Rekku icon again, click **Sign in to Tailscale**, and sign in with your own Tailscale account. That account becomes the owner. The server refuses all other accounts.
 
-The server now starts when you log in. It keeps running when you quit the menu-bar app.
+If the server does not start, click **Show Log**. The log says, for example, if MagicDNS or HTTPS certificates are off in your Tailscale network.
 
-### 6. Install the iOS app
+The server now starts when you log in. It keeps running when you quit the menu-bar app. The menu-bar app itself does not open when you log in. If you do not see its icon, open Rekku from the Applications folder.
+
+Tailscale sign-ins expire. If you do not want to sign the server in again after some months, [turn off key expiry](https://tailscale.com/kb/1028/key-expiry) for the device `rekku` in the Tailscale admin console.
+
+### 5. Install the iOS app
 
 1. Generate the Xcode projects. The first run also builds Tailscale for iOS.
 
@@ -118,7 +108,7 @@ The server now starts when you log in. It keeps running when you quit the menu-b
 2. Open `ios/Rekku.xcodeproj` in Xcode.
 3. Select your iPhone or iPad, then run the scheme **Rekku**.
 
-### 7. Pair the phone
+### 6. Pair the phone
 
 1. On the Mac, click the Rekku icon in the menu bar, then click **Pair New Device…**.
 2. In the app, tap **Scan QR code** and scan the code.
@@ -158,7 +148,7 @@ Rekku works without pushes. To get them, give the server a push key of your Appl
 
 The Tailscale sign-in of the server can expire.
 
-1. On the Mac, click the Rekku icon in the menu bar. Click **Stop**, then **Start**.
+1. On the Mac, click the Rekku icon in the menu bar. If there is no icon, open Rekku from the Applications folder. Click **Stop**, then **Start**.
 2. If the menu shows **Sign in to Tailscale**, click it and sign in with the same Tailscale account as before.
 3. If the menu shows **Not Responding**, click **Show Log**. The log is in `~/Library/Logs/Rekku/server.log`. A server that you start in Terminal writes its log to the terminal instead.
 

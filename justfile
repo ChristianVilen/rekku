@@ -77,16 +77,19 @@ test:
     @unformatted=$(cd server && gofmt -l .); if [ -n "$unformatted" ]; then echo "gofmt needed: $unformatted"; exit 1; fi
     swift test --package-path ios/RekkuProtocol
     swift test --package-path macos
-    swift format lint --recursive ios macos
+    swift format lint --strict --recursive ios macos
 
 # Build Rekku.app (with the Go server helper), install to /Applications, and restart both
 install-mac: check-signing
     cd macos && xcodegen generate
     xcodebuild -project macos/RekkuMac.xcodeproj -scheme Rekku -configuration Release \
         -derivedDataPath "{{build_dir}}/mac" -allowProvisioningUpdates -quiet build
+    # The old app stays in place until the copy is complete.
+    rm -rf "{{mac_app}}.new"
+    ditto "{{build_dir}}/mac/Build/Products/Release/Rekku.app" "{{mac_app}}.new"
     pkill -f "^{{mac_app}}/Contents/MacOS/Rekku" || true # not the app in a simulator, which has the same name
     rm -rf "{{mac_app}}"
-    ditto "{{build_dir}}/mac/Build/Products/Release/Rekku.app" "{{mac_app}}"
+    mv "{{mac_app}}.new" "{{mac_app}}"
     @if launchctl print "gui/$(id -u)/{{launch_label}}" >/dev/null 2>&1; then \
         launchctl kickstart -k "gui/$(id -u)/{{launch_label}}"; \
         open "{{mac_app}}"; \

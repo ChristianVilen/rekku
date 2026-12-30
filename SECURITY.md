@@ -19,4 +19,15 @@ One person maintains Rekku in their free time, so there is no promised response 
 - The app asks before it pairs with a link from another app or a web page. Check the host name before you tap **Pair**.
 - When you remove a device, the server closes its open connections.
 
-If you lose a paired phone, click the Rekku icon in the menu bar of the Mac, and remove the phone under **Paired Devices**. Then remove the phone's Rekku node in the Tailscale admin console.
+If you lose a paired phone, click the Rekku icon in the menu bar of the Mac, and remove the phone under **Paired Devices**. If there is no icon, open Rekku from the Applications folder. Then remove the phone's Rekku node in the Tailscale admin console.
+
+## What a push contains
+
+Pushes and updates of the lock-screen panel go from your Mac through Apple's servers, and iOS can show them on a locked phone. They can contain:
+
+- The project, the branch or worktree, and the title of the chat.
+- The command or tool that waits for approval, or the question of the agent.
+- The error message of a turn that failed.
+- The number of changed lines and the start of the agent's last reply, if **Notify when done** is on.
+
+Before the server sends this text, it removes common forms of secrets, such as API tokens, authorization headers, and passwords in URLs. This filter cannot find each secret. To hide the text of notifications on a locked phone, use **Settings > Notifications > Show Previews** in iOS. To send no pushes, do not give the server a push key.
