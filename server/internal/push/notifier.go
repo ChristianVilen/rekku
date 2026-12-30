@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -152,6 +151,7 @@ type cooldown struct {
 	sending int
 	last    time.Time
 	agentID string // chat agent ID for automation pushes
+	run     string // the run of an automation push
 }
 
 type delivery struct {
@@ -287,10 +287,9 @@ func (n *Notifier) ResetAutomationRun(runID string) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	prefix := "auto:" + runID + ":"
 	n.pruneLocked(
-		func(t pushTarget, _ pushKind) bool { return !strings.HasPrefix(t.id, prefix) },
-		func(k pushKey, _ *cooldown) bool { return !strings.HasPrefix(k.agent, prefix) },
+		func(t pushTarget, _ pushKind) bool { return t.run != runID },
+		func(_ pushKey, c *cooldown) bool { return c.run != runID },
 	)
 }
 
@@ -322,6 +321,7 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 		return
 	}
 	next := make(map[string]event, len(list))
+	muted := map[string]bool{}
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -333,6 +333,10 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 		prev, known := n.prevAgents[a.Agent]
 		e := event{agent: a.Agent, status: a.Status, request: a.OpenRequestID}.after(prev)
 		next[a.Agent] = e
+		if a.Muted {
+			muted[a.Agent] = true
+			continue
+		}
 		kind, pushes := pushKindOf(a.Status)
 
 		if m, ok := n.missed[a.Agent]; ok {
@@ -374,14 +378,10 @@ func (n *Notifier) HandleAgents(list []protocol.Agent) {
 	}
 
 	n.pruneLocked(
-		func(t pushTarget, kind pushKind) bool { return t.isAuto || next[t.id].status == kind.status() },
-		func(k pushKey, _ *cooldown) bool {
-			if isAutoKey(k.agent) {
-				return true
-			}
-			_, alive := next[k.agent]
-			return alive
+		func(t pushTarget, kind pushKind) bool {
+			return t.isAuto || (next[t.id].status == kind.status() && !muted[t.id])
 		},
+		func(k pushKey, c *cooldown) bool { return c.run != "" || hasKey(next, k.agent) },
 	)
 	n.prevAgents = next
 }
@@ -400,17 +400,20 @@ func (n *Notifier) HandleAutomations(list []protocol.AutomationRun) {
 		return
 	}
 	now := n.now()
-	runs := make(map[string]protocol.AutomationRun, len(list))
+	runs := make(map[string]protocol.AutomationRun, len(list)) // that can get a push
+	// next also has the seen and the muted runs, so that the next run with the
+	// same failure, or the end of the mute, is no new event.
 	next := make(map[string]event, len(list))
 	liveRuns := make(map[string]bool, len(list))
 	for _, run := range list {
-		runKey := cmp.Or(run.Run, run.Automation)
-		liveRuns[runKey] = true
-		if !isPushableAutomation(run.Kind) || run.Seen {
+		liveRuns[runKey(run)] = true
+		if !isPushableAutomation(run.Kind) {
 			continue
 		}
-		key := "auto:" + runKey + ":" + string(run.Kind)
-		runs[key] = run
+		key := automationKey(run)
+		if !run.Seen && !run.Muted {
+			runs[key] = run
+		}
 		e := event{status: protocol.AgentWaiting}
 		if run.Chat != nil {
 			e.agent = run.Chat.Agent
@@ -442,8 +445,8 @@ func (n *Notifier) HandleAutomations(list []protocol.AutomationRun) {
 	}
 
 	n.pruneLocked(
-		func(t pushTarget, _ pushKind) bool { return !t.isAuto || hasKey(next, t.id) },
-		func(k pushKey, _ *cooldown) bool { return !isAutoKey(k.agent) || liveRuns[autoRunKey(k.agent)] },
+		func(t pushTarget, _ pushKind) bool { return !t.isAuto || hasKey(runs, t.id) },
+		func(k pushKey, c *cooldown) bool { return c.run == "" || liveRuns[c.run] || hasKey(next, k.agent) },
 	)
 	n.prevAutomations = next
 }
@@ -485,13 +488,6 @@ func (n *Notifier) pruneLocked(keepTarget func(t pushTarget, kind pushKind) bool
 			delete(n.held, deviceID)
 		}
 	}
-}
-
-func (n *Notifier) stillMatchesLocked(id string, kind pushKind) bool {
-	if isAutoKey(id) {
-		return hasKey(n.prevAutomations, id)
-	}
-	return n.prevAgents[id].status == kind.status()
 }
 
 // scheduleLocked starts the push for a new event. It replaces the pushes for
@@ -561,11 +557,6 @@ func (n *Notifier) fire(id string, seq uint64) {
 
 	n.mu.Lock()
 	if n.closed || n.pending[id] != p {
-		n.mu.Unlock()
-		return
-	}
-	if !n.stillMatchesLocked(id, kind) {
-		delete(n.pending, id)
 		n.mu.Unlock()
 		return
 	}
@@ -830,8 +821,8 @@ func (n *Notifier) addOutgoingLocked(key outgoingKey, kind pushKind, target push
 		c = &cooldown{}
 		n.cooldowns[k] = c
 	}
-	if target.isAuto && target.autoNotif.Agent != "" {
-		c.agentID = target.autoNotif.Agent
+	if target.isAuto {
+		c.agentID, c.run = target.autoNotif.Agent, target.run
 	}
 	p := &outgoingPush{key: key, kind: kind, target: target, cooldown: c}
 	n.outgoing[key] = p

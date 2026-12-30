@@ -2122,6 +2122,149 @@ func TestResetAutomationRunEndsCooldown(t *testing.T) {
 	)
 }
 
+func TestMutedProjectGetsNoPush(t *testing.T) {
+	agent := func(status protocol.AgentStatus, request string, muted bool) func(*harness) {
+		return func(h *harness) {
+			h.n.HandleAgents([]protocol.Agent{{
+				Agent: "a1", Project: "rekku", Branch: "feature", Muted: muted,
+				Status: status, Reason: protocol.ReasonApproval, OpenRequestID: request,
+			}})
+		}
+	}
+	run := func(kind protocol.AutomationState, request string, muted bool) func(*harness) {
+		return func(h *harness) {
+			h.n.HandleAutomations([]protocol.AutomationRun{{
+				Automation: "auto-1", Run: "r1", Name: "Nightly", Project: "rekku", Kind: kind, Summary: "Bash: ls", Muted: muted,
+				Chat: &protocol.Agent{Agent: "a1", Status: "waiting", Reason: protocol.ReasonApproval, OpenRequestID: request},
+			}})
+		}
+	}
+	for name, tt := range map[string]struct{ quiet, asks, asksMuted, asksNext func(*harness) }{
+		"agent": {
+			quiet:     agent("working", "", false),
+			asks:      agent("waiting", "1:A", false),
+			asksMuted: agent("waiting", "1:A", true),
+			asksNext:  agent("waiting", "1:B", false),
+		},
+		"automation": {
+			quiet:     run(protocol.AutomationWorking, "", false),
+			asks:      run(protocol.AutomationAsks, "1:A", false),
+			asksMuted: run(protocol.AutomationAsks, "1:A", true),
+			asksNext:  run(protocol.AutomationAsks, "1:B", false),
+		},
+	} {
+		t.Run(name+" muted, then not muted", func(t *testing.T) {
+			h := newHarness(t, phone("A"))
+			tt.quiet(h)
+			tt.asksMuted(h)
+			h.runUntil(time.Minute)
+			tt.asks(h)
+			h.runUntil(2 * time.Minute)
+			h.wantSent()
+			tt.asksNext(h)
+			h.runUntil(time.Hour)
+			h.wantRequests("1:B")
+		})
+		for state, prepare := range map[string]func(*harness){
+			"settling": func(*harness) {},
+			"held":     func(h *harness) { h.n.SetDeviceActive("A", true); h.runUntil(10 * time.Second) },
+			"missed":   func(h *harness) { h.devices = []pair.Device{atMacPhone("A")}; h.runUntil(10 * time.Second) },
+			"retried":  func(h *harness) { h.sendErr["A"] = errNetwork; h.runUntil(10 * time.Second) },
+		} {
+			t.Run(name+" muted while its push is "+state, func(t *testing.T) {
+				h := newHarness(t, phone("A"))
+				tt.quiet(h)
+				tt.asks(h)
+				prepare(h)
+				tt.asksMuted(h)
+				tt.asks(h)
+				h.sendErr["A"], h.away = nil, true
+				h.disconnect("A")
+				h.runUntil(time.Hour)
+				h.wantSent()
+			})
+		}
+	}
+	t.Run("done in a muted project", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		agent("working", "", true)(h)
+		agent("done", "", true)(h)
+		h.runUntil(time.Minute)
+		agent("done", "", false)(h)
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+}
+
+func TestRepeatedFailureSendsOnePush(t *testing.T) {
+	failed := func(run, failure string) protocol.AutomationRun {
+		return protocol.AutomationRun{Automation: "auto-1", Run: run, Name: "Nightly", Project: "rekku", Kind: protocol.AutomationFailed, Summary: "Failed: " + run, FailureID: failure}
+	}
+	seen := func(r protocol.AutomationRun) protocol.AutomationRun {
+		r.Seen = true
+		return r
+	}
+	lists := func(h *harness, runs ...protocol.AutomationRun) {
+		for _, r := range runs {
+			h.n.HandleAutomations([]protocol.AutomationRun{r})
+			h.runUntil(h.clock.Now().Sub(testStart) + 10*time.Minute)
+		}
+	}
+	first := sentPush{at: 5 * time.Second, device: "A", kind: "waiting"}
+	second := sentPush{at: 10*time.Minute + 5*time.Second, device: "A", kind: "waiting"}
+	third := sentPush{at: 20*time.Minute + 5*time.Second, device: "A", kind: "waiting"}
+	for name, tt := range map[string]struct {
+		runs []protocol.AutomationRun
+		want []sentPush
+	}{
+		"for one reason":                 {[]protocol.AutomationRun{failed("r1", "f1"), failed("r2", "f1")}, []sentPush{first}},
+		"after the owner saw the first":  {[]protocol.AutomationRun{failed("r1", "f1"), seen(failed("r1", "f1")), failed("r2", "f1")}, []sentPush{first}},
+		"for another reason":             {[]protocol.AutomationRun{failed("r1", "f1"), failed("r2", "f2")}, []sentPush{first, second}},
+		"again after it worked":          {[]protocol.AutomationRun{failed("r1", "f1"), {Automation: "auto-1", Run: "r2", Kind: protocol.AutomationFinding, Seen: true}, failed("r3", "f1")}, []sentPush{first, third}},
+		"without a failure ID, each run": {[]protocol.AutomationRun{failed("r1", ""), failed("r2", "")}, []sentPush{first, second}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, phone("A"))
+			h.n.HandleAutomations(nil)
+			lists(h, tt.runs...)
+			h.wantSent(tt.want...)
+		})
+	}
+
+	t.Run("two automations with the same failure ID", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		other := failed("r2", "f1")
+		other.Automation = "auto-2"
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{failed("r1", "f1"), other})
+		h.runUntil(time.Minute)
+		silent := first
+		silent.silent = true
+		h.wantSent(first, silent)
+	})
+	t.Run("the owner saw the run before the push", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{failed("r1", "f1")})
+		h.runUntil(2 * time.Second)
+		h.n.ResetAutomationRun("r1")
+		lists(h, seen(failed("r1", "f1")), failed("r2", "f1"))
+		h.wantSent()
+	})
+	t.Run("the push has the last run", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.HandleAutomations(nil)
+		h.n.HandleAutomations([]protocol.AutomationRun{failed("r1", "f1")})
+		h.runUntil(2 * time.Second)
+		h.n.HandleAutomations([]protocol.AutomationRun{failed("r2", "f1")})
+		h.runUntil(time.Hour)
+		h.wantSent(first)
+		if h.notifs[0].CollapseID != "rekku-auto-r2" || h.notifs[0].Body != "Failed: r2" {
+			t.Errorf("notification = %+v, want the one of r2", h.notifs[0])
+		}
+	})
+}
+
 func TestHandleAutomationsPreservesCooldownAcrossWorking(t *testing.T) {
 	h := newHarness(t, phone("A"))
 	h.n.HandleAutomations(nil)

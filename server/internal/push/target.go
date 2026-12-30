@@ -55,6 +55,7 @@ type pushKey struct {
 type pushTarget struct {
 	id            string
 	isAuto        bool
+	run           string // the runKey of an automation run
 	autoNotif     Notification
 	agent         protocol.Agent
 	request       string // the open request, or "" if it has none or it is not known
@@ -78,19 +79,17 @@ func (t pushTarget) withAgent(a protocol.Agent) pushTarget {
 	return next
 }
 
-func isAutoKey(id string) bool {
-	return strings.HasPrefix(id, "auto:")
+func runKey(run protocol.AutomationRun) string {
+	return cmp.Or(run.Run, run.Automation)
 }
 
-func autoRunKey(id string) string {
-	rest, ok := strings.CutPrefix(id, "auto:")
-	if !ok {
-		return ""
+// automationKey returns the target ID of run. The runs of an automation that
+// fail in a row for one reason share it, because they are one event.
+func automationKey(run protocol.AutomationRun) string {
+	if run.Kind == protocol.AutomationFailed && run.FailureID != "" {
+		return "auto:" + run.Automation + ":failure:" + run.FailureID
 	}
-	if i := strings.LastIndexByte(rest, ':'); i >= 0 {
-		return rest[:i]
-	}
-	return ""
+	return "auto:" + runKey(run) + ":" + string(run.Kind)
 }
 
 func isPushableAutomation(k protocol.AutomationState) bool {
@@ -143,13 +142,14 @@ func automationTarget(key string, run protocol.AutomationRun) pushTarget {
 	return pushTarget{
 		id:      key,
 		isAuto:  true,
+		run:     runKey(run),
 		request: openRequest,
 		autoNotif: Notification{
 			Title:      formatTitle(run.Project, run.Name, ""),
 			Subtitle:   subtitle,
 			Body:       body,
 			Agent:      chatAgent,
-			CollapseID: "rekku-auto-" + cmp.Or(run.Run, run.Automation),
+			CollapseID: "rekku-auto-" + runKey(run),
 			ThreadID:   formatThreadID(run.Project),
 			Category:   category,
 			Request:    request,
