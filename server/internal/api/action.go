@@ -178,6 +178,13 @@ func (h *Hub) classifyAction(msg protocol.ClientMessage) (id int64, agent, kind,
 		return m.ID, "", "newAgent", ""
 	case protocol.SetupChange:
 		return m.ID, h.setupAgent(m.Setup), "setup", ""
+	// Not handled yet. These cases only keep the ID for the re of the error.
+	case protocol.SaveDraft:
+		return m.ID, "", "", "The message is not an action."
+	case protocol.FinishEdit:
+		return m.ID, "", "", "The message is not an action."
+	case protocol.CancelEdit:
+		return m.ID, "", "", "The message is not an action."
 	default:
 		return 0, "", "", "The message is not an action."
 	}

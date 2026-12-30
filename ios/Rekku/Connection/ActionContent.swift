@@ -121,6 +121,7 @@ enum ActionContent: Equatable, Sendable {
       case .sendNow: return String(localized: "Send the queued prompt now")
       case .resend: return String(localized: "Send the queued prompt again")
       case .remove, .discard: return String(localized: "Remove the queued prompt")
+      case .edit: return String(localized: "Edit the queued prompt")
       case .unknown: return String(localized: "Change the queued prompt")
       }
     case .approve(_, let always):

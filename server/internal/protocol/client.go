@@ -35,6 +35,41 @@ type Prompt struct {
 	Text   string     `json:"text"`
 	Mode   PromptMode `json:"mode"`
 	Images []Image    `json:"images,omitempty"`
+	// Files are the DraftFile.File IDs of attachments that the phone cannot show.
+	Files []string `json:"files,omitempty"`
+}
+
+// SaveDraft saves the draft of a chat, or the open edit of a queued prompt
+// when Edit is set. Rev is the revision that it replaces.
+type SaveDraft struct {
+	ID     int64    `json:"id"`
+	Action string   `json:"action"`
+	Agent  string   `json:"agent"`
+	Edit   string   `json:"edit,omitempty"`
+	Rev    int      `json:"rev"`
+	Text   string   `json:"text"`
+	Images []Image  `json:"images,omitempty"`
+	Files  []string `json:"files,omitempty"`
+}
+
+// FinishEdit puts the changed prompt into the queue and ends the edit. Rev is
+// the revision that it replaces.
+type FinishEdit struct {
+	ID     int64    `json:"id"`
+	Action string   `json:"action"`
+	Agent  string   `json:"agent"`
+	Edit   string   `json:"edit"`
+	Rev    int      `json:"rev"`
+	Text   string   `json:"text"`
+	Images []Image  `json:"images,omitempty"`
+	Files  []string `json:"files,omitempty"`
+}
+
+type CancelEdit struct {
+	ID     int64  `json:"id"`
+	Action string `json:"action"`
+	Agent  string `json:"agent"`
+	Edit   string `json:"edit"`
 }
 
 // Image is identified by its 64-char lowercase hex SHA-256 ID (of the file
@@ -284,6 +319,9 @@ func (SetAwake) messageType() string           { return "setAwake" }
 func (PushConfig) messageType() string         { return "pushConfig" }
 func (AppState) messageType() string           { return "appState" }
 func (LiveActivityConfig) messageType() string { return "liveActivityConfig" }
+func (SaveDraft) messageType() string          { return "saveDraft" }
+func (FinishEdit) messageType() string         { return "finishEdit" }
+func (CancelEdit) messageType() string         { return "cancelEdit" }
 
 func (Hello) clientMessage()              {}
 func (OpenChat) clientMessage()           {}
@@ -317,3 +355,6 @@ func (SetAwake) clientMessage()           {}
 func (PushConfig) clientMessage()         {}
 func (AppState) clientMessage()           {}
 func (LiveActivityConfig) clientMessage() {}
+func (SaveDraft) clientMessage()          {}
+func (FinishEdit) clientMessage()         {}
+func (CancelEdit) clientMessage()         {}

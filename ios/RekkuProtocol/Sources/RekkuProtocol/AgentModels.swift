@@ -45,6 +45,10 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
   /// restarts.
   public var startedBy: ActionID?
   public var usageLimit: UsageLimit?
+  /// The start of the unsent text of the chat.
+  public var draft: String?
+  /// How many queued prompts stand still until the owner acts. `nil` when there are none.
+  public var stuckPrompts: Int?
 
   public var id: AgentID { agent }
 
@@ -56,7 +60,7 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
     commits: Int? = nil, main: Bool = false, added: Int? = nil, deleted: Int? = nil,
     subagents: [Subagent]? = nil, snoozed: Bool = false, snoozedUntil: Int? = nil,
     snoozedUntilWoken: Bool = false, previews: [DevServer]? = nil, startedBy: ActionID? = nil,
-    usageLimit: UsageLimit? = nil
+    usageLimit: UsageLimit? = nil, draft: String? = nil, stuckPrompts: Int? = nil
   ) {
     self.agent = agent
     self.project = project
@@ -84,6 +88,8 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
     self.previews = previews
     self.startedBy = startedBy
     self.usageLimit = usageLimit
+    self.draft = draft
+    self.stuckPrompts = stuckPrompts
   }
 
   public var sinceDate: Date? {

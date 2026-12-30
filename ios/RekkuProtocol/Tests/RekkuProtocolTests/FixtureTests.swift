@@ -79,6 +79,12 @@ struct Fixture: Sendable, CustomTestStringConvertible {
     Fixture("app_state", ClientMessage.self),
     Fixture("live_activity_config", ClientMessage.self),
     Fixture("live_activity_config_no_token", ClientMessage.self),
+    Fixture("prompt_files", ClientMessage.self),
+    Fixture("queued_edit", ClientMessage.self),
+    Fixture("save_draft", ClientMessage.self),
+    Fixture("save_draft_edit", ClientMessage.self),
+    Fixture("finish_edit", ClientMessage.self),
+    Fixture("cancel_edit", ClientMessage.self),
     Fixture("welcome", ServerMessage.self),
     Fixture("chasm", ServerMessage.self),
     Fixture("chasm_connecting", ServerMessage.self),
@@ -125,6 +131,11 @@ struct Fixture: Sendable, CustomTestStringConvertible {
     Fixture("error", ServerMessage.self),
     Fixture("error_chasm_unavailable", ServerMessage.self),
     Fixture("error_no_request", ServerMessage.self),
+    Fixture("error_draft_conflict", ServerMessage.self),
+    Fixture("ok_rev", ServerMessage.self),
+    Fixture("chat_state_queue", ServerMessage.self),
+    Fixture("compose", ServerMessage.self),
+    Fixture("compose_empty", ServerMessage.self),
     Fixture("pair_request", PairRequest.self),
     Fixture("pair_response", PairResponse.self),
     Fixture("pair_error", PairError.self),
@@ -162,6 +173,7 @@ struct Fixture: Sendable, CustomTestStringConvertible {
   /// the server.
   @Test(arguments: [
     ("error", ErrorCode.outdated), ("error_chasm_unavailable", .chasmUnavailable),
+    ("error_draft_conflict", .draftConflict),
   ])
   func `Fixture has the error code of the package`(name: String, code: ErrorCode) throws {
     let error = try JSONDecoder().decode(ServerError.self, from: loadFixture(name))

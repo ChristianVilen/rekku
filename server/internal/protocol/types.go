@@ -104,6 +104,7 @@ const (
 	DoRemove  QueuedDo = "remove"
 	DoResend  QueuedDo = "resend"
 	DoDiscard QueuedDo = "discard"
+	DoEdit    QueuedDo = "edit"
 )
 
 type AgentPlace string
@@ -239,4 +240,7 @@ const (
 	ErrorChasmUnavailable ErrorCode = "chasm_unavailable"
 	ErrorOutdated         ErrorCode = "outdated"
 	ErrorRejected         ErrorCode = "rejected"
+	// ErrorDraftConflict means that the draft or the edit changed elsewhere
+	// since the revision that the phone gave.
+	ErrorDraftConflict ErrorCode = "draft_conflict"
 )

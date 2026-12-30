@@ -1,0 +1,10 @@
+{
+  "type": "finishEdit",
+  "id": 54,
+  "action": "01JZ8QQX0Y2Z4A6B8C9D1E3F5G",
+  "agent": "agent-orchard-1",
+  "edit": "01JZ8QKS6T8V0W2X4Y5Z7A9B1C",
+  "rev": 1,
+  "text": "Then update the readme and the changelog.",
+  "files": ["file-1"]
+}

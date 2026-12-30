@@ -195,18 +195,21 @@ public struct QueuedPrompt: Codable, Equatable, Identifiable, Sendable {
   public var images: [ChatImage]?
   public var mode: PromptMode
   public var state: QueuedState
+  /// `true` when the owner can begin to edit it.
+  @OmittedWhenFalse public var editable: Bool
 
   public var id: ActionID { prompt }
 
   public init(
     prompt: ActionID, text: String, images: [ChatImage]? = nil, mode: PromptMode,
-    state: QueuedState
+    state: QueuedState, editable: Bool = false
   ) {
     self.prompt = prompt
     self.text = text
     self.images = images
     self.mode = mode
     self.state = state
+    self.editable = editable
   }
 }
 
@@ -255,11 +258,15 @@ public struct ChatState: Codable, Equatable, Sendable {
   public var queued: [QueuedPrompt]
   /// In the order in which they started. `nil` when there are none.
   public var tasks: [RunningTask]?
+  /// Why the queue waits, ready to show.
+  public var queueNote: String?
+  /// `true` when the queue stands still until the owner acts.
+  @OmittedWhenFalse public var queueStuck: Bool
 
   public init(
     agent: AgentID, turn: TurnID? = nil, turnSince: Int? = nil, lastTurn: TurnID? = nil,
     unread: Bool = false, requests: [OpenRequest], queued: [QueuedPrompt],
-    tasks: [RunningTask]? = nil
+    tasks: [RunningTask]? = nil, queueNote: String? = nil, queueStuck: Bool = false
   ) {
     self.agent = agent
     self.turn = turn
@@ -269,5 +276,66 @@ public struct ChatState: Codable, Equatable, Sendable {
     self.requests = requests
     self.queued = queued
     self.tasks = tasks
+    self.queueNote = queueNote
+    self.queueStuck = queueStuck
+  }
+}
+
+/// An attachment of a draft that the phone cannot show.
+public struct DraftFile: Codable, Equatable, Identifiable, Sendable {
+  public var file: FileID
+  /// Ready to show.
+  public var name: String
+
+  public var id: FileID { file }
+
+  public init(file: FileID, name: String) {
+    self.file = file
+    self.name = name
+  }
+}
+
+/// The unsent text of a chat or of an edit, with its attachments.
+public struct Draft: Codable, Equatable, Sendable {
+  public var rev: Int
+  public var text: String
+  public var images: [ChatImage]?
+  public var files: [DraftFile]?
+
+  public init(rev: Int, text: String, images: [ChatImage]? = nil, files: [DraftFile]? = nil) {
+    self.rev = rev
+    self.text = text
+    self.images = images
+    self.files = files
+  }
+}
+
+/// The open edit of a queued prompt.
+public struct QueuedEdit: Codable, Equatable, Sendable {
+  public var edit: ActionID
+  public var prompt: ActionID
+  /// `true` when the prompt waits for the edit.
+  @OmittedWhenFalse public var holds: Bool
+  public var draft: Draft
+
+  public init(edit: ActionID, prompt: ActionID, holds: Bool = false, draft: Draft) {
+    self.edit = edit
+    self.prompt = prompt
+    self.holds = holds
+    self.draft = draft
+  }
+}
+
+/// The unsent text of the open chat. It comes after the chat opens, and each time that `draft` or
+/// `edit` changes.
+public struct Compose: Codable, Equatable, Sendable {
+  public var agent: AgentID
+  public var draft: Draft?
+  public var edit: QueuedEdit?
+
+  public init(agent: AgentID, draft: Draft? = nil, edit: QueuedEdit? = nil) {
+    self.agent = agent
+    self.draft = draft
+    self.edit = edit
   }
 }

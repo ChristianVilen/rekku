@@ -90,6 +90,12 @@ var fixtureCases = map[string]func(data []byte) ([]byte, error){
 	"stop_task":                     roundTripClient,
 	"load_models":                   roundTripClient,
 	"new_agent_model":               roundTripClient,
+	"prompt_files":                  roundTripClient,
+	"queued_edit":                   roundTripClient,
+	"save_draft":                    roundTripClient,
+	"save_draft_edit":               roundTripClient,
+	"finish_edit":                   roundTripClient,
+	"cancel_edit":                   roundTripClient,
 
 	"settings":         roundTripServer,
 	"settings_agy":     roundTripServer,
@@ -139,6 +145,11 @@ var fixtureCases = map[string]func(data []byte) ([]byte, error){
 	"error":                   roundTripServer,
 	"error_chasm_unavailable": roundTripServer,
 	"error_no_request":        roundTripServer,
+	"error_draft_conflict":    roundTripServer,
+	"ok_rev":                  roundTripServer,
+	"chat_state_queue":        roundTripServer,
+	"compose":                 roundTripServer,
+	"compose_empty":           roundTripServer,
 
 	"pair_request":  roundTripPlain[PairRequest],
 	"pair_response": roundTripPlain[PairResponse],
@@ -525,6 +536,7 @@ func TestErrorCodesOfTheFixtures(t *testing.T) {
 	for fixture, want := range map[string]ErrorCode{
 		"error":                   ErrorOutdated,
 		"error_chasm_unavailable": ErrorChasmUnavailable,
+		"error_draft_conflict":    ErrorDraftConflict,
 	} {
 		if got := decodeServer[Error](t, fixture).Code; got != want {
 			t.Errorf("%s: code = %q, want %q", fixture, got, want)

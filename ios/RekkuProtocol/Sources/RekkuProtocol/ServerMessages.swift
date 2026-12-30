@@ -119,7 +119,13 @@ public struct Awake: Codable, Equatable, Sendable {
 /// The request with this `re` worked.
 public struct Acknowledgement: Codable, Equatable, Sendable {
   public var re: Int
-  public init(re: Int) { self.re = re }
+  /// The new revision after `saveDraft`.
+  public var rev: Int?
+
+  public init(re: Int, rev: Int? = nil) {
+    self.re = re
+    self.rev = rev
+  }
 }
 
 /// A request failed, or the connection has a problem.
@@ -155,6 +161,7 @@ public enum ServerMessage: Equatable, Sendable {
   case chatText(ChatText)
   case itemDetail(ItemDetail)
   case chatState(ChatState)
+  case compose(Compose)
   case settings(AgentSettings)
   case models(ModelList)
   case commands(CommandList)
@@ -188,6 +195,7 @@ extension ServerMessage: Codable {
     case "chatText": self = .chatText(try ChatText(from: decoder))
     case "itemDetail": self = .itemDetail(try ItemDetail(from: decoder))
     case "chatState": self = .chatState(try ChatState(from: decoder))
+    case "compose": self = .compose(try Compose(from: decoder))
     case "settings": self = .settings(try AgentSettings(from: decoder))
     case "models": self = .models(try ModelList(from: decoder))
     case "commands": self = .commands(try CommandList(from: decoder))
@@ -243,6 +251,9 @@ extension ServerMessage: Codable {
       try m.encode(to: encoder)
     case .chatState(let m):
       try container.encode("chatState", forKey: .type)
+      try m.encode(to: encoder)
+    case .compose(let m):
+      try container.encode("compose", forKey: .type)
       try m.encode(to: encoder)
     case .settings(let m):
       try container.encode("settings", forKey: .type)

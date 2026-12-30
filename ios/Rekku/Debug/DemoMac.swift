@@ -267,6 +267,9 @@
       guard let prompt = chat.state.queued.first(where: { $0.prompt == message.prompt }) else {
         throw Refusal(code: .outdated, message: "The agent already has this prompt.")
       }
+      guard message.operation != .edit else {
+        throw Refusal(code: .rejected, message: "The demo cannot edit a queued prompt.")
+      }
       changeState(of: message.agent) { $0.queued.removeAll { $0.prompt == message.prompt } }
       switch message.operation {
       case .sendNow, .resend:
@@ -276,7 +279,7 @@
           add(
             .prompt, prompt.text, images: prompt.images, state: .complete, to: message.agent)
         }
-      case .remove, .discard, .unknown:
+      case .remove, .discard, .edit, .unknown:
         break
       }
     }

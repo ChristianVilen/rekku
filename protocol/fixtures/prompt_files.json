@@ -1,0 +1,9 @@
+{
+  "type": "prompt",
+  "id": 50,
+  "action": "01JZ8QMT7V9W1X3Y5Z6A8B0C2D",
+  "agent": "agent-orchard-1",
+  "text": "Read the pasted list.",
+  "mode": "queue",
+  "files": ["file-1", "file-2"]
+}

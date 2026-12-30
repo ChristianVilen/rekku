@@ -276,6 +276,12 @@
         acknowledge(request.id)
       case .liveActivityConfig(let request):
         acknowledge(request.id)
+      case .saveDraft(let request):
+        refuse(request.id, .rejected, "The demo cannot save a draft.")
+      case .finishEdit(let request):
+        refuse(request.id, .rejected, "The demo cannot edit a queued prompt.")
+      case .cancelEdit(let request):
+        refuse(request.id, .rejected, "The demo cannot edit a queued prompt.")
       }
     }
 

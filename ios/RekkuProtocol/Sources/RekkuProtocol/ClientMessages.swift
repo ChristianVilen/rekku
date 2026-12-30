@@ -62,10 +62,12 @@ public struct Prompt: Codable, Equatable, Sendable {
   public var mode: PromptMode
   /// From 1 to 10 images, or `nil`.
   public var images: [ChatImage]?
+  /// The attachments of the draft that the phone cannot show, or `nil`.
+  public var files: [FileID]?
 
   public init(
     id: Int, action: ActionID, agent: AgentID, text: String, mode: PromptMode,
-    images: [ChatImage]? = nil
+    images: [ChatImage]? = nil, files: [FileID]? = nil
   ) {
     self.id = id
     self.action = action
@@ -73,6 +75,77 @@ public struct Prompt: Codable, Equatable, Sendable {
     self.text = text
     self.mode = mode
     self.images = images
+    self.files = files
+  }
+}
+
+/// Save the draft of a chat, or the open edit of a queued prompt.
+public struct SaveDraft: Codable, Equatable, Sendable {
+  public var id: Int
+  public var action: ActionID
+  public var agent: AgentID
+  /// `nil` to save the draft of the chat.
+  public var edit: ActionID?
+  /// The revision that this message replaces.
+  public var rev: Int
+  public var text: String
+  public var images: [ChatImage]?
+  public var files: [FileID]?
+
+  public init(
+    id: Int, action: ActionID, agent: AgentID, edit: ActionID? = nil, rev: Int, text: String,
+    images: [ChatImage]? = nil, files: [FileID]? = nil
+  ) {
+    self.id = id
+    self.action = action
+    self.agent = agent
+    self.edit = edit
+    self.rev = rev
+    self.text = text
+    self.images = images
+    self.files = files
+  }
+}
+
+/// Put the changed prompt into the queue and end the edit.
+public struct FinishEdit: Codable, Equatable, Sendable {
+  public var id: Int
+  public var action: ActionID
+  public var agent: AgentID
+  public var edit: ActionID
+  /// The revision that this message replaces.
+  public var rev: Int
+  public var text: String
+  public var images: [ChatImage]?
+  public var files: [FileID]?
+
+  public init(
+    id: Int, action: ActionID, agent: AgentID, edit: ActionID, rev: Int, text: String,
+    images: [ChatImage]? = nil, files: [FileID]? = nil
+  ) {
+    self.id = id
+    self.action = action
+    self.agent = agent
+    self.edit = edit
+    self.rev = rev
+    self.text = text
+    self.images = images
+    self.files = files
+  }
+}
+
+/// End the edit of a queued prompt without its changes.
+public struct CancelEdit: Codable, Equatable, Sendable {
+  public var id: Int
+  public var action: ActionID
+  public var agent: AgentID
+  public var edit: ActionID
+
+  public init(id: Int, action: ActionID, agent: AgentID, edit: ActionID) {
+    self.id = id
+    self.action = action
+    self.agent = agent
+    self.edit = edit
   }
 }
 
@@ -582,6 +655,9 @@ public enum ClientMessage: Equatable, Sendable {
   case pushConfig(PushConfig)
   case appState(AppState)
   case liveActivityConfig(LiveActivityConfig)
+  case saveDraft(SaveDraft)
+  case finishEdit(FinishEdit)
+  case cancelEdit(CancelEdit)
 }
 
 extension ClientMessage: Codable {
@@ -625,6 +701,9 @@ extension ClientMessage: Codable {
     case "pushConfig": self = .pushConfig(try PushConfig(from: decoder))
     case "appState": self = .appState(try AppState(from: decoder))
     case "liveActivityConfig": self = .liveActivityConfig(try LiveActivityConfig(from: decoder))
+    case "saveDraft": self = .saveDraft(try SaveDraft(from: decoder))
+    case "finishEdit": self = .finishEdit(try FinishEdit(from: decoder))
+    case "cancelEdit": self = .cancelEdit(try CancelEdit(from: decoder))
     default:
       throw DecodingError.dataCorruptedError(
         forKey: .type, in: container, debugDescription: "Unknown type \(type)")
@@ -729,6 +808,15 @@ extension ClientMessage: Codable {
       try m.encode(to: encoder)
     case .liveActivityConfig(let m):
       try container.encode("liveActivityConfig", forKey: .type)
+      try m.encode(to: encoder)
+    case .saveDraft(let m):
+      try container.encode("saveDraft", forKey: .type)
+      try m.encode(to: encoder)
+    case .finishEdit(let m):
+      try container.encode("finishEdit", forKey: .type)
+      try m.encode(to: encoder)
+    case .cancelEdit(let m):
+      try container.encode("cancelEdit", forKey: .type)
       try m.encode(to: encoder)
     }
   }

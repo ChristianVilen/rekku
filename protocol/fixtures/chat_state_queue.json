@@ -1,0 +1,23 @@
+{
+  "type": "chatState",
+  "agent": "agent-orchard-1",
+  "lastTurn": "turn-8",
+  "requests": [],
+  "queued": [
+    {
+      "prompt": "01JZ8Q5B2C4D6E8F0G1H3J5K7M",
+      "text": "Then update the readme.",
+      "mode": "queue",
+      "state": "queued",
+      "editable": true
+    },
+    {
+      "prompt": "01JZ8QHQ4R6S8T0V2W3X5Y7Z9A",
+      "text": "Check the spelling.",
+      "mode": "queue",
+      "state": "queued"
+    }
+  ],
+  "queueNote": "not sent: the agent stopped",
+  "queueStuck": true
+}

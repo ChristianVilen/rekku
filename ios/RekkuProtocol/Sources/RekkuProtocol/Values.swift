@@ -245,6 +245,8 @@ public enum PromptMode: StringValue {
 /// What a `queued` message does with a prompt.
 public enum QueuedOperation: StringValue {
   case sendNow, remove, resend, discard
+  /// Begin to edit the queued prompt.
+  case edit
   case unknown(String)
 
   public init(rawValue: String) {
@@ -253,6 +255,7 @@ public enum QueuedOperation: StringValue {
     case "remove": self = .remove
     case "resend": self = .resend
     case "discard": self = .discard
+    case "edit": self = .edit
     default: self = .unknown(rawValue)
     }
   }
@@ -263,6 +266,7 @@ public enum QueuedOperation: StringValue {
     case .remove: "remove"
     case .resend: "resend"
     case .discard: "discard"
+    case .edit: "edit"
     case .unknown(let value): value
     }
   }
@@ -657,4 +661,6 @@ public struct ErrorCode: StringValue {
   public static let chasmUnavailable = ErrorCode(rawValue: "chasm_unavailable")
   public static let outdated = ErrorCode(rawValue: "outdated")
   public static let rejected = ErrorCode(rawValue: "rejected")
+  /// The draft or the edit changed elsewhere since the `rev` that the phone gave.
+  public static let draftConflict = ErrorCode(rawValue: "draft_conflict")
 }

@@ -53,6 +53,10 @@ type Agent struct {
 	// StartedBy is the action ID of the NewAgent message that started the agent.
 	StartedBy  string      `json:"startedBy,omitempty"`
 	UsageLimit *UsageLimit `json:"usageLimit,omitempty"`
+	// Draft is the start of the unsent text of the chat.
+	Draft string `json:"draft,omitempty"`
+	// StuckPrompts counts the queued prompts that stand still until the owner acts.
+	StuckPrompts int `json:"stuckPrompts,omitempty"`
 	// Muted is for the server only and is not sent: the owner muted the project in Chasm.
 	Muted bool `json:"-"`
 }
@@ -205,6 +209,41 @@ type ChatState struct {
 	Requests  []Request      `json:"requests"`
 	Queued    []QueuedPrompt `json:"queued"`
 	Tasks     []Task         `json:"tasks,omitempty"`
+	// QueueNote says why the queue waits, ready to show.
+	QueueNote string `json:"queueNote,omitempty"`
+	// QueueStuck means that the queue stands still until the owner acts.
+	QueueStuck bool `json:"queueStuck,omitempty"`
+}
+
+// Compose is the unsent text of the open chat. It is sent after the chat opens
+// and each time that Draft or Edit changes.
+type Compose struct {
+	Agent string      `json:"agent"`
+	Draft *Draft      `json:"draft,omitempty"`
+	Edit  *QueuedEdit `json:"edit,omitempty"`
+}
+
+type Draft struct {
+	Rev    int         `json:"rev"`
+	Text   string      `json:"text"`
+	Images []Image     `json:"images,omitempty"`
+	Files  []DraftFile `json:"files,omitempty"`
+}
+
+// DraftFile is an attachment that the phone cannot show. File is opaque and
+// Name is ready to show.
+type DraftFile struct {
+	File string `json:"file"`
+	Name string `json:"name"`
+}
+
+// QueuedEdit is the open edit of a queued prompt.
+type QueuedEdit struct {
+	Edit   string `json:"edit"`
+	Prompt string `json:"prompt"`
+	// Holds means that the prompt waits for the edit.
+	Holds bool  `json:"holds,omitempty"`
+	Draft Draft `json:"draft"`
 }
 
 type Task struct {
@@ -244,6 +283,8 @@ type QueuedPrompt struct {
 	Mode   PromptMode  `json:"mode"`
 	State  QueuedState `json:"state"`
 	Images []Image     `json:"images,omitempty"`
+	// Editable means that the owner can begin to edit the prompt.
+	Editable bool `json:"editable,omitempty"`
 }
 
 type Settings struct {
@@ -336,6 +377,8 @@ type Awake struct {
 
 type OK struct {
 	Re int64 `json:"re"`
+	// Rev is the new revision after saveDraft.
+	Rev *int `json:"rev,omitempty"`
 }
 
 // Error carries a pointer Re because 0 is a valid request ID.
@@ -379,6 +422,7 @@ func (ChatUpdate) messageType() string  { return "chatUpdate" }
 func (ChatText) messageType() string    { return "chatText" }
 func (ItemDetail) messageType() string  { return "itemDetail" }
 func (ChatState) messageType() string   { return "chatState" }
+func (Compose) messageType() string     { return "compose" }
 func (Commands) messageType() string    { return "commands" }
 func (Preview) messageType() string     { return "preview" }
 func (Awake) messageType() string       { return "awake" }
@@ -398,6 +442,7 @@ func (ChatUpdate) serverMessage()  {}
 func (ChatText) serverMessage()    {}
 func (ItemDetail) serverMessage()  {}
 func (ChatState) serverMessage()   {}
+func (Compose) serverMessage()     {}
 func (Commands) serverMessage()    {}
 func (Preview) serverMessage()     {}
 func (Changes) serverMessage()     {}

@@ -53,6 +53,12 @@ public struct ImageID: StringValue {
   public init(rawValue: String) { self.rawValue = rawValue }
 }
 
+/// The ID of an attachment of a draft that the phone cannot show.
+public struct FileID: StringValue {
+  public let rawValue: String
+  public init(rawValue: String) { self.rawValue = rawValue }
+}
+
 /// The ID of an open request.
 public struct RequestID: StringValue {
   public let rawValue: String

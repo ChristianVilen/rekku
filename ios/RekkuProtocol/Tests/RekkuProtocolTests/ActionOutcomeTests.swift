@@ -7,6 +7,7 @@ import Testing
     (ErrorCode.chasmUnavailable, ActionOutcome.tryAgain),
     (.outdated, .outdated("Why.")),
     (.rejected, .failed("Why.")),
+    (.draftConflict, .failed("Why.")),
     (.badMessage, .failed("Why.")),
     (.unknownAgent, .failed("Why.")),
     (.serverError, .failed("Why.")),

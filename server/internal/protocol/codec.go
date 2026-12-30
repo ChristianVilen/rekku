@@ -237,6 +237,12 @@ func DecodeClient(data []byte) (ClientMessage, error) {
 		return decodeInto[AppState](data)
 	case "liveActivityConfig":
 		return decodeInto[LiveActivityConfig](data)
+	case "saveDraft":
+		return decodeInto[SaveDraft](data)
+	case "finishEdit":
+		return decodeInto[FinishEdit](data)
+	case "cancelEdit":
+		return decodeInto[CancelEdit](data)
 	}
 	return nil, fmt.Errorf("%w: %q", ErrUnknownType, typ)
 }
@@ -273,6 +279,8 @@ func DecodeServer(data []byte) (ServerMessage, error) {
 		return decodeInto[ItemDetail](data)
 	case "chatState":
 		return decodeInto[ChatState](data)
+	case "compose":
+		return decodeInto[Compose](data)
 	case "commands":
 		return decodeInto[Commands](data)
 	case "preview":

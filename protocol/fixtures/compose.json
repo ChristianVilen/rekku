@@ -1,0 +1,32 @@
+{
+  "type": "compose",
+  "agent": "agent-orchard-1",
+  "draft": {
+    "rev": 3,
+    "text": "Count the apple trees in each row.",
+    "images": [
+      {
+        "image": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+        "type": "image/jpeg",
+        "width": 1176,
+        "height": 1568,
+        "bytes": 412803
+      }
+    ],
+    "files": [
+      {
+        "file": "file-1",
+        "name": "Pasted text, 120 lines"
+      }
+    ]
+  },
+  "edit": {
+    "edit": "01JZ8QKS6T8V0W2X4Y5Z7A9B1C",
+    "prompt": "01JZ8Q5B2C4D6E8F0G1H3J5K7M",
+    "holds": true,
+    "draft": {
+      "rev": 1,
+      "text": "Then update the readme and the changelog."
+    }
+  }
+}

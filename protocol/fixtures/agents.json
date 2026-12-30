@@ -51,7 +51,9 @@
       "worktree": "pick-dates",
       "status": "waiting",
       "reason": "question",
-      "kind": "agy"
+      "kind": "agy",
+      "draft": "Also list the dates for the pear trees",
+      "stuckPrompts": 2
     },
     {
       "agent": "agent-orchard-5",
