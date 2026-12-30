@@ -17,10 +17,23 @@ enum TailnetState: Equatable {
   case signedOut
   case failed(String)
 
-  var blocksConnection: Bool {
+  /// Why the node cannot run now. `nil` while it runs, starts, or did not start yet.
+  var failure: Tailnet.Failure? {
     switch self {
-    case .needsLogin, .needsApproval, .signedOut, .failed: true
-    case .idle, .starting, .running: false
+    case .needsLogin: .needsLogin
+    case .needsApproval: .needsApproval
+    case .signedOut: .signedOut
+    case .failed(let message): .failed(message)
+    case .idle, .starting, .running: nil
+    }
+  }
+
+  var blocksConnection: Bool { failure != nil }
+
+  var needsOwner: Bool {
+    switch self {
+    case .needsLogin, .needsApproval: true
+    case .idle, .starting, .running, .signedOut, .failed: false
     }
   }
 
@@ -43,8 +56,7 @@ struct TailnetProxy: Equatable, Sendable {
 
 /// Manages the single embedded user-space Tailscale node for Rekku.
 ///
-/// All `TailscaleKit` imports stay inside `ios/Rekku/Tailnet/`. The rest of the app consumes only
-/// `TailnetState`, `loginURL`, the proxied `URLSession`, and `proxy`.
+/// All `TailscaleKit` imports stay inside `ios/Rekku/Tailnet/`.
 @MainActor
 @Observable
 final class Tailnet {
@@ -80,6 +92,13 @@ final class Tailnet {
     let loopback: TailscaleNode.LoopbackConfig
   }
 
+  /// A caller that waits for the proxied `URLSession`.
+  private struct Waiter {
+    let continuation: CheckedContinuation<URLSession, any Error>
+    /// `false` to wait on while the owner signs in or approves the device.
+    let failsIfOwnerMustAct: Bool
+  }
+
   private(set) var state: TailnetState = .idle
   /// `nil` while there is no node. Observe it to notice a restart of the node.
   private(set) var proxy: TailnetProxy?
@@ -99,10 +118,7 @@ final class Tailnet {
   /// `true` when `verifyLoopback` did nothing because of a sign-in. `markRunning` then checks.
   @ObservationIgnored private var needsLoopbackCheck = false
   @ObservationIgnored private var restartBackoffCount = 0
-  @ObservationIgnored private var runningWaiters:
-    [UUID: CheckedContinuation<URLSession, any Error>] = [:]
-  @ObservationIgnored private var backgroundWaiters:
-    [UUID: CheckedContinuation<URLSession, any Error>] = [:]
+  @ObservationIgnored private var waiters: [UUID: Waiter] = [:]
   @ObservationIgnored private var loggedNodeRunningForGeneration = -1
 
   init(hostname: String = Tailnet.defaultHostname()) {
@@ -128,7 +144,7 @@ final class Tailnet {
     state != .signedOut && (state != .idle || hasSavedState)
   }
 
-  /// Starts the embedded node if it is not already starting or running.
+  /// Starts the node if it is idle, signed out, or failed.
   func start() {
     switch state {
     case .starting, .running, .needsLogin, .needsApproval:
@@ -148,123 +164,39 @@ final class Tailnet {
     }
   }
 
-  /// Ensures the node is running and returns the proxied `URLSession`.
-  /// Starts the node if it is idle or signed out, and suspends until the node reaches `.running`.
+  /// Returns the proxied `URLSession` when the node runs, also after a sign-in or an approval by the
+  /// owner. Starts the node if it is idle, signed out, or failed.
   func waitForProxySession() async throws -> URLSession {
     try Task.checkCancellation()
-    if state == .running, let session = proxySessionValue {
-      return session
-    }
-    if state == .idle || state == .signedOut || isFailed {
-      start()
-    }
-    let waiterID = UUID()
-    return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { continuation in
-        if state == .running, let session = proxySessionValue {
-          continuation.resume(returning: session)
-          return
-        }
-        if state == .signedOut {
-          continuation.resume(throwing: Failure.signedOut)
-          return
-        }
-        runningWaiters[waiterID] = continuation
-      }
-    } onCancel: {
-      Task { @MainActor [weak self] in
-        self?.cancelWaiter(waiterID)
-      }
-    }
+    start()
+    return try await waitForSession(failsIfOwnerMustAct: false)
   }
 
-  /// Fails immediately when interactive auth is needed, probes the loopback listener, and enforces
-  /// `timeout`.
+  /// Like `waitForProxySession`, but fails after `timeout`, and at once when the node is signed out
+  /// or the owner must act. Restarts a running node whose loopback listener does not answer.
   func waitForProxySessionForBackground(timeout: Duration) async throws -> URLSession {
     let deadline = ContinuousClock.now + timeout
+    func checkTime() throws {
+      try Task.checkCancellation()
+      guard ContinuousClock.now < deadline else { throw Failure.timedOut }
+    }
 
-    if state == .running, let currentLoopback = loopback, proxySessionValue != nil {
-      try Task.checkCancellation()
-      guard ContinuousClock.now < deadline else {
-        throw Failure.timedOut
-      }
+    try checkTime()
+    if state == .running, let loopback {
       let currentGen = generation
-      let probeError = await TailscaleLocalAPI.probeLocalAPI(
-        loopback: currentLoopback, timeout: 0.6)
+      let probeError = await TailscaleLocalAPI.probeLocalAPI(loopback: loopback, timeout: 0.6)
+      let isDead = TailscaleLocalAPI.isDeadLoopbackError(probeError, includeTimeout: true)
       try Task.checkCancellation()
-      if TailscaleLocalAPI.isDeadLoopbackError(probeError, includeTimeout: true) {
-        guard ContinuousClock.now < deadline else {
-          throw Failure.timedOut
-        }
-        restartNode(generation: currentGen, resetBackoff: true)
-      } else if state == .running, self.generation == currentGen, let session = proxySessionValue {
+      // Also after the deadline, because the probe can take longer than the time that was left.
+      if !isDead, state == .running, generation == currentGen, let session = proxySessionValue {
         return session
       }
+      try checkTime()
+      if isDead { restartNode(generation: currentGen, resetBackoff: true) }
     }
 
-    if let outcome = immediateBackgroundOutcome(deadline: deadline, failOnFailed: false) {
-      return try outcome.get()
-    }
-
-    if state == .idle || isFailed {
-      start()
-    }
-
-    if let outcome = immediateBackgroundOutcome(deadline: deadline, failOnFailed: true) {
-      return try outcome.get()
-    }
-
-    let waiterID = UUID()
-    let timeoutTask = Task { @MainActor [weak self] in
-      try? await Task.sleep(until: deadline)
-      guard !Task.isCancelled else { return }
-      self?.failBackgroundWaiter(waiterID, with: Failure.timedOut)
-    }
-    defer { timeoutTask.cancel() }
-
-    return try await withTaskCancellationHandler {
-      try await withCheckedThrowingContinuation { continuation in
-        if let outcome = immediateBackgroundOutcome(deadline: deadline, failOnFailed: true) {
-          continuation.resume(with: outcome)
-          return
-        }
-        backgroundWaiters[waiterID] = continuation
-      }
-    } onCancel: {
-      timeoutTask.cancel()
-      Task { @MainActor [weak self] in
-        self?.failBackgroundWaiter(waiterID, with: CancellationError())
-      }
-    }
-  }
-
-  private func immediateBackgroundOutcome(
-    deadline: ContinuousClock.Instant,
-    failOnFailed: Bool
-  ) -> Result<URLSession, any Error>? {
-    if Task.isCancelled {
-      return .failure(CancellationError())
-    }
-    if ContinuousClock.now >= deadline {
-      return .failure(Failure.timedOut)
-    }
-    switch state {
-    case .running:
-      if let session = proxySessionValue {
-        return .success(session)
-      }
-      return nil
-    case .signedOut:
-      return .failure(Failure.signedOut)
-    case .needsLogin:
-      return .failure(Failure.needsLogin)
-    case .needsApproval:
-      return .failure(Failure.needsApproval)
-    case .failed(let message):
-      return failOnFailed ? .failure(Failure.failed(message)) : nil
-    case .idle, .starting:
-      return nil
-    }
+    if state != .signedOut { start() }
+    return try await waitForSession(failsIfOwnerMustAct: true, until: deadline)
   }
 
   /// Logs out the current node, closes it, and deletes its persistent state directory.
@@ -272,7 +204,6 @@ final class Tailnet {
   func signOut() {
     tearDownNode(signsOut: true)
     restartBackoffCount = 0
-    failWaiters(with: Failure.signedOut)
     setState(.signedOut)
   }
 
@@ -366,22 +297,11 @@ final class Tailnet {
 
   // MARK: - State & Startup
 
-  private var isFailed: Bool {
-    if case .failed = state { return true }
-    return false
-  }
-
   private func setState(_ newState: TailnetState) {
     let old = state
     guard old != newState else { return }
     state = newState
-    switch newState {
-    case .needsLogin: failBackgroundWaiters(with: Failure.needsLogin)
-    case .needsApproval: failBackgroundWaiters(with: Failure.needsApproval)
-    case .signedOut: failBackgroundWaiters(with: Failure.signedOut)
-    case .failed(let message): failBackgroundWaiters(with: Failure.failed(message))
-    case .idle, .starting, .running: break
-    }
+    resolveWaiters()
     onStateChanged?(old, newState)
   }
 
@@ -452,7 +372,6 @@ final class Tailnet {
       guard !Task.isCancelled, self.generation == currentGen else { return nil }
       logger.error(
         "Tailscale node failed to start: \(error.localizedDescription, privacy: .public)")
-      failWaiters(with: error)
       setState(.failed(error.localizedDescription))
     }
     return nil
@@ -467,7 +386,6 @@ final class Tailnet {
     guard self.generation == currentGen else { return }
     logger.error("Tailscale node up() failed: \(error.localizedDescription, privacy: .public)")
     if state != .running {
-      failWaiters(with: error)
       setState(.failed(error.localizedDescription))
     }
   }
@@ -498,19 +416,6 @@ final class Tailnet {
     }
 
     setState(.running)
-
-    if let session = proxySessionValue {
-      let waiters = runningWaiters
-      runningWaiters.removeAll()
-      for continuation in waiters.values {
-        continuation.resume(returning: session)
-      }
-      let bgWaiters = backgroundWaiters
-      backgroundWaiters.removeAll()
-      for continuation in bgWaiters.values {
-        continuation.resume(returning: session)
-      }
-    }
   }
 
   // MARK: - IPN Bus Watch
@@ -561,8 +466,9 @@ final class Tailnet {
     }
   }
 
-  /// Closes the current node (preserving its state directory) and boots a fresh one.
-  /// Used when iOS reclaims the node's loopback listening sockets while the app is suspended.
+  /// Closes the node, keeps its state directory, and starts a new node after a wait that grows with
+  /// each restart. For loopback sockets that iOS closed while the app was suspended, and for an IPN
+  /// bus that fails two times in a row.
   private func restartNode(generation currentGen: Int, resetBackoff: Bool = false) {
     guard self.generation == currentGen, state != .signedOut else { return }
 
@@ -645,31 +551,43 @@ final class Tailnet {
 
   // MARK: - Waiters
 
-  private func cancelWaiter(_ id: UUID) {
-    guard let continuation = runningWaiters.removeValue(forKey: id) else { return }
-    continuation.resume(throwing: CancellationError())
-  }
-
-  private func failWaiters(with error: any Error) {
-    let waiters = runningWaiters
-    runningWaiters.removeAll()
-    for continuation in waiters.values {
-      continuation.resume(throwing: error)
+  private func waitForSession(
+    failsIfOwnerMustAct: Bool, until deadline: ContinuousClock.Instant? = nil
+  ) async throws -> URLSession {
+    let id = UUID()
+    let timeoutTask = deadline.map { deadline in
+      Task { [weak self] in
+        try? await Task.sleep(until: deadline)
+        self?.resumeWaiter(id, with: .failure(Failure.timedOut))
+      }
     }
-    failBackgroundWaiters(with: error)
-  }
+    defer { timeoutTask?.cancel() }
 
-  private func failBackgroundWaiter(_ id: UUID, with error: any Error) {
-    guard let continuation = backgroundWaiters.removeValue(forKey: id) else { return }
-    continuation.resume(throwing: error)
-  }
-
-  private func failBackgroundWaiters(with error: any Error) {
-    let waiters = backgroundWaiters
-    backgroundWaiters.removeAll()
-    for continuation in waiters.values {
-      continuation.resume(throwing: error)
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        waiters[id] = Waiter(continuation: continuation, failsIfOwnerMustAct: failsIfOwnerMustAct)
+        resolveWaiters()
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.resumeWaiter(id, with: .failure(CancellationError()))
+      }
     }
+  }
+
+  /// Resumes the waiters for which `state` is an answer.
+  private func resolveWaiters() {
+    for (id, waiter) in waiters {
+      if state == .running, let session = proxySessionValue {
+        resumeWaiter(id, with: .success(session))
+      } else if let failure = state.failure, waiter.failsIfOwnerMustAct || !state.needsOwner {
+        resumeWaiter(id, with: .failure(failure))
+      }
+    }
+  }
+
+  private func resumeWaiter(_ id: UUID, with result: Result<URLSession, any Error>) {
+    waiters.removeValue(forKey: id)?.continuation.resume(with: result)
   }
 
   private static func defaultHostname() -> String {
