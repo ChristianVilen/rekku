@@ -94,9 +94,20 @@ final class ServerConnection {
     return group.branchList
   }
 
-  /// The agent that the `newAgent` message with this action started.
+  /// The agent that this action started.
   func agent(startedBy action: ActionID) -> Agent? {
     agentsByID.values.first { $0.startedBy == action }
+  }
+
+  /// Waits until the agent `known` is in the list, or the one that `action` started if `known` is
+  /// `nil`. The server can answer an action before that. Returns `nil` only when the task is
+  /// cancelled.
+  func waitForAgent(_ known: AgentID?, startedBy action: ActionID) async -> Agent? {
+    let agents = Observations { @MainActor in
+      if let known { self.agent(for: known) } else { self.agent(startedBy: action) }
+    }
+    for await case let agent? in agents { return agent }
+    return nil
   }
 
   func setup(of agent: AgentID) -> Setup? {

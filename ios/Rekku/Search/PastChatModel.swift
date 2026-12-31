@@ -121,13 +121,15 @@ final class PastChatModel {
   ) async -> AgentID? {
     let known: AgentID? =
       if case .restore(let agent) = operation { agent } else { actions.openedAgent(by: action) }
-    let end = ContinuousClock.now + Self.longestWait
-    while ContinuousClock.now < end {
-      let agent =
-        if let known { connection.agent(for: known) } else { connection.agent(startedBy: action) }
-      if let agent { return agent.agent }
-      try? await Task.sleep(for: .milliseconds(200))
+    let connection = connection
+    return await withTaskGroup { group in
+      group.addTask { await connection.waitForAgent(known, startedBy: action)?.agent }
+      group.addTask {
+        try? await Task.sleep(for: Self.longestWait)
+        return nil
+      }
+      defer { group.cancelAll() }
+      return await group.next() ?? nil
     }
-    return nil
   }
 }

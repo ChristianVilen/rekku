@@ -55,6 +55,7 @@
       var contentTime: Duration = .milliseconds(400)
       var refusesOpen = false
       var refusesHandOver = false
+      var losesHandOver = false
       var handOverTime: Duration = .seconds(1)
     }
 
@@ -430,10 +431,6 @@
       }
       chats[message.agent] = nil
       sendAgents()
-      for server in servers where server.openAgent == message.agent {
-        server.push(
-          .error(ServerError(code: .unknownAgent, message: "The owner archived this agent.")))
-      }
     }
 
     func unarchive(_ message: Unarchive) throws(Refusal) {

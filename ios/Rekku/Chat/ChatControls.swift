@@ -2,7 +2,8 @@ import RekkuProtocol
 import SwiftUI
 
 /// What is under the chat: the open request, then the background tasks, failed actions and queued
-/// prompts, the setup of a new worktree, the running turn with Stop, and the compose box.
+/// prompts, the setup of a new worktree, the running turn with Stop, the usage limit, and the compose
+/// box.
 struct ChatControls: View {
   let chat: ChatModel
   let agent: Agent?
@@ -10,6 +11,8 @@ struct ChatControls: View {
   let setup: Setup?
   let outbox: ActionOutbox
   let handOver: HandOverModel
+  /// The plan of the agent kind that can take over.
+  let handOverUsage: PlanUsage?
   let connectionState: ConnectionState
   let siblings: [SiblingAgent]
   let dictation: DictationController
@@ -127,7 +130,8 @@ struct ChatControls: View {
         }
         ComposeGestureHUD(feedback: gestureFeedback)
         if let agent, chat.turn == nil, request == nil {
-          UsageLimitBanner(agent: agent, handOver: handOver)
+          UsageLimitBanner(
+            agent: agent, queued: chat.queued, handOver: handOver, targetUsage: handOverUsage)
         }
         if let agent, allowsQuickPrompts {
           QuickPromptsOverlay(
@@ -210,7 +214,9 @@ enum ChatLayout {
 
 private struct UsageLimitBanner: View {
   let agent: Agent
+  let queued: [QueuedPrompt]
   let handOver: HandOverModel
+  let targetUsage: PlanUsage?
 
   var body: some View {
     if agent.isAtUsageLimit {
@@ -241,14 +247,12 @@ private struct UsageLimitBanner: View {
         }
         .accessibilityElement(children: .combine)
         if let target = handOver.target(for: agent) {
+          let isOnItsWay = handOver.isHandingOver(agent.agent)
           HandOverRow(
-            target: target, usage: handOver.usage(of: target),
-            isOnItsWay: handOver.isHandingOver(agent.agent),
-            canHandOver: handOver.canHandOver(agent),
-            onHandOver: { handOver.handOver(agent, from: .chat) }
-          )
-          // The button brings its own space for the finger.
-          .padding(.bottom, -5)
+            target: target, usage: targetUsage,
+            blocker: isOnItsWay ? nil : handOver.blocker(for: agent, queued: queued),
+            isOnItsWay: isOnItsWay, canHandOver: handOver.canHandOver(agent, queued: queued),
+            onHandOver: { handOver.handOver(agent, from: .chat) })
         }
       }
       .font(.footnote)
@@ -265,25 +269,28 @@ private struct UsageLimitBanner: View {
   }
 }
 
-/// Continues the chat in an agent of the other kind, with the used part of its plan.
+/// The button that continues the chat in the other kind of agent, and how much of that plan is used.
 private struct HandOverRow: View {
   let target: AgentKind
   let usage: PlanUsage?
+  /// Why the button is off. It shows in place of the usage.
+  let blocker: String?
   let isOnItsWay: Bool
   let canHandOver: Bool
   let onHandOver: () -> Void
 
   var body: some View {
-    // One line when it fits, else two.
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 12) {
         button
         Spacer(minLength: 0)
-        usageText
+        detail
       }
-      VStack(alignment: .leading, spacing: 4) {
+      // The button brings its own space for the finger.
+      .padding(.bottom, -5)
+      VStack(alignment: .leading, spacing: 0) {
         button
-        usageText
+        detail
       }
     }
   }
@@ -316,8 +323,13 @@ private struct HandOverRow: View {
     .accessibilityValue(isOnItsWay ? Text("On its way") : Text(verbatim: ""))
   }
 
-  @ViewBuilder private var usageText: some View {
-    if let usage { FullestUsage(plan: usage) }
+  @ViewBuilder private var detail: some View {
+    if let blocker {
+      Text(blocker)
+        .foregroundStyle(Theme.muted)
+    } else if let usage {
+      FullestUsage(plan: usage)
+    }
   }
 }
 

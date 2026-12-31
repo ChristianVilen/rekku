@@ -12,8 +12,6 @@ final class NewAgentModel {
   struct Start: Identifiable, Equatable {
     let id: ActionID
     let request: NewAgentRequest
-    /// `false` after the owner went on with something else.
-    fileprivate(set) var opensChat = true
     /// `true` when the agent did not appear in time. The agent list then offers to take the prompt
     /// back. When the agent appears after all, the prompt still goes out.
     fileprivate(set) var isLate = false
@@ -237,19 +235,13 @@ final class NewAgentModel {
       place: place(in: project), prompt: PromptContent(text: draft.trimmedText, images: images),
       model: chosenModel(for: program), effort: chosenEffort(for: program))
     problem = nil
-    ownerWentOn()
     let delivery = outbox.send(.newAgent(request))
+    outbox.lastStart = delivery.id
     sending = Start(id: delivery.id, request: request)
     Task {
       let worked = await delivery.task.value
       finish(delivery.id, worked: worked)
     }
-  }
-
-  /// The owner opened a chat or starts another agent, so no earlier start opens its chat.
-  func ownerWentOn() {
-    sending?.opensChat = false
-    for index in starts.indices { starts[index].opensChat = false }
   }
 
   private func finish(_ id: ActionID, worked: Bool) {
@@ -293,7 +285,7 @@ final class NewAgentModel {
           for setting in start.request.settings { outbox.send(setting, to: agent.agent) }
           outbox.send(.prompt(start.request.prompt, mode: .steer), to: agent.agent)
         }
-        if start.opensChat, !start.isLate { agentToOpen = agent.agent }
+        if outbox.lastStart == start.id, !start.isLate { agentToOpen = agent.agent }
       } else if let setup {
         lastSetupStates[start.id] = setup.state
         secondsLeft[start.id] = Self.waitAfterSetup

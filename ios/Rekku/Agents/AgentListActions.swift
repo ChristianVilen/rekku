@@ -1,7 +1,7 @@
 import RekkuProtocol
 import SwiftUI
 
-/// Snooze, wake, archive, rename, and hand over, for the rows of the agent list.
+/// The actions of a row in the agent list.
 @MainActor
 struct AgentListActions {
   let outbox: ActionOutbox

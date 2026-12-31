@@ -76,6 +76,9 @@
     /// - `-demoRefuseHandOver`: the first handover to another kind of agent fails.
     /// - `-demoSlowHandOver <seconds>`: the new agent of a handover comes that time after the answer.
     ///   After 20 seconds, the app must say that it comes later. The normal time is 1 second.
+    /// - `-demoLoseHandOver`: each handover runs, but no answer comes. After 60 seconds, the app must
+    ///   find the new agent by itself. With a longer `-demoSlowHandOver`, it shows a failure until
+    ///   then.
     /// - `-demoOpen <agent>`: opens the chat of this agent at the start, for example `a-oven`.
     /// - `-demoApprovalAfter <seconds>`: how long the agent "Compare the oven logs" (`a-oven`) works
     ///   in its open chat before it asks for an approval. The normal time is 5 seconds.
@@ -128,6 +131,7 @@
           contentTime: seconds(after: "-demoSlowContent") ?? .milliseconds(400),
           refusesOpen: arguments.contains("-demoRefuseOpen"),
           refusesHandOver: arguments.contains("-demoRefuseHandOver"),
+          losesHandOver: arguments.contains("-demoLoseHandOver"),
           handOverTime: seconds(after: "-demoSlowHandOver") ?? .seconds(1)),
         pairingTime: seconds(after: "-demoSlowPairing") ?? .zero)
       if let index = arguments.firstIndex(of: "-demoOpen"),
@@ -341,6 +345,8 @@
         runSlowly(request.action, id: request.id, request, mac.restoreChat)
       case .continueChat(let request):
         runSlowly(request.action, id: request.id, request, mac.continueChat)
+      case .handOver(let request) where mac.options.losesHandOver:
+        _ = mac.run(request.action, request, mac.handOver)
       case .handOver(let request):
         runSlowly(request.action, id: request.id, request, mac.handOver)
       }

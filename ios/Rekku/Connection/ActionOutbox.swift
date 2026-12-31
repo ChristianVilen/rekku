@@ -56,6 +56,9 @@ final class ActionOutbox {
   private(set) var entries: [Entry] = []
   /// The last archive that worked, for as long as the app offers to undo it.
   private(set) var undoableArchive: Entry?
+  /// The last `newAgent` or `handOver`, until the owner goes to another chat. Only this one can
+  /// bring its new chat to the screen from somewhere else.
+  @ObservationIgnored var lastStart: ActionID?
   /// Requests that an action closed. The next `chatState` removes them from the chat, and until
   /// then a second tap must not answer them again.
   private var closedRequests: Set<ClosedRequest> = []

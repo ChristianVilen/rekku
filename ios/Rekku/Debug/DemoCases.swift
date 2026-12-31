@@ -16,6 +16,9 @@
     static let imagesAgent = AgentID(rawValue: "a-drawings")
     /// It never got a prompt.
     static let emptyAgent = AgentID(rawValue: "a-empty")
+    /// A usage limit without a reset time stopped it, and a prompt still waits. So it cannot be handed
+    /// over.
+    static let limitedQueueAgent = AgentID(rawValue: "a-spices")
     static let snoozedUntilAgent = AgentID(rawValue: "a-prices")
     static let snoozedUntilNeededAgent = AgentID(rawValue: "a-tomatoes")
     static let snoozedUntilWokenAgent = AgentID(rawValue: "a-compost")
@@ -47,6 +50,10 @@
         agent(
           imagesAgent, "drawings", .idle, minutes: 90, title: "Draw the recipe cards"),
         agent(emptyAgent, "empty", .idle, minutes: 3, title: "New chat"),
+        Agent(
+          agent: limitedQueueAgent, project: "cookbook", worktree: "spices", branch: "spices",
+          status: .waiting, reason: .rateLimited, since: now - 2400, title: "Sort the spices",
+          kind: .claude, model: "Claude Opus", usageLimit: UsageLimit(), stuckPrompts: 1),
         Agent(
           agent: snoozedUntilAgent, project: "cookbook", worktree: "prices", branch: "prices",
           status: .idle, since: now - 1800, title: "Show the price of each recipe", kind: .claude,
@@ -173,6 +180,11 @@
           ], isWorking: true),
         imagesChat(),
         chat(emptyAgent, []),
+        chat(
+          limitedQueueAgent,
+          [(.prompt, "Sort the spices by name."), (.notice, "The limit is reached.")],
+          queued: [queued(18, "Then by how old they are.", .queue, .queued)],
+          queueNote: "not sent: the agent stopped", queueStuck: true),
         chat(
           snoozedUntilAgent,
           [(.prompt, "Show the price of each recipe."), (.reply, "I want to load the prices.")],

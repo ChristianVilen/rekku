@@ -68,6 +68,14 @@ final class ChatDraft {
     files.insert(contentsOf: unsent.files.filter { !files.contains($0) }, at: 0)
   }
 
+  /// Adds the text and the images of `other`, which keeps them. Not its files, because the server
+  /// knows a file only for its own agent.
+  func addCopy(of other: ChatDraft) {
+    if other.hasText { typed = hasText ? "\(typed)\n\(other.trimmedText)" : other.trimmedText }
+    for image in other.images { image.joinBox() }
+    images += other.images
+  }
+
   // MARK: - Share with the Mac
 
   /// What the Mac can have. An image joins when it is uploaded.
@@ -139,12 +147,12 @@ final class ChatDraft {
   }
 
   func remove(_ image: DraftImage) {
-    image.cancel()
+    image.leaveBox()
     images.removeAll { $0 === image }
   }
 
   func removeAllImages() {
-    for image in images { image.cancel() }
+    for image in images { image.leaveBox() }
     images = []
   }
 

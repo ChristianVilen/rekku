@@ -153,24 +153,10 @@ private struct ConnectedRootView: View {
       newAgent.agentToOpen = nil
       show(agent)
     }
-    .onChange(of: handOver.chatToOpen, initial: true) { _, chat in
-      guard let chat else { return }
-      handOver.chatToOpen = nil
-      openInPlace(chat)
-    }
-    .onChange(of: handOver.handOvers.contains(where: \.isLate)) { _, isLate in
-      // The old chat can close now, and only the list says where the new one is.
-      if isLate, horizontalSizeClass == .regular, !isSidebarOpen { toggleSidebar() }
-    }
-    .onChange(of: route) { _, route in
-      guard route != nil else { return }
-      newAgent.ownerWentOn()
-      handOver.ownerWentOn(to: openAgent)
-    }
-    .onChange(of: secondaryAgent) { _, agent in
-      guard let agent else { return }
-      newAgent.ownerWentOn()
-      handOver.ownerWentOn(to: agent)
+    .onChange(of: handOver.chatsToOpen, initial: true) { _, chats in
+      guard !chats.isEmpty else { return }
+      handOver.chatsToOpen = []
+      for chat in chats { open(chat) }
     }
     .onChange(of: horizontalSizeClass) { _, newSizeClass in
       if newSizeClass != .regular { closeSecondaryChat() }
@@ -242,14 +228,31 @@ private struct ConnectedRootView: View {
     dictationAgent = dictate ? agent : nil
     foundMessage = message
     if secondaryAgent == agent { closeSecondaryChat() }
-    route = .agent(agent)
+    go(to: .agent(agent))
   }
 
-  /// Opens the new chat of a handover, in the second column if the old one is there.
-  private func openInPlace(_ chat: HandOverModel.NewChat) {
-    if canSplit, route != nil, secondaryAgent == chat.source, openAgent != chat.agent {
-      secondaryAgent = chat.agent
-    } else {
+  /// Goes to a chat that the owner chose, so no earlier start may open its chat.
+  private func go(to newRoute: ChatRoute) {
+    guard newRoute != route else { return }
+    actions.lastStart = nil
+    route = newRoute
+  }
+
+  private func showInSecondColumn(_ agent: AgentID) {
+    actions.lastStart = nil
+    secondaryAgent = agent
+  }
+
+  /// Opens the new chat of a handover in the place of the old one. When the old one is not on the
+  /// screen, the new one opens only if the owner did not go to another chat.
+  private func open(_ chat: HandOverModel.NewChat) {
+    let secondaryAgent = canSplit && route != nil ? secondaryAgent : nil
+    guard openAgent != chat.agent, secondaryAgent != chat.agent else { return }
+    if openAgent == chat.source {
+      route = .agent(chat.agent)
+    } else if secondaryAgent == chat.source {
+      self.secondaryAgent = chat.agent
+    } else if actions.lastStart == chat.handOver {
       show(chat.agent)
     }
   }
@@ -263,7 +266,7 @@ private struct ConnectedRootView: View {
       if result.state == .open, let agent = result.agent {
         show(agent, message: FoundChatMessage(result, in: agent))
       } else {
-        route = .past(OpenPastChat(result: result))
+        go(to: .past(OpenPastChat(result: result)))
       }
     }
   }
@@ -446,7 +449,7 @@ private struct ConnectedRootView: View {
                 showsUsage: kind(of: secondaryAgent)
                   != (isSidebarOpen ? sidebarUsageKind : openKind),
                 onSelect: { agent in
-                  if agent != openAgent { self.secondaryAgent = agent }
+                  if agent != openAgent { showInSecondColumn(agent) }
                 },
                 onOpenPreview: { openPreview = $0 },
                 onOpenChanges: { openChanges = ChangesTarget(agent: $0) },
@@ -474,7 +477,7 @@ private struct ConnectedRootView: View {
     }
     onEnsureSecondaryConnection()
     withAnimation(.spring(duration: 0.25, bounce: 0)) {
-      secondaryAgent = agent
+      showInSecondColumn(agent)
     }
   }
 

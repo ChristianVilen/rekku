@@ -36,7 +36,8 @@ extension Agent {
     }
   }
 
-  /// `true` while the agent cannot go on because of its plan. The list and the chat say so.
+  /// `true` when a usage limit stopped the agent. It stays `true` after the reset, until the agent
+  /// works again.
   var isAtUsageLimit: Bool {
     switch status {
     case .waiting: reason == .rateLimited
@@ -89,8 +90,8 @@ extension Agent {
     return date.formatted(time.month(.abbreviated).day())
   }
 
-  /// Why the owner cannot archive the agent now, as in Chasm. The server can still refuse it for
-  /// another reason.
+  /// Why the owner cannot archive the agent or hand it over now, as in Chasm. The server can still
+  /// refuse it for another reason.
   var archiveBlocker: String? {
     switch (status, reason) {
     case (.working, _): "The agent works"

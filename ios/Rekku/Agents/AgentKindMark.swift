@@ -36,6 +36,14 @@ struct AgentKindMark: View {
 }
 
 extension AgentKind {
+  var displayName: String {
+    switch self {
+    case .claude: "Claude Code"
+    case .agy: "Antigravity"
+    case .unknown(let value): value
+    }
+  }
+
   fileprivate var title: String {
     switch self {
     case .claude: "Claude"

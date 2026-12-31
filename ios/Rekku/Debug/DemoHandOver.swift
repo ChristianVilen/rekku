@@ -30,19 +30,22 @@
       openedAgents[message.action] = id
       Task {
         try? await Task.sleep(for: options.handOverTime)
-        addAgent(id, from: source, to: message.to, items: chat.items)
+        addAgent(
+          id, from: source, to: message.to, items: chat.items, startedBy: message.action)
       }
     }
 
     private func addAgent(
-      _ id: AgentID, from source: Agent, to kind: AgentKind, items: [ChatItem]
+      _ id: AgentID, from source: Agent, to kind: AgentKind, items: [ChatItem],
+      startedBy action: ActionID
     ) {
       let now = Int(Date.now.timeIntervalSince1970)
       var agent = Agent(
         agent: id, project: source.project, projectId: source.projectId, profile: source.profile,
         worktree: source.worktree, branch: source.branch, status: .idle, since: now,
         title: source.title, kind: kind, uncommitted: source.uncommitted, commits: source.commits,
-        main: source.main, added: source.added, deleted: source.deleted)
+        main: source.main, added: source.added, deleted: source.deleted,
+        startedBy: action)
       let settings = Self.makeSettings(of: agent)
       agent.model = settings.models.first { $0.model == settings.model.now }?.name
       self.settings[id] = settings

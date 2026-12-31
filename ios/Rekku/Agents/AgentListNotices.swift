@@ -22,7 +22,7 @@ struct AgentListNotices: View {
     }
     let startProblem = newAgent.listProblem
     let lateStarts = newAgent.starts.filter(\.isLate)
-    let lateHandOvers = handOver.handOvers.filter(\.isLate)
+    let lateHandOvers = handOver.handOvers.filter { $0.stage == .late }
     let hasProblems =
       !failures.isEmpty || startProblem != nil || !lateStarts.isEmpty || !lateHandOvers.isEmpty
     let archive = actions.undoableArchive
@@ -69,7 +69,7 @@ struct AgentListNotices: View {
                       localized:
                         "Chasm took the handover. The chat comes into this list when it is ready.")
                   ) {
-                    Button("Dismiss") { handOver.forget(late.id) }
+                    Button("Dismiss") { handOver.hide(late.id) }
                   }
                 }
                 ForEach(failures) { failure in

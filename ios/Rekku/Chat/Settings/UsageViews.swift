@@ -69,21 +69,23 @@ extension PlanUsage {
     }
   }
 
+  fileprivate var fullestMainWindow: UsageWindow? {
+    mainWindows.max { $0.used < $1.used }
+  }
+
   /// Picks the fullest main window from the preferred kind's plan, falling back to the fullest
   /// main window across all plans when that kind has no active usage.
   static func highlighted(
-    in plans: [PlanUsage], preferring preferredKind: AgentKind? = nil
+    in plans: [PlanUsage], preferring preferredKind: AgentKind?
   ) -> (plan: PlanUsage, window: UsageWindow)? {
     if let preferredKind,
       let plan = plans.first(where: { $0.kind == preferredKind }),
-      let window = plan.mainWindows.max(by: { $0.used < $1.used })
+      let window = plan.fullestMainWindow
     {
       return (plan, window)
     }
-    return plans.compactMap { plan in
-      plan.mainWindows.max(by: { $0.used < $1.used }).map { (plan, $0) }
-    }
-    .max { $0.1.used < $1.1.used }
+    return plans.compactMap { plan in plan.fullestMainWindow.map { (plan, $0) } }
+      .max { $0.1.used < $1.1.used }
   }
 }
 
@@ -127,47 +129,53 @@ private struct UsageFigure: View {
   let window: UsageWindow
 
   var body: some View {
-    let level = window.level
     HStack(spacing: 3) {
-      if level.warning != nil {
-        Image(systemName: "exclamationmark.triangle.fill")
-          .imageScale(.small)
-          .foregroundStyle(level.color)
-      }
-      Text(verbatim: window.span.shortName)
-        .foregroundStyle(Theme.muted)
-      Text(verbatim: window.percent)
-        .fontWeight(.semibold)
-        .foregroundStyle(level == .normal ? Theme.soft : level.color)
+      UsageWarningMark(level: window.level)
+      window.spanText
+      window.percentText
     }
   }
 }
 
-/// The fullest limit of a plan in a text, for example "7d 18% used".
+private struct UsageWarningMark: View {
+  let level: UsageLevel
+
+  var body: some View {
+    if level.warning != nil {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .imageScale(.small)
+        .foregroundStyle(level.color)
+    }
+  }
+}
+
+extension UsageWindow {
+  fileprivate var spanText: Text {
+    Text(verbatim: span.shortName).foregroundStyle(Theme.muted)
+  }
+
+  fileprivate var percentText: Text {
+    Text(verbatim: percent)
+      .fontWeight(.semibold)
+      .foregroundStyle(level == .normal ? Theme.soft : level.color)
+  }
+}
+
+/// The fullest main window of a plan, for example “7d 18% used”.
 struct FullestUsage: View {
   let plan: PlanUsage
 
   var body: some View {
-    if let window = PlanUsage.highlighted(in: [plan])?.window {
+    if let window = plan.fullestMainWindow {
       HStack(spacing: 3) {
-        UsageFigure(window: window)
-        Text("used")
+        UsageWarningMark(level: window.level)
+        Text("\(window.spanText) \(window.percentText) used")
           .foregroundStyle(Theme.muted)
       }
       .monospacedDigit()
       .accessibilityElement(children: .ignore)
       .accessibilityLabel("\(plan.kind.displayName) plan usage")
       .accessibilityValue(Text(verbatim: window.spokenValue))
-    }
-  }
-}
-
-extension AgentKind {
-  var displayName: String {
-    switch self {
-    case .claude: "Claude Code"
-    case .agy: "Antigravity"
-    case .unknown(let value): value
     }
   }
 }

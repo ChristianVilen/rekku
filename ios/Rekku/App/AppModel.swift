@@ -349,6 +349,7 @@ final class AppModel {
     if let connection { signOff(from: connection) }
     closeSecondaryConnection()
     actions?.cancelAll()
+    handOver?.cancelAll()
     drafts?.close()
     let imageFiles = imageFiles
     Task { await imageFiles.removeAll() }

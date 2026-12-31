@@ -114,6 +114,7 @@ struct ChatScreen: View {
             setup: connection.setup(of: chat.agent),
             outbox: actions,
             handOver: handOver,
+            handOverUsage: agent.flatMap(handOver.target).flatMap(connection.usage),
             connectionState: connection.displayState,
             siblings: siblings(of: agent),
             dictation: dictation,
@@ -147,7 +148,6 @@ struct ChatScreen: View {
       }
       .onAppear {
         chat.open()
-        handOver.chatDidOpen(chat.agent)
         markAutomationSeenIfNeeded()
       }
       .onDisappear {

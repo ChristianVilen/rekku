@@ -26,8 +26,8 @@ enum ActionContent: Equatable, Sendable {
   case setMode(PermissionMode)
   /// `title` is only for the texts of the app.
   case stopTask(TaskID, title: String)
-  /// Use `HandOverModel`, which also does what follows. `place` is where the owner tapped, because
-  /// the failure shows there.
+  /// Send it with `HandOverModel`, which also opens the new chat. `place` is where the owner tapped,
+  /// and the failure shows there.
   case handOver(to: AgentKind, place: HandOverPlace)
 
   enum HandOverPlace: Equatable, Sendable {
@@ -58,8 +58,9 @@ enum ActionContent: Equatable, Sendable {
     if case .prompt = self { true } else { isSetting }
   }
 
-  /// `true` when the owner does not have what the action asked for after an `outdated` answer. After
-  /// the other actions, nothing is left to do then.
+  /// `true` when the task of `ActionOutbox.send` must end with `false` after an `outdated` answer: a
+  /// prompt waits for the setting, or `HandOverModel` waits for the new agent. For the other actions,
+  /// `ActionOutbox.drop` decides if the owner sees a failure.
   var failsWhenOutdated: Bool {
     if case .handOver = self { true } else { isSetting }
   }
@@ -118,7 +119,7 @@ enum ActionContent: Equatable, Sendable {
 
   /// `false` when the request card offers the same action again. A second button for it could send
   /// an old **Allow** against a new **Deny**. Also `false` when the time of a snooze is over, and for
-  /// a handover, because the outbox would skip what follows it.
+  /// a handover, because `ActionOutbox.retry` sends only the action, and the new chat would not open.
   var canTryAgain: Bool {
     switch self {
     case .approve, .deny(_, reason: nil), .handOver: false

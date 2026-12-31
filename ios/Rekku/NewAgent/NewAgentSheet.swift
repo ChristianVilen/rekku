@@ -114,15 +114,12 @@ private struct NewAgentChoices: View {
     let place = model.place(in: project)
     FormPart(title: "Agent") {
       ChoicePair {
-        ChoiceButton(title: "Claude Code", isSelected: kind == .claude) {
-          model.chosenKind = .claude
-        } icon: {
-          AgentKindMark(kind: .claude)
-        }
-        ChoiceButton(title: "Antigravity", isSelected: kind == .agy) {
-          model.chosenKind = .agy
-        } icon: {
-          AgentKindMark(kind: .agy)
+        ForEach([AgentKind.claude, .agy], id: \.self) { choice in
+          ChoiceButton(title: "\(choice.displayName)", isSelected: kind == choice) {
+            model.chosenKind = choice
+          } icon: {
+            AgentKindMark(kind: choice)
+          }
         }
       }
     }

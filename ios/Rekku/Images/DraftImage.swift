@@ -6,7 +6,8 @@ import os
 
 private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "rekku", category: "images")
 
-/// An image in the compose box. It prepares and uploads itself, also while its chat is closed.
+/// An image in a compose box. It prepares and uploads itself, also while its chat is closed. After a
+/// handover, two boxes can have the same one.
 @MainActor
 @Observable
 final class DraftImage: Identifiable {
@@ -31,6 +32,8 @@ final class DraftImage: Identifiable {
   @ObservationIgnored private var prepared: PreparedImage?
   @ObservationIgnored private var task: Task<Void, Never>?
   @ObservationIgnored private var reconnects = 0
+  /// How many compose boxes have the image.
+  @ObservationIgnored private var boxes = 1
   /// `false` when another try of the upload would give the same answer.
   @ObservationIgnored private var canRetryAlone = false
 
@@ -66,7 +69,15 @@ final class DraftImage: Identifiable {
     if hasFailed, canRetryAlone { start() }
   }
 
-  func cancel() {
+  /// A second box has the image too.
+  func joinBox() {
+    boxes += 1
+  }
+
+  /// Ends the work when no other box has the image.
+  func leaveBox() {
+    boxes -= 1
+    guard boxes == 0 else { return }
     task?.cancel()
     removeCopy()
   }
