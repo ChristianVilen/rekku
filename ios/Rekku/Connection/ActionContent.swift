@@ -26,13 +26,20 @@ enum ActionContent: Equatable, Sendable {
   case setMode(PermissionMode)
   /// `title` is only for the texts of the app.
   case stopTask(TaskID, title: String)
+  /// Use `HandOverModel`, which also does what follows. `place` is where the owner tapped, because
+  /// the failure shows there.
+  case handOver(to: AgentKind, place: HandOverPlace)
+
+  enum HandOverPlace: Equatable, Sendable {
+    case chat, list
+  }
 
   /// The open request that this action closes.
   var request: RequestID? {
     switch self {
     case .approve(let request, _), .deny(let request, _), .answer(let request, _): request
     case .prompt, .queued, .cancelEdit, .interrupt, .markSeen, .snooze, .wake, .archive, .unarchive,
-      .rename, .setModel, .setEffort, .setMode, .stopTask:
+      .rename, .setModel, .setEffort, .setMode, .stopTask, .handOver:
       nil
     }
   }
@@ -51,11 +58,18 @@ enum ActionContent: Equatable, Sendable {
     if case .prompt = self { true } else { isSetting }
   }
 
+  /// `true` when the owner does not have what the action asked for after an `outdated` answer. After
+  /// the other actions, nothing is left to do then.
+  var failsWhenOutdated: Bool {
+    if case .handOver = self { true } else { isSetting }
+  }
+
   /// `true` for an action of the agent list. The list shows its failure, because the chat of the
   /// agent can be closed.
   var isListAction: Bool {
     switch self {
     case .snooze, .wake, .archive, .unarchive, .rename: true
+    case .handOver(_, let place): place == .list
     case .prompt, .queued, .cancelEdit, .approve, .deny, .answer, .interrupt, .markSeen, .setModel,
       .setEffort, .setMode, .stopTask:
       false
@@ -75,7 +89,8 @@ enum ActionContent: Equatable, Sendable {
     switch (self, other) {
     case (.snooze, .snooze), (.snooze, .wake), (.wake, .snooze), (.wake, .wake),
       (.archive, .archive), (.unarchive, .unarchive), (.rename, .rename),
-      (.setModel, .setModel), (.setEffort, .setEffort), (.setMode, .setMode):
+      (.setModel, .setModel), (.setEffort, .setEffort), (.setMode, .setMode),
+      (.handOver, .handOver):
       return true
     case (.stopTask(let task, _), .stopTask(let otherTask, _)):
       return task == otherTask
@@ -96,16 +111,17 @@ enum ActionContent: Equatable, Sendable {
       let texts = answers.compactMap(\.text)
       return texts.isEmpty ? nil : PromptContent(text: texts.joined(separator: "\n"))
     case .queued, .cancelEdit, .approve, .interrupt, .markSeen, .snooze, .wake, .archive,
-      .unarchive, .rename, .setModel, .setEffort, .setMode, .stopTask:
+      .unarchive, .rename, .setModel, .setEffort, .setMode, .stopTask, .handOver:
       return nil
     }
   }
 
   /// `false` when the request card offers the same action again. A second button for it could send
-  /// an old **Allow** against a new **Deny**. Also `false` when the time of a snooze is over.
+  /// an old **Allow** against a new **Deny**. Also `false` when the time of a snooze is over, and for
+  /// a handover, because the outbox would skip what follows it.
   var canTryAgain: Bool {
     switch self {
-    case .approve, .deny(_, reason: nil): false
+    case .approve, .deny(_, reason: nil), .handOver: false
     case .snooze(let until?): until > .now
     case .prompt, .queued, .cancelEdit, .deny, .answer, .interrupt, .markSeen, .snooze, .wake,
       .archive, .unarchive, .rename, .setModel, .setEffort, .setMode, .stopTask:
@@ -149,6 +165,8 @@ enum ActionContent: Equatable, Sendable {
       return String(localized: "Change the effort to \(EffortName.text(for: effort))")
     case .setMode(let mode): return String(localized: "Change the mode to \(mode.name)")
     case .stopTask(_, let title): return String(localized: "Stop the task \(title)")
+    case .handOver(let kind, .chat): return String(localized: "Continue in \(kind.displayName)")
+    case .handOver(let kind, .list): return String(localized: "Hand over to \(kind.displayName)")
     }
   }
 
@@ -196,6 +214,8 @@ enum ActionContent: Equatable, Sendable {
       .setMode(SetMode(id: id, action: action, agent: agent, mode: mode))
     case .stopTask(let task, _):
       .stopTask(StopTask(id: id, action: action, agent: agent, task: task))
+    case .handOver(let kind, _):
+      .handOver(HandOver(id: id, action: action, agent: agent, to: kind))
     }
   }
 }

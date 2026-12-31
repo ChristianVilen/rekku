@@ -73,7 +73,7 @@ final class ActionOutbox {
   @ObservationIgnored private var lastInOrder: [AgentID: ActionID] = [:]
   /// The last change of each setup that did not fail.
   @ObservationIgnored private var lastChanges: [SetupID: SetupOperation] = [:]
-  /// The agents that the server named in its answers to `openPastChat`.
+  /// The agents that the server named in its answers to `openPastChat` and `handOver`.
   @ObservationIgnored private var openedAgents: [ActionID: AgentID] = [:]
 
   /// The protocol allows no new try after this time.
@@ -216,7 +216,7 @@ final class ActionOutbox {
     entries.filter { $0.action.isListAction && $0.problem != nil }
   }
 
-  /// The agent that the server gave as the answer to the `openPastChat` action `id`.
+  /// The agent that the server gave as the answer to the `openPastChat` or `handOver` action `id`.
   func openedAgent(by id: ActionID) -> AgentID? { openedAgents[id] }
 
   /// The action that did not open `chat`.
@@ -289,7 +289,7 @@ final class ActionOutbox {
       case .tryAgain:
         // Without a connection, the next round waits for one.
         try? await Task.sleep(for: connection.isReady ? .seconds(1) : .milliseconds(100))
-      case .outdated(let message) where entry.action.content?.isSetting != true:
+      case .outdated(let message) where entry.action.content?.failsWhenOutdated != true:
         drop(entry, message: message)
         return true
       case .outdated(let message), .failed(let message):

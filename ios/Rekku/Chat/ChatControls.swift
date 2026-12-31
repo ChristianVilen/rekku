@@ -9,6 +9,7 @@ struct ChatControls: View {
   /// The setup of the agent's new worktree, until it is done.
   let setup: Setup?
   let outbox: ActionOutbox
+  let handOver: HandOverModel
   let connectionState: ConnectionState
   let siblings: [SiblingAgent]
   let dictation: DictationController
@@ -126,7 +127,7 @@ struct ChatControls: View {
         }
         ComposeGestureHUD(feedback: gestureFeedback)
         if let agent, chat.turn == nil, request == nil {
-          UsageLimitBanner(agent: agent)
+          UsageLimitBanner(agent: agent, handOver: handOver)
         }
         if let agent, allowsQuickPrompts {
           QuickPromptsOverlay(
@@ -209,13 +210,10 @@ enum ChatLayout {
 
 private struct UsageLimitBanner: View {
   let agent: Agent
-
-  private var showsBanner: Bool {
-    agent.usageLimit != nil || (agent.status == .waiting && agent.reason == .rateLimited)
-  }
+  let handOver: HandOverModel
 
   var body: some View {
-    if showsBanner {
+    if agent.isAtUsageLimit {
       let now = Date.now
       let dates = agent.usageLimitRefreshDates(now: now)
       if !dates.isEmpty {
@@ -232,13 +230,26 @@ private struct UsageLimitBanner: View {
   private func banner(now: Date) -> some View {
     if let text = agent.usageLimitBannerText(now: now) {
       let isWaiting = agent.status == .waiting
-      HStack(spacing: 8) {
-        Image(systemName: "clock")
-          .foregroundStyle(isWaiting ? Theme.waiting : Theme.muted)
-          .accessibilityHidden(true)
-        Text(text)
-          .foregroundStyle(isWaiting ? Theme.waiting : Theme.muted)
-          .frame(maxWidth: .infinity, alignment: .leading)
+      VStack(alignment: .leading, spacing: 4) {
+        HStack(spacing: 8) {
+          Image(systemName: "clock")
+            .foregroundStyle(isWaiting ? Theme.waiting : Theme.muted)
+            .accessibilityHidden(true)
+          Text(text)
+            .foregroundStyle(isWaiting ? Theme.waiting : Theme.muted)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+        if let target = handOver.target(for: agent) {
+          HandOverRow(
+            target: target, usage: handOver.usage(of: target),
+            isOnItsWay: handOver.isHandingOver(agent.agent),
+            canHandOver: handOver.canHandOver(agent),
+            onHandOver: { handOver.handOver(agent, from: .chat) }
+          )
+          // The button brings its own space for the finger.
+          .padding(.bottom, -5)
+        }
       }
       .font(.footnote)
       .padding(.horizontal, 12)
@@ -250,8 +261,63 @@ private struct UsageLimitBanner: View {
           .allowsHitTesting(false)
       }
       .padding(.bottom, 8)
-      .accessibilityElement(children: .combine)
     }
+  }
+}
+
+/// Continues the chat in an agent of the other kind, with the used part of its plan.
+private struct HandOverRow: View {
+  let target: AgentKind
+  let usage: PlanUsage?
+  let isOnItsWay: Bool
+  let canHandOver: Bool
+  let onHandOver: () -> Void
+
+  var body: some View {
+    // One line when it fits, else two.
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 12) {
+        button
+        Spacer(minLength: 0)
+        usageText
+      }
+      VStack(alignment: .leading, spacing: 4) {
+        button
+        usageText
+      }
+    }
+  }
+
+  private var button: some View {
+    Button(action: onHandOver) {
+      HStack(spacing: 6) {
+        if isOnItsWay {
+          ProgressView()
+            .controlSize(.small)
+        }
+        Text("Continue in \(target.displayName)")
+          .fontWeight(.semibold)
+          .multilineTextAlignment(.leading)
+      }
+      .foregroundStyle(Theme.accent)
+      .padding(.horizontal, 12)
+      .padding(.vertical, 6)
+      .frame(minHeight: 32)
+      .overlay {
+        RoundedRectangle(cornerRadius: 10)
+          .strokeBorder(Theme.accent.opacity(0.5), lineWidth: 1)
+      }
+      .padding(.vertical, 6)
+      .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .disabled(!canHandOver)
+    .opacity(canHandOver || isOnItsWay ? 1 : 0.4)
+    .accessibilityValue(isOnItsWay ? Text("On its way") : Text(verbatim: ""))
+  }
+
+  @ViewBuilder private var usageText: some View {
+    if let usage { FullestUsage(plan: usage) }
   }
 }
 

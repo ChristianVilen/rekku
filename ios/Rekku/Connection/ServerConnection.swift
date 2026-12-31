@@ -34,6 +34,8 @@ final class ServerConnection {
   private(set) var serverVersion: String?
   /// `true` when the server can search past chats and find the prompts of a chat, from `welcome`.
   private(set) var hasSearch = false
+  /// `true` when the server can hand an agent over to another kind, from `welcome`.
+  private(set) var hasHandOver = false
   /// How many times the server sent `welcome`. A new number means a new socket.
   private(set) var welcomeCount = 0
   /// The server's connection to Chasm. `nil` until the first `chasm` message.
@@ -268,6 +270,7 @@ final class ServerConnection {
       hostname = welcome.hostname
       serverVersion = welcome.server
       hasSearch = welcome.hasSearch
+      hasHandOver = welcome.hasHandOver
       state = .connected
       welcomeCount += 1
       logger.notice(

@@ -32,6 +32,7 @@ final class AppModel {
   private(set) var actions: ActionOutbox?
   private(set) var drafts: DraftStore?
   private(set) var newAgent: NewAgentModel?
+  private(set) var handOver: HandOverModel?
   /// The images of the chats of the paired Mac.
   private(set) var images: ImageStore?
   private(set) var pairing = PairingState.idle
@@ -110,6 +111,7 @@ final class AppModel {
     drafts = connection.map { DraftStore(connection: $0, imageStore: images) }
     actions = connection.map(ActionOutbox.init(connection:))
     newAgent = makeNewAgent()
+    handOver = makeHandOver()
   }
 
   /// The model for real use: the Keychain, `UserDefaults`, an embedded Tailscale node, and a WebSocket.
@@ -355,6 +357,7 @@ final class AppModel {
     drafts = connection.map { DraftStore(connection: $0, imageStore: images) }
     actions = connection.map(ActionOutbox.init(connection:))
     newAgent = makeNewAgent()
+    handOver = makeHandOver()
     if isActive, canConnectToServer { connection?.connect() }
   }
 
@@ -391,6 +394,11 @@ final class AppModel {
   private func makeNewAgent() -> NewAgentModel? {
     guard let connection, let actions, let drafts else { return nil }
     return NewAgentModel(connection: connection, outbox: actions, draft: drafts.newAgent)
+  }
+
+  private func makeHandOver() -> HandOverModel? {
+    guard let connection, let actions, let drafts else { return nil }
+    return HandOverModel(connection: connection, outbox: actions, drafts: drafts)
   }
 
   private func makeImageStore() -> ImageStore? {

@@ -67,12 +67,15 @@
     ///   the messages of a past chat, or of the prompts fails, starting with the first.
     /// - `-demoSlowContent <seconds>`: each load of older items, of the messages of a past chat, and of
     ///   the prompts takes that time, and also each step of a jump. The normal time is 0.4 seconds.
-    /// - `-demoNoSearch`: the server is an old one without the search.
+    /// - `-demoNoSearch`: the server is an old one without the search and without the handover.
     /// - `-demoSlowSearch <seconds>`: each search takes that time. The normal time is 0.3 seconds.
     /// - `-demoFailSearch`: each second search fails, starting with the first.
     /// - `-demoIndexSearch`: Chasm still reads old chats in the 10 seconds after the first search. Until
     ///   then, the search does not find the chats of the history.
     /// - `-demoRefuseOpen`: the first **Restore** or **Continue** fails.
+    /// - `-demoRefuseHandOver`: the first handover to another kind of agent fails.
+    /// - `-demoSlowHandOver <seconds>`: the new agent of a handover comes that time after the answer.
+    ///   After 20 seconds, the app must say that it comes later. The normal time is 1 second.
     /// - `-demoOpen <agent>`: opens the chat of this agent at the start, for example `a-oven`.
     /// - `-demoApprovalAfter <seconds>`: how long the agent "Compare the oven logs" (`a-oven`) works
     ///   in its open chat before it asks for an approval. The normal time is 5 seconds.
@@ -123,7 +126,9 @@
           failsSearch: arguments.contains("-demoFailSearch"),
           indexesSearch: arguments.contains("-demoIndexSearch"),
           contentTime: seconds(after: "-demoSlowContent") ?? .milliseconds(400),
-          refusesOpen: arguments.contains("-demoRefuseOpen")),
+          refusesOpen: arguments.contains("-demoRefuseOpen"),
+          refusesHandOver: arguments.contains("-demoRefuseHandOver"),
+          handOverTime: seconds(after: "-demoSlowHandOver") ?? .seconds(1)),
         pairingTime: seconds(after: "-demoSlowPairing") ?? .zero)
       if let index = arguments.firstIndex(of: "-demoOpen"),
         let agent = arguments.dropFirst(index + 1).first
@@ -154,12 +159,12 @@
     var body: some View {
       DemoAppPreview { model in
         if let connection = model.connection, let actions = model.actions,
-          let drafts = model.drafts
+          let drafts = model.drafts, let handOver = model.handOver
         {
           NavigationStack {
             ChatScreen(
               agent: agent, connection: connection, actions: actions, drafts: drafts,
-              onSelect: { _ in })
+              handOver: handOver, onSelect: { _ in })
           }
           .environment(\.imageStore, model.images)
         }
@@ -217,7 +222,7 @@
           .welcome(
             Welcome(
               server: "demo", hostname: "Demo Mac",
-              features: mac.options.hasSearch ? ["search"] : nil)))
+              features: mac.options.hasSearch ? ["search", "handOver"] : nil)))
         mac.connect(self)
       case .openChat(let request):
         openChat(request)
@@ -337,7 +342,7 @@
       case .continueChat(let request):
         runSlowly(request.action, id: request.id, request, mac.continueChat)
       case .handOver(let request):
-        refuse(request.id, .rejected, "The demo cannot hand over yet.")
+        runSlowly(request.action, id: request.id, request, mac.handOver)
       }
     }
 

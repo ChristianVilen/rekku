@@ -11,7 +11,8 @@ struct RootView: View {
   var body: some View {
     Group {
       if let connection = model.connection, let actions = model.actions,
-        let drafts = model.drafts, let newAgent = model.newAgent, let host = model.currentHost
+        let drafts = model.drafts, let newAgent = model.newAgent, let handOver = model.handOver,
+        let host = model.currentHost
       {
         ConnectedRootView(
           connection: connection,
@@ -20,6 +21,7 @@ struct RootView: View {
           drafts: drafts,
           unsentTexts: model.unsentTexts,
           newAgent: newAgent,
+          handOver: handOver,
           host: host,
           push: model.push,
           liveActivity: model.liveActivity,
@@ -76,6 +78,7 @@ private struct ConnectedRootView: View {
   let drafts: DraftStore
   let unsentTexts: UnsentTexts
   let newAgent: NewAgentModel
+  let handOver: HandOverModel
   let host: PairedHost
   let push: PushManager
   let liveActivity: LiveActivityManager
@@ -150,11 +153,24 @@ private struct ConnectedRootView: View {
       newAgent.agentToOpen = nil
       show(agent)
     }
+    .onChange(of: handOver.chatToOpen, initial: true) { _, chat in
+      guard let chat else { return }
+      handOver.chatToOpen = nil
+      openInPlace(chat)
+    }
+    .onChange(of: handOver.handOvers.contains(where: \.isLate)) { _, isLate in
+      // The old chat can close now, and only the list says where the new one is.
+      if isLate, horizontalSizeClass == .regular, !isSidebarOpen { toggleSidebar() }
+    }
     .onChange(of: route) { _, route in
-      if route != nil { newAgent.ownerWentOn() }
+      guard route != nil else { return }
+      newAgent.ownerWentOn()
+      handOver.ownerWentOn(to: openAgent)
     }
     .onChange(of: secondaryAgent) { _, agent in
-      if agent != nil { newAgent.ownerWentOn() }
+      guard let agent else { return }
+      newAgent.ownerWentOn()
+      handOver.ownerWentOn(to: agent)
     }
     .onChange(of: horizontalSizeClass) { _, newSizeClass in
       if newSizeClass != .regular { closeSecondaryChat() }
@@ -229,6 +245,15 @@ private struct ConnectedRootView: View {
     route = .agent(agent)
   }
 
+  /// Opens the new chat of a handover, in the second column if the old one is there.
+  private func openInPlace(_ chat: HandOverModel.NewChat) {
+    if canSplit, route != nil, secondaryAgent == chat.source, openAgent != chat.agent {
+      secondaryAgent = chat.agent
+    } else {
+      show(chat.agent)
+    }
+  }
+
   /// Opens a chat that the search found.
   private func open(_ row: ChatSearchList.Row) {
     switch row {
@@ -274,6 +299,7 @@ private struct ConnectedRootView: View {
         connection: connection,
         actions: actions,
         newAgent: newAgent,
+        handOver: handOver,
         tailnet: tailnet,
         onSignInToTailscale: onSignInToTailscale,
         onPairAgain: onUnpair,
@@ -293,6 +319,7 @@ private struct ConnectedRootView: View {
             connection: connection,
             actions: actions,
             drafts: drafts,
+            handOver: handOver,
             onSelect: { show($0) },
             onOpenPreview: { openPreview = $0 },
             onOpenChanges: { openChanges = ChangesTarget(agent: $0) },
@@ -323,6 +350,7 @@ private struct ConnectedRootView: View {
           connection: connection,
           actions: actions,
           newAgent: newAgent,
+          handOver: handOver,
           tailnet: tailnet,
           preferredUsageKind: openKind,
           onSignInToTailscale: onSignInToTailscale,
@@ -358,6 +386,7 @@ private struct ConnectedRootView: View {
                 connection: connection,
                 actions: actions,
                 drafts: drafts,
+                handOver: handOver,
                 otherVisibleAgent: showsSecondary ? secondaryAgent : nil,
                 showsUsage: !isSidebarOpen,
                 onSelect: { show($0) },
@@ -410,6 +439,7 @@ private struct ConnectedRootView: View {
                 connection: secondaryConnection,
                 actions: actions,
                 drafts: drafts,
+                handOver: handOver,
                 otherVisibleAgent: openAgent,
                 showsWaitingToast: false,
                 // Show the secondary chat's plan when it differs from what the sidebar or first chat shows.
@@ -530,6 +560,7 @@ private struct SidebarView: View {
   let connection: ServerConnection
   let actions: ActionOutbox
   let newAgent: NewAgentModel
+  let handOver: HandOverModel
   let tailnet: Tailnet?
   let preferredUsageKind: AgentKind?
   let onSignInToTailscale: () -> Void
@@ -550,6 +581,7 @@ private struct SidebarView: View {
       connection: connection,
       actions: actions,
       newAgent: newAgent,
+      handOver: handOver,
       tailnet: tailnet,
       onSignInToTailscale: onSignInToTailscale,
       selection: $selectedAgent,

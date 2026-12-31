@@ -1,10 +1,11 @@
 import RekkuProtocol
 import SwiftUI
 
-/// Snooze, wake, archive, and rename, for the rows of the agent list.
+/// Snooze, wake, archive, rename, and hand over, for the rows of the agent list.
 @MainActor
 struct AgentListActions {
   let outbox: ActionOutbox
+  let handOver: HandOverModel
   /// `false` without a connection to the server and to Chasm.
   let canAct: Bool
   /// Asks the owner for the new title.
@@ -61,6 +62,15 @@ struct AgentMenu: View {
       SnoozeMenuItems { actions.snooze(agent, until: $0) }
     }
     .disabled(!actions.canAct)
+    if let target = actions.handOver.target(for: agent) {
+      Button {
+        actions.handOver.handOver(agent, from: .list)
+      } label: {
+        Label("Hand over to \(target.displayName)", systemImage: "arrow.left.arrow.right")
+        if let blocker = actions.handOver.blocker(for: agent) { Text(blocker) }
+      }
+      .disabled(!actions.handOver.canHandOver(agent))
+    }
     Button {
       actions.archive(agent)
     } label: {

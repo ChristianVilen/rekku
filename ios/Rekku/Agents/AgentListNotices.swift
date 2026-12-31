@@ -1,12 +1,13 @@
 import RekkuProtocol
 import SwiftUI
 
-/// Under the agent list: the actions of the list that failed, the new agents that did not start, and
-/// the last archive with **Undo**.
+/// Under the agent list: the actions of the list that failed, the new agents that did not start or
+/// did not appear, and the last archive with **Undo**.
 struct AgentListNotices: View {
   let connection: ServerConnection
   let actions: ActionOutbox
   let newAgent: NewAgentModel
+  let handOver: HandOverModel
   /// Opens the sheet **New agent** with its draft.
   let onOpenNewAgent: (ProjectID?) -> Void
   /// The past chat beside the list on iPad. Its screen shows its own failure.
@@ -21,7 +22,9 @@ struct AgentListNotices: View {
     }
     let startProblem = newAgent.listProblem
     let lateStarts = newAgent.starts.filter(\.isLate)
-    let hasProblems = !failures.isEmpty || startProblem != nil || !lateStarts.isEmpty
+    let lateHandOvers = handOver.handOvers.filter(\.isLate)
+    let hasProblems =
+      !failures.isEmpty || startProblem != nil || !lateStarts.isEmpty || !lateHandOvers.isEmpty
     let archive = actions.undoableArchive
     let restore = actions.entries.last { $0.problem == nil && $0.action.isUnarchive }
     ZStack(alignment: .bottom) {
@@ -57,6 +60,18 @@ struct AgentListNotices: View {
                     Button("Dismiss") { newAgent.forget(start.id) }
                   }
                 }
+                ForEach(lateHandOvers) { late in
+                  ProblemCard(
+                    title: String(
+                      localized: "The new chat in \(late.target.displayName) is not here yet"),
+                    subtitle: late.title,
+                    message: String(
+                      localized:
+                        "Chasm took the handover. The chat comes into this list when it is ready.")
+                  ) {
+                    Button("Dismiss") { handOver.forget(late.id) }
+                  }
+                }
                 ForEach(failures) { failure in
                   FailedActionCard(
                     failure: failure,
@@ -90,6 +105,7 @@ struct AgentListNotices: View {
     .animation(.spring(duration: 0.22, bounce: 0), value: failures)
     .animation(.spring(duration: 0.22, bounce: 0), value: startProblem)
     .animation(.spring(duration: 0.22, bounce: 0), value: lateStarts)
+    .animation(.spring(duration: 0.22, bounce: 0), value: lateHandOvers)
     .animation(.spring(duration: 0.22, bounce: 0), value: archive)
     .animation(.spring(duration: 0.22, bounce: 0), value: restore)
   }

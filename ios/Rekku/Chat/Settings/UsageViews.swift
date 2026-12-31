@@ -143,8 +143,27 @@ private struct UsageFigure: View {
   }
 }
 
+/// The fullest limit of a plan in a text, for example "7d 18% used".
+struct FullestUsage: View {
+  let plan: PlanUsage
+
+  var body: some View {
+    if let window = PlanUsage.highlighted(in: [plan])?.window {
+      HStack(spacing: 3) {
+        UsageFigure(window: window)
+        Text("used")
+          .foregroundStyle(Theme.muted)
+      }
+      .monospacedDigit()
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel("\(plan.kind.displayName) plan usage")
+      .accessibilityValue(Text(verbatim: window.spokenValue))
+    }
+  }
+}
+
 extension AgentKind {
-  fileprivate var displayName: String {
+  var displayName: String {
     switch self {
     case .claude: "Claude Code"
     case .agy: "Antigravity"

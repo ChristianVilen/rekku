@@ -6,6 +6,7 @@ struct AgentListScreen: View {
   let connection: ServerConnection
   let actions: ActionOutbox
   let newAgent: NewAgentModel
+  let handOver: HandOverModel
   var tailnet: Tailnet? = nil
   var onSignInToTailscale: (() -> Void)? = nil
   let onPairAgain: () -> Void
@@ -22,6 +23,7 @@ struct AgentListScreen: View {
       connection: connection,
       actions: actions,
       newAgent: newAgent,
+      handOver: handOver,
       tailnet: tailnet,
       onSignInToTailscale: onSignInToTailscale,
       onOpen: onOpen,
@@ -43,6 +45,7 @@ struct AgentListContent: View {
   let connection: ServerConnection
   let actions: ActionOutbox
   let newAgent: NewAgentModel
+  let handOver: HandOverModel
   var tailnet: Tailnet? = nil
   var onSignInToTailscale: (() -> Void)? = nil
   /// The open chat in the iPad sidebar.
@@ -79,6 +82,7 @@ struct AgentListContent: View {
           setups: connection.setupsWithoutAgent,
           startableProjects: connection.projects,
           outbox: actions,
+          handOver: handOver,
           canAct: connection.isReady,
           selection: selection,
           onOpen: onOpen,
@@ -97,7 +101,7 @@ struct AgentListContent: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
           AgentListNotices(
-            connection: connection, actions: actions, newAgent: newAgent,
+            connection: connection, actions: actions, newAgent: newAgent, handOver: handOver,
             onOpenNewAgent: onNewAgent, openPastChat: openPastChat)
         }
       } else if connection.state == .connected, let message = connection.chasm?.ownerMessage {
@@ -123,12 +127,12 @@ struct AgentListContent: View {
   #Preview("Demo agents") {
     DemoAppPreview { model in
       if let connection = model.connection, let actions = model.actions,
-        let newAgent = model.newAgent
+        let newAgent = model.newAgent, let handOver = model.handOver
       {
         NavigationStack {
           AgentListScreen(
-            connection: connection, actions: actions, newAgent: newAgent, onPairAgain: {},
-            onOpenSettings: {})
+            connection: connection, actions: actions, newAgent: newAgent, handOver: handOver,
+            onPairAgain: {}, onOpenSettings: {})
         }
       }
     }

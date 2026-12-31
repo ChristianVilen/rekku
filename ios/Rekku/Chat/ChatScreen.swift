@@ -12,6 +12,7 @@ enum SplitChatAction {
 struct ChatScreen: View {
   let connection: ServerConnection
   let actions: ActionOutbox
+  let handOver: HandOverModel
   let visibleAgents: Set<AgentID>
   let showsWaitingToast: Bool
   /// `false` when the limits of the plan already show beside this chat.
@@ -49,6 +50,7 @@ struct ChatScreen: View {
     connection: ServerConnection,
     actions: ActionOutbox,
     drafts: DraftStore,
+    handOver: HandOverModel,
     otherVisibleAgent: AgentID? = nil,
     showsWaitingToast: Bool = true,
     showsUsage: Bool = true,
@@ -65,6 +67,7 @@ struct ChatScreen: View {
   ) {
     self.connection = connection
     self.actions = actions
+    self.handOver = handOver
     visibleAgents = Set([agent, otherVisibleAgent].compactMap(\.self))
     self.showsWaitingToast = showsWaitingToast
     self.showsUsage = showsUsage
@@ -110,6 +113,7 @@ struct ChatScreen: View {
             agent: agent,
             setup: connection.setup(of: chat.agent),
             outbox: actions,
+            handOver: handOver,
             connectionState: connection.displayState,
             siblings: siblings(of: agent),
             dictation: dictation,
@@ -143,6 +147,7 @@ struct ChatScreen: View {
       }
       .onAppear {
         chat.open()
+        handOver.chatDidOpen(chat.agent)
         markAutomationSeenIfNeeded()
       }
       .onDisappear {

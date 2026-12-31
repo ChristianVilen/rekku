@@ -24,6 +24,7 @@
   /// - Each agent has a draft, and queued prompts can change, see `DemoDrafts.swift`.
   /// - The project `cookbook` has one agent for each special case, see `DemoCases.swift`.
   /// - The search finds open, archived, and past chats, see `DemoSearch.swift`.
+  /// - An idle agent can be handed over to the other kind, see `DemoHandOver.swift`.
   @MainActor
   final class DemoMac {
     struct Options {
@@ -53,6 +54,8 @@
       var indexesSearch = false
       var contentTime: Duration = .milliseconds(400)
       var refusesOpen = false
+      var refusesHandOver = false
+      var handOverTime: Duration = .seconds(1)
     }
 
     struct Refusal: Error {
@@ -101,7 +104,8 @@
     var searchTries = 0
     var firstSearch: ContinuousClock.Instant?
     var hasRefusedOpen = false
-    /// The answers to `continueChat`.
+    var hasRefusedHandOver = false
+    /// The answers to `continueChat` and `handOver`.
     var openedAgents: [ActionID: AgentID] = [:]
     var archives: [AgentID: Archived] = [:]
     private var chasm = Chasm(state: .connected)

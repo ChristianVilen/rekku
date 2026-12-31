@@ -36,10 +36,18 @@ extension Agent {
     }
   }
 
+  /// `true` while the agent cannot go on because of its plan. The list and the chat say so.
+  var isAtUsageLimit: Bool {
+    switch status {
+    case .waiting: reason == .rateLimited
+    case .working: false
+    case .done, .idle, .unknown: usageLimit != nil
+    }
+  }
+
   func usageLimitRowText(now: Date, calendar: Calendar = .current) -> String? {
-    let isRateLimitedWaiting = status == .waiting && reason == .rateLimited
-    let hasIdleLimit = status != .waiting && status != .working && usageLimit != nil
-    guard isRateLimitedWaiting || hasIdleLimit else { return nil }
+    guard isAtUsageLimit else { return nil }
+    let isRateLimitedWaiting = status == .waiting
     guard let resetsAt = usageLimit?.resetsAtDate else { return "Usage limit" }
     if resetsAt > now {
       return

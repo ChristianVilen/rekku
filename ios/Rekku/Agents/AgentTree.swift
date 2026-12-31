@@ -11,6 +11,7 @@ struct AgentTree: View {
   /// The projects in which the owner can start an agent.
   let startableProjects: [Project]
   let outbox: ActionOutbox
+  let handOver: HandOverModel
   /// `false` without a connection to the server and to Chasm.
   let canAct: Bool
   /// The open chat in the iPad sidebar. `nil` on iPhone, where the list and a chat are never on the
@@ -35,7 +36,7 @@ struct AgentTree: View {
   var body: some View {
     let selected = selection?.wrappedValue
     let actions = AgentListActions(
-      outbox: outbox, canAct: canAct, onRename: { renamedAgent = $0 },
+      outbox: outbox, handOver: handOver, canAct: canAct, onRename: { renamedAgent = $0 },
       onOpenPreview: onOpenPreview, onOpenChanges: onOpenChanges)
     let shownProjects = AgentProject.merge(
       agentProjects: projects, startable: startableProjects, setups: setups)
