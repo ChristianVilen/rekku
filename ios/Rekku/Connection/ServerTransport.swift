@@ -9,11 +9,21 @@ protocol ServerTransport: AnyObject {
   func receive() async throws -> String
   /// Sends a WebSocket ping and waits for the pong. Throws when the socket fails or closes.
   func ping() async throws
+  /// Sends `text` and flushes it through the server with a ping, calling `completion` on a
+  /// background queue once the pong arrives or the send fails. Used during app termination when
+  /// the main actor cannot run.
+  func sendAndFlush(_ text: String, completion: @escaping @Sendable () -> Void)
   /// Closes the socket with a close handshake.
   func close()
   /// Ends the socket at once and does not wait for the server. For a server that does not
   /// answer.
   func cancel()
+}
+
+extension ServerTransport {
+  func sendAndFlush(_ text: String, completion: @escaping @Sendable () -> Void) {
+    completion()
+  }
 }
 
 /// The server does not accept this device: it answered `401`, or this device has no token.

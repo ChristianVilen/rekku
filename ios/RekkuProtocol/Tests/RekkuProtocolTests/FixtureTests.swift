@@ -77,6 +77,7 @@ struct Fixture: Sendable, CustomTestStringConvertible {
     Fixture("push_config", ClientMessage.self),
     Fixture("push_config_no_token", ClientMessage.self),
     Fixture("app_state", ClientMessage.self),
+    Fixture("app_state_closed", ClientMessage.self),
     Fixture("live_activity_config", ClientMessage.self),
     Fixture("live_activity_config_no_token", ClientMessage.self),
     Fixture("prompt_files", ClientMessage.self),

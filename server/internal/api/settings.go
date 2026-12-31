@@ -54,7 +54,21 @@ func (c *conn) liveActivityConfigReq(m protocol.LiveActivityConfig) {
 }
 
 func (c *conn) appStateReq(m protocol.AppState) {
-	c.hub.setDeviceActive(c.device, m.Active)
+	switch {
+	case m.Closed:
+		if err := c.store.SetAppClosed(c.device, true); err != nil {
+			slog.Warn("appState closed save failed", "device", c.device, "err", err)
+		}
+		c.hub.setDeviceClosed(c.device)
+	case m.Active:
+		if err := c.store.RecordActivity(c.device); err != nil {
+			slog.Warn("appState active save failed", "device", c.device, "err", err)
+		}
+		c.hub.setDeviceActive(c.device, true)
+	default:
+		c.store.TouchLastSeen(c.device)
+		c.hub.setDeviceActive(c.device, false)
+	}
 	c.replyOK(m.ID)
 }
 

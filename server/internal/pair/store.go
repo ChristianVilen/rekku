@@ -48,6 +48,7 @@ type Device struct {
 	// Activity panel.
 	LiveActivity        PushToken
 	LiveActivityEnabled bool
+	AppClosed           bool
 }
 
 // PushToken is a device token for APNs and the APNs environment it is for.
@@ -103,6 +104,7 @@ type fileDevice struct {
 	LiveActivityToken   string `json:"liveActivityToken,omitempty"`
 	LiveActivitySandbox bool   `json:"liveActivitySandbox,omitempty"`
 	LiveActivityEnabled bool   `json:"liveActivityEnabled,omitempty"`
+	AppClosed           bool   `json:"appClosed,omitempty"`
 }
 
 // Open loads the store from the file at path. A missing file is an empty
@@ -336,6 +338,69 @@ func (s *Store) ClearLiveActivityToken(id, token string) {
 	}
 }
 
+// SetAppClosed records whether the owner closed the app on the device. Clearing
+// it also updates LastSeen.
+func (s *Store) SetAppClosed(id string, closed bool) error {
+	return s.update(id, func(d *Device, _ []*record) bool {
+		changed := d.AppClosed != closed
+		d.AppClosed = closed
+		if !closed {
+			now := s.now()
+			if !d.LastSeen.Equal(now) {
+				changed = true
+			}
+			d.LastSeen = now
+		}
+		return changed
+	})
+}
+
+// RecordActivity clears AppClosed and updates LastSeen to now. It saves at once
+// when AppClosed clears, and otherwise throttles disk writes to
+// lastSeenSaveInterval.
+func (s *Store) RecordActivity(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.find(id)
+	if i < 0 {
+		return ErrNoDevice
+	}
+	r := s.devices[i]
+	wasClosed := r.AppClosed
+	r.AppClosed = false
+	r.LastSeen = s.now()
+	if wasClosed || r.LastSeen.Sub(r.savedLastSeen) >= lastSeenSaveInterval {
+		if err := s.save(); err != nil {
+			if wasClosed {
+				r.savedLastSeen = time.Time{}
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+// TouchLastSeen updates LastSeen without clearing AppClosed. It does nothing
+// while AppClosed is set.
+func (s *Store) TouchLastSeen(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.find(id)
+	if i < 0 {
+		return
+	}
+	r := s.devices[i]
+	if r.AppClosed {
+		return
+	}
+	r.LastSeen = s.now()
+	if r.LastSeen.Sub(r.savedLastSeen) >= lastSeenSaveInterval {
+		if err := s.save(); err != nil {
+			slog.Warn("cannot save the last-seen time", "device", r.ID, "err", err)
+		}
+	}
+}
+
 func (s *Store) dropExpiredCodes(now time.Time) {
 	for code, expires := range s.codes {
 		if !now.Before(expires) {
@@ -389,6 +454,7 @@ func (s *Store) save() error {
 			LiveActivityToken:   r.LiveActivity.Token,
 			LiveActivitySandbox: r.LiveActivity.Sandbox,
 			LiveActivityEnabled: r.LiveActivityEnabled,
+			AppClosed:           r.AppClosed,
 		}
 	}
 	data, err := json.MarshalIndent(file, "", "  ")
@@ -434,6 +500,7 @@ func load(path string) ([]*record, error) {
 
 				LiveActivity:        PushToken{Token: d.LiveActivityToken, Sandbox: d.LiveActivitySandbox},
 				LiveActivityEnabled: d.LiveActivityEnabled,
+				AppClosed:           d.AppClosed,
 			},
 			savedLastSeen: d.LastSeen,
 		}

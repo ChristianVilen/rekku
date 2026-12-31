@@ -248,7 +248,7 @@ func newPanelHarness(t *testing.T, stored panelRecord, devices ...pair.Device) *
 // iphone returns a paired iPhone that can show the panel. Its token and its
 // panel use the production environment.
 func iphone(id string) pair.Device {
-	return pair.Device{ID: id, Name: "iPhone " + id, LiveActivity: pair.PushToken{Token: "la-" + id}, LiveActivityEnabled: true}
+	return pair.Device{ID: id, Name: "iPhone " + id, LastSeen: testStart, LiveActivity: pair.PushToken{Token: "la-" + id}, LiveActivityEnabled: true}
 }
 
 // sandboxIPhone returns a paired iPhone that can show the panel in the
@@ -400,7 +400,7 @@ func TestPanelStartsOnlyOnDevicesThatCanShowIt(t *testing.T) {
 	off.LiveActivityEnabled = false
 	noToken := iphone("C")
 	noToken.LiveActivity.Token = ""
-	ipad := pair.Device{ID: "E", Name: "iPad", APNs: pair.PushToken{Token: "apns-E"}}
+	ipad := pair.Device{ID: "E", Name: "iPad", LastSeen: testStart, APNs: pair.PushToken{Token: "apns-E"}}
 	h := newPanelHarness(t, panelRecord{}, iphone("A"), off, noToken, iphone("D"), ipad)
 	h.set("a1", "working")
 	h.wantCalls(startCall(0, "A", "1 working"), startCall(0, "D", "1 working"))
@@ -525,6 +525,7 @@ func TestPanelEightHourLimit(t *testing.T) {
 	const limit = 7*time.Hour + 50*time.Minute
 	t.Run("agent active: end, then start again", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.s.SetDeviceActive("A", true)
 		h.set("a1", "working")
 		h.runUntil(limit - ms)
 		h.wantStartsAndEnds(startCall(0, "A", "1 working"))
@@ -540,6 +541,7 @@ func TestPanelEightHourLimit(t *testing.T) {
 	})
 	t.Run("no agent active: end only", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.s.SetDeviceActive("A", true)
 		h.set("a1", "working")
 		h.runUntil(limit - 5*time.Minute)
 		h.set("a1", "done")
@@ -563,6 +565,7 @@ func TestPanelAfterServerRestart(t *testing.T) {
 	})
 	t.Run("young record: no start, one update", func(t *testing.T) {
 		h := newPanelHarness(t, young, iphone("A"))
+		h.s.SetDeviceActive("A", true)
 		h.set("a1", "working")
 		h.runUntil(time.Minute)
 		h.wantCalls(updateCall(3*time.Second, "1 working", true))
@@ -624,7 +627,7 @@ func TestPanelNewDeviceWhileRunning(t *testing.T) {
 func TestPanelMovesWithItsToken(t *testing.T) {
 	// pairAgain pairs the phone of A a second time, as B.
 	pairAgain := func(h *panelHarness, token string, enabled bool) {
-		h.devices = append(h.devices, pair.Device{ID: "B", Name: "iPhone"})
+		h.devices = append(h.devices, pair.Device{ID: "B", Name: "iPhone", LastSeen: testStart})
 		h.configure("B", token, enabled)
 	}
 	t.Run("no second start, and no end when the old device goes", func(t *testing.T) {
@@ -662,7 +665,7 @@ func TestPanelMovesWithItsToken(t *testing.T) {
 	t.Run("in the sandbox", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, sandboxIPhone("A"))
 		h.set("a1", "working")
-		b := pair.Device{ID: "B", Name: "iPhone"}
+		b := pair.Device{ID: "B", Name: "iPhone", LastSeen: testStart}
 		b.LiveActivity.Sandbox = true
 		h.devices = append(h.devices, b)
 		h.configure("B", "la-A", true)
@@ -752,6 +755,7 @@ func TestPanelAfterMacSleep(t *testing.T) {
 	})
 	t.Run("a panel over its age is replaced", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.s.SetDeviceActive("A", true)
 		h.set("a1", "working")
 		h.runUntil(time.Minute)
 		h.clock.macSleep(9 * time.Hour)
@@ -1080,6 +1084,7 @@ func TestPanelWithoutChasm(t *testing.T) {
 	})
 	t.Run("no restart at the 8-hour limit", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.s.SetDeviceActive("A", true)
 		h.set("a1", "working")
 		h.s.SetConnected(false)
 		h.runUntil(9 * time.Hour)
@@ -1177,6 +1182,7 @@ func TestPanelThatTheOwnerRemoved(t *testing.T) {
 
 	t.Run("comes back with the next start", func(t *testing.T) {
 		h := start(t, iphone("A"))
+		h.s.SetDeviceActive("A", true)
 		h.runUntil(2 * time.Minute)
 		h.report("A", false)
 		h.set("a1", "waiting")
@@ -1215,7 +1221,7 @@ func TestPanelThatTheOwnerRemoved(t *testing.T) {
 	})
 	t.Run("the phone pairs again", func(t *testing.T) {
 		h := start(t, iphone("A"))
-		h.devices = append(h.devices, pair.Device{ID: "B", Name: "iPhone"})
+		h.devices = append(h.devices, pair.Device{ID: "B", Name: "iPhone", LastSeen: testStart})
 		h.configure("B", "la-A", true)
 		wantShown(t, h, "B", false)
 		h.report("B", true)
@@ -1224,7 +1230,10 @@ func TestPanelThatTheOwnerRemoved(t *testing.T) {
 	t.Run("the phone pairs again and reports at once", func(t *testing.T) {
 		h := newPanelHarness(t, panelRecord{}, iphone("A"))
 		h.set("a1", "working")
-		h.devices = []pair.Device{{ID: "A", LiveActivityEnabled: true}, {ID: "B", LiveActivity: pair.PushToken{Token: "la-A"}, LiveActivityEnabled: true}}
+		h.devices = []pair.Device{
+			{ID: "A", LastSeen: testStart, LiveActivityEnabled: true},
+			{ID: "B", LastSeen: testStart, LiveActivity: pair.PushToken{Token: "la-A"}, LiveActivityEnabled: true},
+		}
 		h.report("B", false)
 		h.runUntil(time.Hour)
 		h.wantStartsAndEnds(startCall(0, "A", "1 working"))
@@ -2381,5 +2390,154 @@ func TestPanelSchedulerRateLimitBackoff(t *testing.T) {
 		h.setChannelErr(nil)
 		h.runUntil(2 * time.Minute)
 		h.wantCalls(append(calls, updateCall(1*time.Minute+43*time.Second, "2 need you", true).on("production-2"))...)
+	})
+}
+
+func TestPanelDeviceInactivityAndClosed(t *testing.T) {
+	t.Run("nil scheduler methods are safe", func(t *testing.T) {
+		var s *PanelScheduler
+		s.SetDeviceActive("A", true)
+		s.DeviceClosed("A")
+		s.DeviceDisconnected("A")
+		s.DeviceActivityChanged("A")
+	})
+
+	t.Run("does not start when closed, zero LastSeen, or inactive 4h", func(t *testing.T) {
+		closed := iphone("A")
+		closed.AppClosed = true
+		zero := iphone("B")
+		zero.LastSeen = time.Time{}
+		stale := iphone("C")
+		stale.LastSeen = testStart.Add(-4 * time.Hour)
+
+		h := newPanelHarness(t, panelRecord{}, closed, zero, stale)
+		h.set("a1", "working")
+		h.runUntil(time.Hour)
+		h.wantCalls()
+		h.wantStored()
+	})
+
+	t.Run("running panel ends automatically at LastSeen + 4h", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(4*time.Hour - ms)
+		h.wantStartsAndEnds(startCall(0, "A", "1 working"))
+		h.wantStored("A")
+
+		h.runUntil(5 * time.Hour)
+		h.wantStartsAndEnds(
+			startCall(0, "A", "1 working"),
+			endCall(4*time.Hour, "1 working"),
+		)
+		h.wantStored()
+	})
+
+	t.Run("running panel ends immediately on DeviceClosed", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(time.Minute)
+
+		h.devices[0].AppClosed = true
+		h.s.DeviceClosed("A")
+		h.flush()
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			endCall(time.Minute, "1 working"),
+		)
+		h.wantStored()
+	})
+
+	t.Run("multi-device channel restarts on remaining active device on DeviceClosed", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"), iphone("B"))
+		h.set("a1", "working")
+		h.runUntil(time.Minute)
+
+		h.devices[0].AppClosed = true
+		h.s.DeviceClosed("A")
+		h.flush()
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			startCall(0, "B", "1 working"),
+			endCall(time.Minute, "1 working"),
+			startCall(time.Minute, "B", "1 working"),
+		)
+		h.wantStored("B")
+	})
+
+	t.Run("multi-device channel restarts on fresher device when one hits 4h timeout", func(t *testing.T) {
+		b := iphone("B")
+		b.LastSeen = testStart.Add(2 * time.Hour)
+		h := newPanelHarness(t, panelRecord{}, iphone("A"), b)
+		h.set("a1", "working")
+		h.runUntil(4*time.Hour + time.Minute)
+		h.wantStartsAndEnds(
+			startCall(0, "A", "1 working"),
+			startCall(0, "B", "1 working"),
+			endCall(4*time.Hour, "1 working"),
+			startCall(4*time.Hour, "B", "1 working"),
+		)
+		h.wantStored("B")
+	})
+
+	t.Run("active-on-screen device stays alive past 4h and ends when backgrounded without fresh LastSeen", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.s.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.runUntil(5 * time.Hour)
+		h.wantStartsAndEnds(startCall(0, "A", "1 working"))
+		h.wantStored("A")
+
+		h.s.DeviceDisconnected("A")
+		h.flush()
+		h.wantStartsAndEnds(
+			startCall(0, "A", "1 working"),
+			endCall(5*time.Hour, "1 working"),
+		)
+		h.wantStored()
+	})
+
+	t.Run("reopening or lock-screen activity restarts panel while agents are active", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(time.Minute)
+
+		h.devices[0].AppClosed = true
+		h.s.DeviceClosed("A")
+		h.flush()
+		h.wantStored()
+
+		h.runUntil(2 * time.Minute)
+		h.devices[0].AppClosed = false
+		h.devices[0].LastSeen = h.clock.Now()
+		h.s.DeviceActivityChanged("A")
+		h.flush()
+		h.wantCalls(
+			startCall(0, "A", "1 working"),
+			endCall(time.Minute, "1 working"),
+			startCall(2*time.Minute, "A", "1 working"),
+		)
+		h.wantStored("A")
+	})
+
+	t.Run("inactivity end retries cleanly after 429 without spinning", func(t *testing.T) {
+		h := newPanelHarness(t, panelRecord{}, iphone("A"))
+		h.set("a1", "working")
+		h.runUntil(4*time.Hour - time.Minute)
+		h.setChannelErr(&apnsError{Status: 429, Reason: "TooManyRequests"})
+		h.runUntil(4*time.Hour + 30*time.Second)
+		h.wantStartsAndEnds(
+			startCall(0, "A", "1 working"),
+			endCall(4*time.Hour, "1 working"),
+		)
+		h.wantStored("A")
+
+		h.setChannelErr(nil)
+		h.runUntil(4*time.Hour + 2*time.Minute)
+		h.wantStartsAndEnds(
+			startCall(0, "A", "1 working"),
+			endCall(4*time.Hour, "1 working"),
+			endCall(4*time.Hour+time.Minute, "1 working"),
+		)
+		h.wantStored()
 	})
 }

@@ -81,6 +81,10 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	d, _ := DeviceFrom(ctx)
+	if err := s.store.RecordActivity(d.ID); err != nil {
+		slog.Warn("action activity save failed", "device", d.ID, "err", err)
+	}
+	s.hub.noteDeviceActivity(d.ID)
 	if _, err := s.hub.runAction(ctx, d.ID, "http", agent, kind, msg); err != nil {
 		writeActionError(w, err)
 		return

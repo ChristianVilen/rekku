@@ -472,6 +472,9 @@ func TestFailedSaveChangesNothing(t *testing.T) {
 		{"SetLiveActivityConfig", func(s *Store, id string) error {
 			return s.SetLiveActivityConfig(id, "bb22", true, true)
 		}},
+		{"SetAppClosed", func(s *Store, id string) error {
+			return s.SetAppClosed(id, true)
+		}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -727,5 +730,161 @@ func TestDevicesFileKeysStayTheSame(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("saved file differs:\n%s\nwant:\n%s", saved, original)
+	}
+}
+
+func TestSetAppClosed(t *testing.T) {
+	s, clock, path := newStore(t)
+	d, _ := pairDevice(t, s, "phone")
+
+	if err := s.SetAppClosed("d-000000", true); !errors.Is(err, ErrNoDevice) {
+		t.Fatalf("unknown device: err = %v, want ErrNoDevice", err)
+	}
+
+	clock.advance(10 * time.Second)
+	if err := s.SetAppClosed(d.ID, true); err != nil {
+		t.Fatalf("SetAppClosed(true): %v", err)
+	}
+	reopened := openStore(t, path, clock).Devices()[0]
+	if !reopened.AppClosed {
+		t.Fatalf("reopened AppClosed = false, want true")
+	}
+	if !reopened.LastSeen.IsZero() {
+		t.Fatalf("reopened LastSeen = %v, want zero", reopened.LastSeen)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"appClosed": true`) {
+		t.Fatalf("devices.json missing appClosed:\n%s", data)
+	}
+
+	clock.advance(10 * time.Second)
+	if err := s.SetAppClosed(d.ID, false); err != nil {
+		t.Fatalf("SetAppClosed(false): %v", err)
+	}
+	reopened = openStore(t, path, clock).Devices()[0]
+	if reopened.AppClosed {
+		t.Fatalf("reopened AppClosed = true, want false")
+	}
+	if !reopened.LastSeen.Equal(clock.now()) {
+		t.Fatalf("reopened LastSeen = %v, want %v", reopened.LastSeen, clock.now())
+	}
+
+	data, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"appClosed"`) {
+		t.Fatalf("devices.json should omit false appClosed:\n%s", data)
+	}
+}
+
+func TestRecordActivity(t *testing.T) {
+	s, clock, path := newStore(t)
+	start := clock.now()
+	d, _ := pairDevice(t, s, "phone")
+
+	if err := s.RecordActivity("d-000000"); !errors.Is(err, ErrNoDevice) {
+		t.Fatalf("unknown device: err = %v, want ErrNoDevice", err)
+	}
+
+	// First activity saves because savedLastSeen is zero.
+	clock.t = start.Add(10 * time.Second)
+	if err := s.RecordActivity(d.ID); err != nil {
+		t.Fatalf("RecordActivity: %v", err)
+	}
+	if got := openStore(t, path, clock).Devices()[0].LastSeen; !got.Equal(clock.now()) {
+		t.Fatalf("saved LastSeen = %v, want %v", got, clock.now())
+	}
+
+	// Within lastSeenSaveInterval while already open: updates memory, throttles disk save.
+	clock.t = start.Add(30 * time.Second)
+	if err := s.RecordActivity(d.ID); err != nil {
+		t.Fatalf("RecordActivity: %v", err)
+	}
+	if got := s.Devices()[0].LastSeen; !got.Equal(start.Add(30 * time.Second)) {
+		t.Fatalf("in-memory LastSeen = %v, want %v", got, start.Add(30*time.Second))
+	}
+	if got := openStore(t, path, clock).Devices()[0].LastSeen; !got.Equal(start.Add(10 * time.Second)) {
+		t.Fatalf("saved LastSeen = %v, want %v (throttled)", got, start.Add(10*time.Second))
+	}
+
+	// Closing saves immediately; reopening via RecordActivity within 1m also saves immediately.
+	clock.t = start.Add(40 * time.Second)
+	if err := s.SetAppClosed(d.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	clock.t = start.Add(50 * time.Second)
+	if err := s.RecordActivity(d.ID); err != nil {
+		t.Fatalf("RecordActivity after close: %v", err)
+	}
+	reopened := openStore(t, path, clock).Devices()[0]
+	if reopened.AppClosed {
+		t.Fatalf("saved AppClosed = true, want false")
+	}
+	if !reopened.LastSeen.Equal(start.Add(50 * time.Second)) {
+		t.Fatalf("saved LastSeen = %v, want %v", reopened.LastSeen, start.Add(50*time.Second))
+	}
+
+	// Past lastSeenSaveInterval saves again.
+	clock.t = start.Add(110 * time.Second)
+	if err := s.RecordActivity(d.ID); err != nil {
+		t.Fatalf("RecordActivity after interval: %v", err)
+	}
+	if got := openStore(t, path, clock).Devices()[0].LastSeen; !got.Equal(start.Add(110 * time.Second)) {
+		t.Fatalf("saved LastSeen = %v, want %v", got, start.Add(110*time.Second))
+	}
+}
+
+func TestTouchLastSeen(t *testing.T) {
+	s, clock, path := newStore(t)
+	start := clock.now()
+	d, _ := pairDevice(t, s, "phone")
+
+	// Unknown device does not panic.
+	s.TouchLastSeen("d-000000")
+
+	clock.t = start.Add(10 * time.Second)
+	s.TouchLastSeen(d.ID)
+	if got := openStore(t, path, clock).Devices()[0].LastSeen; !got.Equal(start.Add(10 * time.Second)) {
+		t.Fatalf("saved LastSeen = %v, want %v", got, start.Add(10*time.Second))
+	}
+
+	// Throttled within lastSeenSaveInterval.
+	clock.t = start.Add(40 * time.Second)
+	s.TouchLastSeen(d.ID)
+	if got := s.Devices()[0].LastSeen; !got.Equal(start.Add(40 * time.Second)) {
+		t.Fatalf("in-memory LastSeen = %v, want %v", got, start.Add(40*time.Second))
+	}
+	if got := openStore(t, path, clock).Devices()[0].LastSeen; !got.Equal(start.Add(10 * time.Second)) {
+		t.Fatalf("saved LastSeen = %v, want %v (throttled)", got, start.Add(10*time.Second))
+	}
+
+	// Saved once interval passes.
+	clock.t = start.Add(70 * time.Second)
+	s.TouchLastSeen(d.ID)
+	if got := openStore(t, path, clock).Devices()[0].LastSeen; !got.Equal(start.Add(70 * time.Second)) {
+		t.Fatalf("saved LastSeen = %v, want %v", got, start.Add(70*time.Second))
+	}
+
+	// When AppClosed is true, TouchLastSeen does not clear it and does not move LastSeen.
+	if err := s.SetAppClosed(d.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	clock.t = start.Add(5 * time.Minute)
+	s.TouchLastSeen(d.ID)
+	got := s.Devices()[0]
+	if !got.AppClosed {
+		t.Fatalf("AppClosed = false, want true")
+	}
+	if !got.LastSeen.Equal(start.Add(70 * time.Second)) {
+		t.Fatalf("LastSeen = %v, want %v (unchanged while closed)", got.LastSeen, start.Add(70*time.Second))
+	}
+	reopened := openStore(t, path, clock).Devices()[0]
+	if !reopened.AppClosed || !reopened.LastSeen.Equal(start.Add(70*time.Second)) {
+		t.Fatalf("reopened = %+v, want AppClosed=true LastSeen=%v", reopened, start.Add(70*time.Second))
 	}
 }

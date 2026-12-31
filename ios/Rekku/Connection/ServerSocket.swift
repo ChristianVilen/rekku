@@ -224,6 +224,20 @@ final class ServerSocket {
     Task.immediate { try await acknowledgement(of: makeMessage) }
   }
 
+  /// Sends a message during app termination without waiting on the main actor. Returns `false`
+  /// without calling `completion` if the socket is closed or encoding fails.
+  func sendAndFlush(
+    _ makeMessage: (_ id: Int) -> ClientMessage,
+    completion: @escaping @Sendable () -> Void
+  ) -> Bool {
+    guard isOpen else { return false }
+    let id = nextRequestID
+    nextRequestID += 1
+    guard let text = try? Self.encode(makeMessage(id)) else { return false }
+    transport.sendAndFlush(text, completion: completion)
+    return true
+  }
+
   /// Saves a draft or an edit of a queued prompt. Returns the new revision.
   func saveDraft(_ makeMessage: (_ id: Int) -> ClientMessage) async throws -> Int? {
     try await acknowledgement(of: makeMessage).rev

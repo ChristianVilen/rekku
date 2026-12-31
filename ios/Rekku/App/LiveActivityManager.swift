@@ -170,6 +170,18 @@ final class LiveActivityManager {
     Task { await AgentPanels.endAll() }
   }
 
+  /// Starts ending any shown Live Activities off the main actor for app termination,
+  /// calling `completion` once finished. Returns `false` without calling `completion` if
+  /// Live Activities are not supported or not persistent.
+  func endPanelsOnTerminate(completion: @escaping @Sendable () -> Void) -> Bool {
+    guard case .persistent = backing, isSupported else { return false }
+    Task.detached {
+      await AgentPanels.endAll()
+      completion()
+    }
+    return true
+  }
+
   private func didReceiveToken(_ data: Data) {
     let hex = data.hexString
     guard hex != token else { return }

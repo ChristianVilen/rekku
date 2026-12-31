@@ -61,6 +61,7 @@ final class AppModel {
   private static let backgroundGraceDuration: Duration = .seconds(15)
   private static let signInCancelGraceDuration: Duration = .seconds(3)
   private static let signOffLimit: Duration = .seconds(3)
+  private static let terminateFlushLimit: DispatchTimeInterval = .milliseconds(1500)
 
   init(
     hosts: HostStore,
@@ -520,6 +521,28 @@ final class AppModel {
       return
     }
     beginBackgroundGrace()
+  }
+
+  func applicationWillTerminate() {
+    isActive = false
+    drafts?.saveNow()
+    let group = DispatchGroup()
+    let activeConnection: ServerConnection? =
+      connection?.state == .connected
+      ? connection
+      : (secondaryConnection?.state == .connected ? secondaryConnection : nil)
+    if let activeConnection {
+      group.enter()
+      if !activeConnection.sendAppClosedOnTerminate(completion: { group.leave() }) {
+        group.leave()
+      }
+    }
+    group.enter()
+    if !liveActivity.endPanelsOnTerminate(completion: { group.leave() }) {
+      group.leave()
+    }
+    _ = group.wait(timeout: .now() + Self.terminateFlushLimit)
+    endBackgroundGrace()
   }
 
   private func disconnectAll() {

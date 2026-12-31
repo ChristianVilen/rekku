@@ -70,6 +70,7 @@ var fixtureCases = map[string]func(data []byte) ([]byte, error){
 	"push_config":                   roundTripClient,
 	"push_config_no_token":          roundTripClient,
 	"app_state":                     roundTripClient,
+	"app_state_closed":              roundTripClient,
 	"live_activity_config":          roundTripClient,
 	"live_activity_config_no_token": roundTripClient,
 	"open_preview":                  roundTripClient,

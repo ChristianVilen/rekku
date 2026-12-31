@@ -158,7 +158,8 @@ type PanelScheduler struct {
 	// turnedOff has the devices that turned Live Activities off while a push
 	// was on its way. A start that ends then shows no panel, also if the
 	// device turned them on again in the meantime.
-	turnedOff map[string]bool
+	turnedOff     map[string]bool
+	activeDevices map[string]bool // devices with Rekku on screen
 }
 
 // NewPanelScheduler returns a scheduler that sends with client to the
@@ -187,11 +188,12 @@ func newPanelScheduler(deps panelDeps) *PanelScheduler {
 		slog.Info("the panel from before the restart runs on", "started", rec.Running.Started, "devices", len(rec.Running.Devices))
 	}
 	return &PanelScheduler{
-		panelDeps: deps,
-		rec:       rec,
-		pacer:     panelPacer{},
-		tried:     map[string]panelTry{},
-		turnedOff: map[string]bool{},
+		panelDeps:     deps,
+		rec:           rec,
+		pacer:         panelPacer{},
+		tried:         map[string]panelTry{},
+		turnedOff:     map[string]bool{},
+		activeDevices: map[string]bool{},
 	}
 }
 
@@ -344,6 +346,61 @@ func (s *PanelScheduler) DeviceRemoved(deviceID string) {
 	}
 }
 
+func (s *PanelScheduler) SetDeviceActive(deviceID string, active bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if active {
+		s.activeDevices[deviceID] = true
+	} else {
+		delete(s.activeDevices, deviceID)
+	}
+	s.wakeLocked(s.now())
+}
+
+func (s *PanelScheduler) DeviceClosed(deviceID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	delete(s.activeDevices, deviceID)
+	s.wakeLocked(s.now())
+}
+
+func (s *PanelScheduler) DeviceDisconnected(deviceID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	delete(s.activeDevices, deviceID)
+	s.wakeLocked(s.now())
+}
+
+func (s *PanelScheduler) DeviceActivityChanged(deviceID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.wakeLocked(s.now())
+}
+
 // Close stops the timer. An action that is on its way sends all its pushes, but
 // no other action follows. Close does not end the panel.
 func (s *PanelScheduler) Close() {
@@ -392,7 +449,7 @@ func (s *PanelScheduler) run() {
 		s.sendLocked(act)
 	}
 	s.sending = false
-	s.armLocked(s.nextDeadlineLocked(s.devices()))
+	s.armLocked(s.nextDeadlineLocked(s.now(), s.devices()))
 }
 
 // sendLocked makes the pushes of act without the lock, and then takes the
@@ -472,7 +529,7 @@ func (s *PanelScheduler) nextLocked(now time.Time, devices []pair.Device) (panel
 		// The ends come first, so that a start never goes to a channel that
 		// an end then clears.
 		final := !now.Before(s.endAtLocked()) && !(paused && s.active)
-		ends := s.channelsToEndLocked(devices)
+		ends := s.channelsToEndLocked(now, devices)
 		if final {
 			ends = s.shownChannelsLocked()
 		}
@@ -536,13 +593,19 @@ func (s *PanelScheduler) shownChannelsLocked() []panelChannel {
 	return s.channelsLocked(maps.Values(s.rec.Running.Devices))
 }
 
+func (s *PanelScheduler) deviceReachableLocked(d pair.Device, now time.Time) bool {
+	return s.activeDevices[d.ID] || deviceEligibleForPush(d, now)
+}
+
 // channelsToEndLocked returns the channels with a panel that must end before
-// the panel ends: the panel of a device that is no longer paired. The other
-// panels on such a channel end too, and get a new start.
-func (s *PanelScheduler) channelsToEndLocked(devices []pair.Device) []panelChannel {
+// the panel ends: the panel of a device that is no longer paired, closed, or
+// past the inactivity timeout. The other panels on such a channel end too, and
+// get a new start.
+func (s *PanelScheduler) channelsToEndLocked(now time.Time, devices []pair.Device) []panelChannel {
 	var envs []string
 	for id, env := range s.rec.Running.Devices {
-		if !slices.ContainsFunc(devices, func(d pair.Device) bool { return d.ID == id }) {
+		i := slices.IndexFunc(devices, func(d pair.Device) bool { return d.ID == id })
+		if i < 0 || !s.deviceReachableLocked(devices[i], now) {
 			envs = append(envs, env)
 		}
 	}
@@ -561,7 +624,7 @@ func (s *PanelScheduler) channelsLocked(envs iter.Seq[string]) []panelChannel {
 
 // nextDeadlineLocked returns when a push can fall due without a new event,
 // or zero if none can.
-func (s *PanelScheduler) nextDeadlineLocked(devices []pair.Device) time.Time {
+func (s *PanelScheduler) nextDeadlineLocked(now time.Time, devices []pair.Device) time.Time {
 	if s.closed || !s.seeded {
 		return time.Time{}
 	}
@@ -577,8 +640,23 @@ func (s *PanelScheduler) nextDeadlineLocked(devices []pair.Device) time.Time {
 			add(later(s.endAtLocked(), s.pacer.waitingFloor(s.shownChannelsLocked())))
 		}
 		// An end that failed or is rate-limited is tried again after the wait.
-		if ends := s.channelsToEndLocked(devices); len(ends) > 0 {
+		if ends := s.channelsToEndLocked(now, devices); len(ends) > 0 {
 			add(s.pacer.waitingFloor(ends))
+		}
+		for id := range s.rec.Running.Devices {
+			if s.activeDevices[id] {
+				continue
+			}
+			i := slices.IndexFunc(devices, func(d pair.Device) bool { return d.ID == id })
+			if i < 0 {
+				continue
+			}
+			d := devices[i]
+			if !d.AppClosed && !d.LastSeen.IsZero() {
+				if expireAt := d.LastSeen.Add(deviceInactivityTimeout); now.Before(expireAt) {
+					add(expireAt)
+				}
+			}
 		}
 	}
 	if paused {
@@ -594,7 +672,7 @@ func (s *PanelScheduler) nextDeadlineLocked(devices []pair.Device) time.Time {
 		// No heartbeat runs while no device shows the panel, so a failed
 		// start is tried again after the same time.
 		for _, d := range devices {
-			if t, ok := s.tried[d.ID]; ok && canShowPanel(d) && t.token == d.LiveActivity.Token {
+			if t, ok := s.tried[d.ID]; ok && canShowPanel(d) && s.deviceReachableLocked(d, now) && t.token == d.LiveActivity.Token {
 				add(t.at.Add(panelHeartbeat))
 			}
 		}
@@ -624,7 +702,7 @@ func (s *PanelScheduler) endAtLocked() time.Time {
 func (s *PanelScheduler) startTargetsLocked(now time.Time, devices []pair.Device) []pair.Device {
 	var out []pair.Device
 	for _, d := range devices {
-		if !canShowPanel(d) || s.hasPanelLocked(d.ID) {
+		if !canShowPanel(d) || !s.deviceReachableLocked(d, now) || s.hasPanelLocked(d.ID) {
 			continue
 		}
 		if t, ok := s.tried[d.ID]; ok && t.token == d.LiveActivity.Token && now.Before(t.at.Add(panelRetryDelay)) {

@@ -559,10 +559,13 @@ public struct AppState: Codable, Equatable, Sendable {
   public var id: Int
   /// `true` while the app is active on the screen. `false` after it leaves the screen, also during the background grace period.
   public var active: Bool
+  /// `true` when the user closed the app while it was running.
+  @OmittedWhenFalse public var closed: Bool
 
-  public init(id: Int, active: Bool) {
+  public init(id: Int, active: Bool, closed: Bool = false) {
     self.id = id
     self.active = active
+    self.closed = closed
   }
 }
 

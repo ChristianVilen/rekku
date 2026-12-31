@@ -20,15 +20,26 @@ import (
 )
 
 type spyNotifier struct {
-	mu          sync.Mutex
-	resetAgents []string // "<agent> <answered request>"
-	resetRuns   []string
+	mu            sync.Mutex
+	resetAgents   []string // "<agent> <answered request>"
+	resetRuns     []string
+	closedDevices []string
+	activeCalls   []string
 }
 
-func (n *spyNotifier) SetDeviceActive(string, bool)               {}
+func (n *spyNotifier) SetDeviceActive(id string, active bool) {
+	n.mu.Lock()
+	n.activeCalls = append(n.activeCalls, fmt.Sprintf("%s=%v", id, active))
+	n.mu.Unlock()
+}
 func (n *spyNotifier) HandleAgents([]protocol.Agent)              {}
 func (n *spyNotifier) HandleAutomations([]protocol.AutomationRun) {}
 func (n *spyNotifier) DeviceDisconnected(string)                  {}
+func (n *spyNotifier) DeviceClosed(id string) {
+	n.mu.Lock()
+	n.closedDevices = append(n.closedDevices, id)
+	n.mu.Unlock()
+}
 func (n *spyNotifier) ResetAgent(id, request string) {
 	n.mu.Lock()
 	n.resetAgents = append(n.resetAgents, id+" "+request)
@@ -558,5 +569,29 @@ func TestWriteActionError(t *testing.T) {
 				t.Errorf("answer = %d %+v, want %d %s %q", res.StatusCode, got, tt.wantCode, tt.wantErr, tt.wantMsg)
 			}
 		})
+	}
+}
+
+func TestActionRecordsDeviceActivity(t *testing.T) {
+	s := newActionServer(t, func(context.Context, protocol.ClientMessage) (protocol.OK, error) {
+		return protocol.OK{}, nil
+	})
+	d := s.store.Devices()[0]
+	if err := s.store.SetAppClosed(d.ID, true); err != nil {
+		t.Fatal(err)
+	}
+
+	body := []byte(`{"type":"approve","action":"01REKKVTEST000000000000101","agent":"a1","request":"1:req-1"}`)
+	res, respBody := s.post("application/json", body)
+	if res.StatusCode != http.StatusNoContent || len(respBody) != 0 {
+		t.Fatalf("status = %d, body = %q; want 204 empty", res.StatusCode, respBody)
+	}
+
+	got := s.store.Devices()[0]
+	if got.AppClosed {
+		t.Errorf("AppClosed = true after POST /v1/action, want false")
+	}
+	if got.LastSeen.IsZero() {
+		t.Errorf("LastSeen is zero after POST /v1/action")
 	}
 }

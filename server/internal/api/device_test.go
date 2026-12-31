@@ -21,6 +21,7 @@ type deviceServer struct {
 	*testing.T
 	url   string
 	token string
+	store *pair.Store
 }
 
 func newDeviceServer(t *testing.T, hub *Hub) *deviceServer {
@@ -38,7 +39,7 @@ func newDeviceServer(t *testing.T, hub *Hub) *deviceServer {
 	// logRequests wraps the writer, as on the real server.
 	srv := httptest.NewServer(s.logRequests(slog.LevelInfo, s.requireDevice(s.deviceRoutes())))
 	t.Cleanup(srv.Close)
-	return &deviceServer{t, srv.URL, token}
+	return &deviceServer{T: t, url: srv.URL, token: token, store: store}
 }
 
 func (s *deviceServer) do(method, path, contentType string, body []byte) (*http.Response, []byte) {

@@ -266,6 +266,7 @@ final class PushManager {
 /// `LiveServices`.
 @MainActor
 final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+  var onTerminate: (() -> Void)?
   private weak var push: PushManager?
   private var pendingTokenData: Data?
   private var pendingLink: PanelLink?
@@ -310,6 +311,10 @@ final class RekkuAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificatio
     logger.error(
       "Could not register for remote notifications: \(error.localizedDescription, privacy: .public)"
     )
+  }
+
+  func applicationWillTerminate(_ application: UIApplication) {
+    onTerminate?()
   }
 
   nonisolated func userNotificationCenter(

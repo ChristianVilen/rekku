@@ -21,6 +21,7 @@ struct RekkuApp: App {
     }
     .onChange(of: scenePhase, initial: true) { _, phase in
       appDelegate.attach(model.push)
+      appDelegate.onTerminate = { model.applicationWillTerminate() }
       switch phase {
       case .active: model.sceneBecameActive()
       case .background: model.sceneEnteredBackground()

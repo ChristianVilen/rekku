@@ -458,3 +458,76 @@ func TestHubGivesNewConnectionLatestAgents(t *testing.T) {
 		time.Sleep(time.Minute)
 	})
 }
+
+func TestAppStateClosedAndActive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, d, ws := newPipePhone(t)
+		spy := &spyNotifier{}
+		s.hub.mu.Lock()
+		s.hub.notifier = spy
+		s.hub.mu.Unlock()
+
+		send := func(msg string) {
+			t.Helper()
+			if err := ws.Write(t.Context(), websocket.MessageText, []byte(msg)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := ws.Read(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		send(`{"type":"appState","id":1,"active":false,"closed":true}`)
+		if got := s.store.Devices()[0]; !got.AppClosed {
+			t.Fatalf("after closed appState: AppClosed = false, want true")
+		}
+		spy.mu.Lock()
+		closed := slices.Clone(spy.closedDevices)
+		spy.mu.Unlock()
+		if !slices.Equal(closed, []string{d.ID}) {
+			t.Fatalf("DeviceClosed calls = %v, want [%s]", closed, d.ID)
+		}
+
+		// Background appState without closed does not clear AppClosed.
+		send(`{"type":"appState","id":2,"active":false}`)
+		if got := s.store.Devices()[0]; !got.AppClosed {
+			t.Fatalf("after background appState: AppClosed = false, want true")
+		}
+
+		// Active appState clears AppClosed and notifies active.
+		send(`{"type":"appState","id":3,"active":true}`)
+		if got := s.store.Devices()[0]; got.AppClosed {
+			t.Fatalf("after active appState: AppClosed = true, want false")
+		}
+		spy.mu.Lock()
+		activeCalls := slices.Clone(spy.activeCalls)
+		spy.mu.Unlock()
+		if !slices.Equal(activeCalls, []string{d.ID + "=false", d.ID + "=true"}) {
+			t.Fatalf("SetDeviceActive calls = %v, want [%s=false %s=true]", activeCalls, d.ID, d.ID)
+		}
+	})
+}
+
+func TestHubRemoveTouchesLastSeen(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	store, err := pair.Open(filepath.Join(t.TempDir(), "devices.json"), func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _ := store.NewCode()
+	d, _, err := store.Redeem(code, "phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := connectedHub()
+	c := &conn{device: d.ID, store: store, queue: newWriteQueue(8, 8)}
+	h.add(c)
+
+	now = now.Add(5 * time.Minute)
+	if !h.remove(c) {
+		t.Fatal("remove = false, want true")
+	}
+	if got := store.Devices()[0].LastSeen; !got.Equal(now) {
+		t.Fatalf("LastSeen after remove = %v, want %v", got, now)
+	}
+}

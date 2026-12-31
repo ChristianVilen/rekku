@@ -452,6 +452,14 @@ final class ServerConnection {
     startRequest { .appState(AppState(id: $0, active: active)) }
   }
 
+  /// Sends `appState(active: false, closed: true)` during app termination without waiting on
+  /// the main actor. Returns `false` without calling `completion` if not connected.
+  func sendAppClosedOnTerminate(completion: @escaping @Sendable () -> Void) -> Bool {
+    guard state == .connected, let socket else { return false }
+    return socket.sendAndFlush(
+      { .appState(AppState(id: $0, active: false, closed: true)) }, completion: completion)
+  }
+
   @discardableResult
   func sendLiveActivityConfig(
     token: String?, sandbox: Bool, enabled: Bool, panelShown: Bool

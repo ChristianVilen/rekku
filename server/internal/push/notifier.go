@@ -23,7 +23,14 @@ const (
 	waitingCooldown  = 60 * time.Second
 	doneCooldown     = 3 * time.Minute
 	maxPushTextRunes = 200
+	// Devices inactive in the background for this long receive no pushes or
+	// Live Activities until the owner opens the app or acts on a notification.
+	deviceInactivityTimeout = 4 * time.Hour
 )
+
+func deviceEligibleForPush(d pair.Device, now time.Time) bool {
+	return !d.AppClosed && !d.LastSeen.IsZero() && now.Before(d.LastSeen.Add(deviceInactivityTimeout))
+}
 
 type stopper interface{ Stop() bool }
 
@@ -148,6 +155,23 @@ func (n *Notifier) DeviceDisconnected(deviceID string) {
 	for _, p := range n.pushes {
 		if c := p.copies[deviceID]; c != nil && c.state == copyHeld {
 			n.tryLaterLocked(c, reconnectWait)
+		}
+	}
+}
+
+// DeviceClosed forgets active state and cancels any held, retrying, or missed
+// push copies for the device because the owner closed the app.
+func (n *Notifier) DeviceClosed(deviceID string) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.active, deviceID)
+	for _, p := range n.pushes {
+		if c := p.copies[deviceID]; c != nil {
+			c.stopTimer()
+			delete(p.copies, deviceID)
 		}
 	}
 }

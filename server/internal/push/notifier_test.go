@@ -120,7 +120,7 @@ func newHarness(t *testing.T, devices ...pair.Device) *harness {
 
 // phone returns a paired device with a token that gets every push.
 func phone(id string) pair.Device {
-	return pair.Device{ID: id, APNs: pair.PushToken{Token: "token-" + id}, NotifyAlways: true, NotifyDone: true}
+	return pair.Device{ID: id, LastSeen: testStart, APNs: pair.PushToken{Token: "token-" + id}, NotifyAlways: true, NotifyDone: true}
 }
 
 func atMacPhone(id string) pair.Device {
@@ -2150,4 +2150,159 @@ func TestHandleAutomationsIsolatedFromAgents(t *testing.T) {
 	h.n.HandleAutomations(nil)
 	h.runUntil(time.Minute)
 	h.wantSent(sentPush{at: 5 * time.Second, device: "A", agent: "agent-1", kind: "waiting"})
+}
+
+func TestDeviceInactivityTimeout(t *testing.T) {
+	t.Run("waiting and done pushes blocked at 4h even with NotifyAlways", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.set("a1", "working", "a2", "working")
+		h.runUntil(4*time.Hour - 5*time.Second)
+		h.set("a1", "waiting", "a2", "done")
+		h.runUntil(5 * time.Hour)
+		h.wantSent()
+	})
+
+	t.Run("push sent just before 4h", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.set("a1", "working")
+		h.runUntil(4*time.Hour - 6*time.Second)
+		h.set("a1", "waiting")
+		h.runUntil(5 * time.Hour)
+		h.wantSent(sentPush{at: 4*time.Hour - time.Second, device: "A", agent: "a1", kind: "waiting"})
+	})
+
+	t.Run("zero LastSeen blocks pushes", func(t *testing.T) {
+		d := phone("A")
+		d.LastSeen = time.Time{}
+		h := newHarness(t, d)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(time.Minute)
+		h.wantSent()
+	})
+
+	t.Run("missed push drops once 4h passes", func(t *testing.T) {
+		h := newHarness(t, atMacPhone("A"))
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(4*time.Hour + time.Minute)
+		h.away = true
+		h.runUntil(5 * time.Hour)
+		h.wantSent()
+	})
+
+	t.Run("active on screen past 4h holds push and delivers after LastSeen refresh on disconnect", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.runUntil(5 * time.Hour)
+		h.set("a1", "waiting")
+		h.runUntil(5*time.Hour + 30*time.Second)
+		h.wantSent()
+
+		h.devices[0].LastSeen = h.clock.Now()
+		h.disconnect("A")
+		h.wantSent(sentPush{at: 5*time.Hour + 38*time.Second, device: "A", agent: "a1", kind: "waiting"})
+	})
+
+	t.Run("reopening resumes pushes", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.set("a1", "working")
+		h.runUntil(4 * time.Hour)
+		h.set("a1", "waiting")
+		h.runUntil(4*time.Hour + time.Minute)
+		h.wantSent()
+
+		h.devices[0].LastSeen = h.clock.Now()
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(4*time.Hour + 2*time.Minute)
+		h.wantSent(sentPush{at: 4*time.Hour + time.Minute + 5*time.Second, device: "A", agent: "a1", kind: "waiting"})
+	})
+}
+
+func TestDeviceAppClosed(t *testing.T) {
+	t.Run("AppClosed blocks waiting and done pushes even with NotifyAlways", func(t *testing.T) {
+		d := phone("A")
+		d.AppClosed = true
+		h := newHarness(t, d)
+		h.set("a1", "working", "a2", "working")
+		h.set("a1", "waiting", "a2", "done")
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+
+	t.Run("DeviceClosed cancels held copy so disconnect sends nothing", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(30 * time.Second)
+		h.wantSent()
+
+		h.devices[0].AppClosed = true
+		h.n.DeviceClosed("A")
+		h.disconnect("A")
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+
+	t.Run("DeviceClosed cancels retrying copy", func(t *testing.T) {
+		h := newHarness(t, phone("A"))
+		h.sendErr["A"] = errNetwork
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Second)
+		h.wantFailed(sentPush{at: 5 * time.Second, device: "A", agent: "a1", kind: "waiting"})
+
+		h.devices[0].AppClosed = true
+		h.n.DeviceClosed("A")
+		h.sendErr["A"] = nil
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+
+	t.Run("DeviceClosed cancels missed copy", func(t *testing.T) {
+		h := newHarness(t, atMacPhone("A"))
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(10 * time.Second)
+
+		h.devices[0].AppClosed = true
+		h.n.DeviceClosed("A")
+		h.away = true
+		h.runUntil(time.Hour)
+		h.wantSent()
+	})
+
+	t.Run("DeviceClosed on active device unblocks missed push for other device", func(t *testing.T) {
+		h := newHarness(t, phone("A"), phone("B"))
+		h.n.SetDeviceActive("A", true)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(40 * time.Second)
+		h.wantSent()
+
+		h.devices[0].AppClosed = true
+		h.n.DeviceClosed("A")
+		h.runUntil(2 * time.Minute)
+		h.wantSent(sentPush{at: 65 * time.Second, device: "B", agent: "a1", kind: "waiting"})
+	})
+
+	t.Run("clearing AppClosed resumes pushes", func(t *testing.T) {
+		d := phone("A")
+		d.AppClosed = true
+		h := newHarness(t, d)
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(time.Minute)
+		h.wantSent()
+
+		h.devices[0].AppClosed = false
+		h.devices[0].LastSeen = h.clock.Now()
+		h.set("a1", "working")
+		h.set("a1", "waiting")
+		h.runUntil(2 * time.Minute)
+		h.wantSent(sentPush{at: time.Minute + 5*time.Second, device: "A", agent: "a1", kind: "waiting"})
+	})
 }

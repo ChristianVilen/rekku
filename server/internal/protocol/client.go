@@ -278,6 +278,7 @@ type PushConfig struct {
 type AppState struct {
 	ID     int64 `json:"id"`
 	Active bool  `json:"active"`
+	Closed bool  `json:"closed,omitempty"`
 }
 
 type LiveActivityConfig struct {

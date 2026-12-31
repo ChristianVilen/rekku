@@ -171,7 +171,7 @@ func (n *Notifier) fire(p *push) {
 	wasActive := maps.Clone(n.active)
 	n.mu.Unlock()
 
-	devices := n.pushDevices()
+	devices := n.pushDevices(wasActive)
 	var targets []pair.Device
 	if len(wasActive) == 0 {
 		targets = n.wantPush(devices, p.kind)
@@ -280,7 +280,7 @@ func (n *Notifier) checkMissed() {
 	}
 	n.mu.Unlock()
 
-	devices := slices.DeleteFunc(n.pushDevices(), func(d pair.Device) bool { return !missing[d.ID] })
+	devices := slices.DeleteFunc(n.pushDevices(nil), func(d pair.Device) bool { return !missing[d.ID] })
 	targets := n.wantPush(devices, pushWaiting)
 
 	n.mu.Lock()
@@ -351,8 +351,11 @@ func (n *Notifier) fetchDetails(targets map[string]pushTarget) map[string]detail
 }
 
 // pushDevices returns the paired devices that can get a push.
-func (n *Notifier) pushDevices() []pair.Device {
-	return slices.DeleteFunc(n.devices(), func(d pair.Device) bool { return d.APNs.Token == "" })
+func (n *Notifier) pushDevices(active map[string]bool) []pair.Device {
+	now := n.now()
+	return slices.DeleteFunc(n.devices(), func(d pair.Device) bool {
+		return d.APNs.Token == "" || (!active[d.ID] && !deviceEligibleForPush(d, now))
+	})
 }
 
 func hasDevice(devices []pair.Device, id string) bool {
@@ -397,7 +400,7 @@ func (n *Notifier) try(c *deviceCopy) {
 	target := p.target
 	n.mu.Unlock()
 
-	device := slices.DeleteFunc(n.pushDevices(), func(d pair.Device) bool { return d.ID != c.device })
+	device := slices.DeleteFunc(n.pushDevices(nil), func(d pair.Device) bool { return d.ID != c.device })
 	targets := n.wantPush(device, p.kind)
 	var fetched detailFetch
 	if len(targets) > 0 {

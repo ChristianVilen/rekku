@@ -215,7 +215,7 @@ private struct NotificationsSection: View {
       Text("Notifications")
     } footer: {
       Text(
-        "Live Activity shows running agents on the Lock Screen and Dynamic Island. Push notifications are sent when the Mac is locked or idle for 5 minutes, and never while Rekku is open on this device."
+        "Live Activity shows running agents on the Lock Screen and Dynamic Island. Push notifications are sent when the Mac is locked or idle for 5 minutes, and never while Rekku is open on this device. Both pause when you close Rekku or leave it unused for 4 hours."
       )
     }
   }

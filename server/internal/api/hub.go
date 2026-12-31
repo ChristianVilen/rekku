@@ -42,6 +42,7 @@ func (l *busyList) stopTimer() {
 
 type pushNotifier interface {
 	SetDeviceActive(deviceID string, active bool)
+	DeviceClosed(deviceID string)
 	ResetAgent(agentID, requestID string)
 	ResetAutomationRun(runID string)
 	HandleAgents(list []protocol.Agent)
@@ -143,10 +144,30 @@ func (h *Hub) liveActivityConfigChanged(deviceID string, panelShown *bool) {
 func (h *Hub) setDeviceActive(deviceID string, active bool) {
 	h.mu.Lock()
 	notifier := h.notifier
+	panel := h.panel
 	h.mu.Unlock()
 	if notifier != nil {
 		notifier.SetDeviceActive(deviceID, active)
 	}
+	panel.SetDeviceActive(deviceID, active)
+}
+
+func (h *Hub) setDeviceClosed(deviceID string) {
+	h.mu.Lock()
+	notifier := h.notifier
+	panel := h.panel
+	h.mu.Unlock()
+	if notifier != nil {
+		notifier.DeviceClosed(deviceID)
+	}
+	panel.DeviceClosed(deviceID)
+}
+
+func (h *Hub) noteDeviceActivity(deviceID string) {
+	h.mu.Lock()
+	panel := h.panel
+	h.mu.Unlock()
+	panel.DeviceActivityChanged(deviceID)
 }
 
 // noteInteraction cancels the pushes of an agent that are not out yet and
@@ -471,21 +492,34 @@ func (h *Hub) add(c *conn) bool {
 // that it held back. It reports whether c was the last one.
 func (h *Hub) remove(c *conn) bool {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if _, ok := h.conns[c]; !ok {
+		h.mu.Unlock()
 		return false
 	}
 	delete(h.conns, c)
 	h.wg.Done()
 	if h.hasDeviceLocked(c.device) {
+		h.mu.Unlock()
 		return false
 	}
+	closed := h.closed
 	// While the server stops, each app reconnects to the next server, so no
 	// push is due.
-	if !h.closed && h.notifier != nil {
+	if !closed && h.notifier != nil {
 		// Under the lock, so that the appState of a new connection comes
 		// after this.
 		h.notifier.DeviceDisconnected(c.device)
+	}
+	h.mu.Unlock()
+	if !closed {
+		if c.store != nil {
+			c.store.TouchLastSeen(c.device)
+		}
+		h.mu.Lock()
+		if !h.closed && !h.hasDeviceLocked(c.device) {
+			h.panel.DeviceDisconnected(c.device)
+		}
+		h.mu.Unlock()
 	}
 	return true
 }

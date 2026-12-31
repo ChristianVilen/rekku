@@ -150,7 +150,7 @@ func TestImageDownloadRefusals(t *testing.T) {
 		{"symbolic link", link, http.StatusNotFound, protocol.ErrorUnknownImage},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &imageServer{&deviceServer{t, s.url, s.token}, s.data}
+			s := &imageServer{&deviceServer{T: t, url: s.url, token: s.token}, s.data}
 			res, body := s.download(tt.id)
 			s.wantError(res, body, tt.status, tt.code)
 		})

@@ -49,6 +49,18 @@ final class WebSocketTransport: ServerTransport {
     }
   }
 
+  func sendAndFlush(_ text: String, completion: @escaping @Sendable () -> Void) {
+    let finish = OnceCallback(completion)
+    let task = self.task
+    task.send(.string(text)) { error in
+      if error != nil {
+        finish.call()
+        return
+      }
+      task.sendPing { _ in finish.call() }
+    }
+  }
+
   func close() {
     task.cancel(with: .normalClosure, reason: nil)
   }
@@ -84,5 +96,19 @@ private final class PongWaiter: Sendable {
     } else {
       continuation.resume()
     }
+  }
+}
+
+/// Runs a completion closure at most once, because `URLSession` can invoke `sendPing`'s handler
+/// more than once.
+private final class OnceCallback: Sendable {
+  private let body: Mutex<(@Sendable () -> Void)?>
+
+  init(_ body: @escaping @Sendable () -> Void) {
+    self.body = Mutex(body)
+  }
+
+  func call() {
+    body.withLock { $0.take() }?()
   }
 }
