@@ -77,8 +77,8 @@ func (x *index) noteStarts() {
 	}
 }
 
-// noteStart remembers that the action made the agent, if the action is a
-// newAgent message of the phone.
+// noteStart remembers that the action made the agent, if the action is in
+// phoneActions.
 func (x *index) noteStart(action, agent string) {
 	if _, ok := x.phoneActions.get(action); ok && agent != "" {
 		x.startedBy.put(agent, action)

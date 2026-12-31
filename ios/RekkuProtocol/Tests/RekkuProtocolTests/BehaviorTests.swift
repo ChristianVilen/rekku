@@ -187,17 +187,18 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     #expect(snippet.find == request.find)
   }
 
-  @Test func `A server without the list of features has no search`() throws {
-    let old = try JSONDecoder().decode(Welcome.self, from: loadFixture("welcome"))
+  @Test func `A server has only the features in its list`() throws {
+    let decoder = JSONDecoder()
+    let old = try decoder.decode(Welcome.self, from: loadFixture("welcome"))
     #expect(!old.hasSearch)
-    let new = try JSONDecoder().decode(Welcome.self, from: loadFixture("welcome_features"))
-    #expect(new.hasSearch)
-  }
-
-  @Test func `A server without the list of features has no hand over`() throws {
-    let old = try JSONDecoder().decode(Welcome.self, from: loadFixture("welcome"))
     #expect(!old.hasHandOver)
-    let new = try JSONDecoder().decode(Welcome.self, from: loadFixture("welcome_features"))
+    let searching = try decoder.decode(
+      Welcome.self,
+      from: Data(#"{"protocol":2,"server":"0.2.0","hostname":"m","features":["search"]}"#.utf8))
+    #expect(searching.hasSearch)
+    #expect(!searching.hasHandOver)
+    let new = try decoder.decode(Welcome.self, from: loadFixture("welcome_features"))
+    #expect(new.hasSearch)
     #expect(new.hasHandOver)
   }
 

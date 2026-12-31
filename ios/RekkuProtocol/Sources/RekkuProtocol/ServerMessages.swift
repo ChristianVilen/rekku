@@ -22,7 +22,6 @@ public struct Welcome: Codable, Equatable, Sendable {
   /// `restoreChat`, `continueChat`, and the `until` of `loadOlder`.
   public var hasSearch: Bool { features?.contains("search") ?? false }
 
-  /// `true` when the server takes `handOver`.
   public var hasHandOver: Bool { features?.contains("handOver") ?? false }
 
   private enum CodingKeys: String, CodingKey {

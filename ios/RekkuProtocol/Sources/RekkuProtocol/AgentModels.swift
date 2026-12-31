@@ -41,8 +41,8 @@ public struct Agent: Codable, Equatable, Identifiable, Sendable {
   @OmittedWhenFalse public var snoozedUntilWoken: Bool
   /// The dev servers that show a web page, sorted by port. `nil` when there are none.
   public var previews: [DevServer]?
-  /// The action of the `newAgent` message that started the agent. The server forgets it when it
-  /// restarts.
+  /// The action of the `newAgent`, `continueChat`, or `handOver` message that started the agent.
+  /// The server forgets it when it restarts.
   public var startedBy: ActionID?
   public var usageLimit: UsageLimit?
   /// The start of the unsent text of the chat.

@@ -63,8 +63,9 @@ type pending struct {
 	// needsGit means that the project must be a git repository.
 	needsGit bool
 	// archivedToo means that the action can be for an archived agent, which is
-	// not in the agent list. An archive has it for its retry: the agent left
-	// the list if Chasm ran the first try.
+	// not in the agent list. An archive and a handover have it for their retry:
+	// the agent can be archived by then, and Chasm still returns the result of
+	// the first try.
 	archivedToo bool
 	// savesDraft means that the phone needs the new revision. ofEdit means
 	// that the text is an edit of a queued prompt.
@@ -192,14 +193,7 @@ func newPending(msg protocol.ClientMessage) (*pending, error) {
 		p = &pending{id: m.Action, on: onHistory, namesAgent: true}
 		p.past, err = parsePastChat(m.Chat)
 	case protocol.HandOver:
-		harness, harnessErr := harnessOf(m.To)
-		if harnessErr != nil {
-			return nil, harnessErr
-		}
-		p = &pending{id: m.Action, agent: m.Agent, namesAgent: true, payload: action("HandOver", struct {
-			target
-			To string `json:"to"`
-		}{target{m.Agent}, harness})}
+		p, err = pendingHandOver(m)
 	case protocol.Rename:
 		if utf8.RuneCountInString(m.Title) > maxTitle {
 			return nil, badMessage(fmt.Sprintf("The title is longer than %d characters.", maxTitle))
@@ -418,6 +412,17 @@ func pendingNewAgent(m protocol.NewAgent) (*pending, error) {
 	return p, nil
 }
 
+func pendingHandOver(m protocol.HandOver) (*pending, error) {
+	harness, err := harnessOf(m.To)
+	if err != nil {
+		return nil, err
+	}
+	return &pending{id: m.Action, agent: m.Agent, archivedToo: true, namesAgent: true, payload: action("HandOver", struct {
+		target
+		To string `json:"to"`
+	}{target{m.Agent}, harness})}, nil
+}
+
 // harnessOf returns Chasm's name for a kind of agent.
 func harnessOf(kind protocol.AgentKind) (string, error) {
 	for name, k := range harnessKinds {
@@ -543,7 +548,26 @@ func rejection(reason variant) *Error {
 	case "ProfileRequired":
 		message = "This project has no profile yet. Choose one in Chasm on the Mac."
 	case "Busy":
+		var busy struct {
+			Reason variant `json:"reason"`
+		}
+		_ = decode(reason.body, &busy)
 		message = "The agent is busy with a turn, a request, or a prompt. Try again when it is idle."
+		// A prompt can stay in the queue of an idle agent.
+		if busy.Reason.name == "Prompt" {
+			message = "The agent has a prompt that it did not take yet. Send it or remove it, then try again."
+		}
+	case "CannotHandOver":
+		var refusal struct {
+			Reason string `json:"reason"`
+		}
+		_ = decode(reason.body, &refusal)
+		text := "The agent cannot be handed over"
+		if refusal.Reason != "" {
+			text += ": " + refusal.Reason
+		}
+		message = sentence(text)
+		raw = true
 	default:
 		// Many reasons have a text of their own.
 		var body struct {

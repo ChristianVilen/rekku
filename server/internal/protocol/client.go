@@ -348,15 +348,13 @@ type HandOver struct {
 	To     AgentKind `json:"to"`
 }
 
-func (HandOver) messageType() string { return "handOver" }
-func (HandOver) clientMessage()      {}
-
 func (Search) messageType() string       { return "search" }
 func (LoadHistory) messageType() string  { return "loadHistory" }
 func (LoadPrompts) messageType() string  { return "loadPrompts" }
 func (FindMessage) messageType() string  { return "findMessage" }
 func (RestoreChat) messageType() string  { return "restoreChat" }
 func (ContinueChat) messageType() string { return "continueChat" }
+func (HandOver) messageType() string     { return "handOver" }
 
 func (Search) clientMessage()       {}
 func (LoadHistory) clientMessage()  {}
@@ -364,6 +362,7 @@ func (LoadPrompts) clientMessage()  {}
 func (FindMessage) clientMessage()  {}
 func (RestoreChat) clientMessage()  {}
 func (ContinueChat) clientMessage() {}
+func (HandOver) clientMessage()     {}
 
 func (Hello) messageType() string              { return "hello" }
 func (OpenChat) messageType() string           { return "openChat" }

@@ -52,7 +52,8 @@ type Agent struct {
 	SnoozedUntil      *int64         `json:"snoozedUntil,omitempty"`
 	SnoozedUntilWoken bool           `json:"snoozedUntilWoken,omitempty"`
 	Previews          []AgentPreview `json:"previews,omitempty"`
-	// StartedBy is the action ID of the NewAgent message that started the agent.
+	// StartedBy is the action ID of the NewAgent, ContinueChat, or HandOver
+	// message that started the agent.
 	StartedBy  string      `json:"startedBy,omitempty"`
 	UsageLimit *UsageLimit `json:"usageLimit,omitempty"`
 	// Draft is the start of the unsent text of the chat.

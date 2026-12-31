@@ -212,6 +212,7 @@ func TestBadActions(t *testing.T) {
 		protocol.FinishEdit{Action: testAction, Agent: testAgent, Edit: testEdit, Text: "x", Rev: -1},
 		protocol.FinishEdit{Action: testAction, Agent: testAgent, Edit: testEdit, Text: " \n"},
 		protocol.CancelEdit{Action: testAction, Agent: testAgent, Edit: "x"},
+		protocol.HandOver{Action: testAction, Agent: testAgent, To: "codex"},
 		protocol.OpenChat{},
 	} {
 		_, err := newPending(msg)
@@ -267,6 +268,8 @@ func TestRejections(t *testing.T) {
 		`{"RunUnavailable":{}}`:                     {protocol.ErrorRejected, false},
 		`{"BadAttachment":{"reason":"too big"}}`:    {protocol.ErrorRejected, true},
 		`{"Busy":{"reason":{"Turn":{}}}}`:           {protocol.ErrorRejected, false},
+		`{"Busy":{"reason":{"Prompt":{}}}}`:         {protocol.ErrorRejected, false},
+		`{"CannotHandOver":{"reason":"x"}}`:         {protocol.ErrorRejected, true},
 		`{"Internal":{"message":"disk full"}}`:      {protocol.ErrorRejected, true},
 		`{"Invented":{"reason":{"a":1},"other":2}}`: {protocol.ErrorRejected, true},
 		`{"WorktreeFailed":{"stage":"Plan"}}`:       {protocol.ErrorRejected, true},
@@ -278,8 +281,19 @@ func TestRejections(t *testing.T) {
 			t.Errorf("%s gives %+v, want code=%s raw=%v", data, err, want.code, want.raw)
 		}
 	}
-	if err := rejection(parse(t, `{"BadAttachment":{"reason":"too big"}}`)); err.Message != "Chasm refused this: too big" {
-		t.Errorf("message = %q", err.Message)
+	const busy = "The agent is busy with a turn, a request, or a prompt. Try again when it is idle."
+	for data, want := range map[string]string{
+		`{"BadAttachment":{"reason":"too big"}}`:                               "Chasm refused this: too big",
+		`{"Busy":{}}`:                                                          busy,
+		`{"Busy":{"reason":{"Turn":{}}}}`:                                      busy,
+		`{"Busy":{"reason":{"Request":{}}}}`:                                   busy,
+		`{"Busy":{"reason":{"Prompt":{}}}}`:                                    "The agent has a prompt that it did not take yet. Send it or remove it, then try again.",
+		`{"CannotHandOver":{"reason":"this session has no conversation yet"}}`: "The agent cannot be handed over: this session has no conversation yet.",
+		`{"CannotHandOver":{}}`:                                                "The agent cannot be handed over.",
+	} {
+		if got := rejection(parse(t, data)).Message; got != want {
+			t.Errorf("%s gives %q, want %q", data, got, want)
+		}
 	}
 }
 
@@ -332,46 +346,48 @@ func TestRejectionsOfADraft(t *testing.T) {
 }
 
 func TestHandOver(t *testing.T) {
-	ct := startSetupTest(t, nil)
-	ct.write("result", createdSession)
-	m := protocol.HandOver{Action: testAction, Agent: testAgent, To: protocol.KindAgy}
-	sent := `"action":{"HandOver":{"session":"` + testAgent + `","to":"Agy"}}`
-	for range 2 {
-		got, err := ct.client.Act(context.Background(), m)
-		if err != nil || got.Agent != otherAgent {
-			t.Fatalf("ok = %+v, %v", got, err)
-		}
-	}
-	if n := ct.count(sent); n != 2 {
-		t.Errorf("%d actions with the same payload, want 2: %q", n, ct.lines("commands"))
-	}
-}
-
-func TestHandOverWithABadMessage(t *testing.T) {
-	for name, m := range map[string]protocol.HandOver{
-		"kind":   {Action: testAction, Agent: testAgent, To: "codex"},
-		"action": {Action: "x", Agent: testAgent, To: protocol.KindAgy},
+	idle := sessionRow(`"harness":"Claude","status":{"Idle":{}}`)
+	archived := sessionRow(`"harness":"Claude","status":{"Idle":{}},"disposition":{"Archived":{"at_ms":1}}`)
+	for _, tt := range []struct {
+		name, row, result, want string
+	}{
+		{"answer with the new agent", idle, createdSession, otherAgent},
+		{"answer without an agent", idle, `{"Done":{}}`, ""},
+		// A retry can come after the owner archived the old agent.
+		{"archived agent", archived, createdSession, otherAgent},
 	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := newPending(m)
-			wantCode(t, err, protocol.ErrorBadMessage)
+		t.Run(tt.name, func(t *testing.T) {
+			ct := connectedHistory(t, nil, tt.row)
+			ct.write("result", tt.result)
+			got, err := ct.client.Act(context.Background(), protocol.HandOver{Action: testAction, Agent: testAgent, To: protocol.KindAgy})
+			if err != nil || got.Agent != tt.want {
+				t.Errorf("ok = %+v, %v; want the agent %q", got, err, tt.want)
+			}
 		})
 	}
 }
 
-func TestRejectionsOfAHandOver(t *testing.T) {
-	for reason, want := range map[string]Error{
-		`{"Busy":{}}`: {Code: protocol.ErrorRejected, Message: "The agent is busy with a turn, a request, or a prompt. Try again when it is idle."},
-		`{"CannotHandOver":{"reason":"the conversation is empty"}}`: {
-			Code: protocol.ErrorRejected, Message: "Chasm refused this: the conversation is empty", Raw: true,
-		},
-	} {
-		p, err := newPending(protocol.HandOver{Action: testAction, Agent: testAgent, To: protocol.KindAgy})
-		if err != nil {
-			t.Fatal(err)
+func TestStartedByAfterAHandOver(t *testing.T) {
+	ct := connectedHistory(t, nil, sessionRow(`"harness":"Claude","status":{"Idle":{}}`))
+	ct.write("result", createdSession)
+	ct.say(indexDelta(upsertRow(`{"Session":{"id":"` + otherAgent + `","harness":"Agy","cwd":"/Users/dev/proj","status":{"Idle":{}}}}`)))
+	ct.eventually("the new agent", func() bool {
+		ct.mu.Lock()
+		defer ct.mu.Unlock()
+		return len(ct.lists[len(ct.lists)-1]) == 2
+	})
+	if _, err := ct.client.Act(context.Background(), protocol.HandOver{Action: testAction, Agent: testAgent, To: protocol.KindAgy}); err != nil {
+		t.Fatal(err)
+	}
+	ct.mu.Lock()
+	defer ct.mu.Unlock()
+	for _, a := range ct.lists[len(ct.lists)-1] {
+		want := ""
+		if a.Agent == otherAgent {
+			want = testAction
 		}
-		if got := p.rejection(parse(t, reason)); *got != want {
-			t.Errorf("%s gives %+v, want %+v", reason, *got, want)
+		if a.StartedBy != want {
+			t.Errorf("startedBy of %s = %q, want %q", a.Agent, a.StartedBy, want)
 		}
 	}
 }

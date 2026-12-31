@@ -228,7 +228,6 @@ const (
 // prompts and messages of an open chat.
 const FeatureSearch = "search"
 
-// FeatureHandOver means that the server takes handOver.
 const FeatureHandOver = "handOver"
 
 type PastChatState string

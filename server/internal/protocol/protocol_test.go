@@ -270,6 +270,15 @@ func TestDecodeTypes(t *testing.T) {
 		t.Errorf("got %+v, want %+v", msg, wantUnarchive)
 	}
 
+	msg, err = DecodeClient(readFixture(t, "hand_over"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHandOver := HandOver{ID: 70, Action: "01KD5F2C6Q9T4XY1SZD8KWN5EG", Agent: "agent-orchard-1", To: KindAgy}
+	if msg != wantHandOver {
+		t.Errorf("got %+v, want %+v", msg, wantHandOver)
+	}
+
 	since, subagentSince := int64(1796886808), int64(1796886750)
 	workProfile := &Profile{Label: "Work", Color: "#4f8ef7"}
 	wantAgent := Agent{
@@ -536,7 +545,6 @@ func TestDecodeSearch(t *testing.T) {
 		"load_older_until": LoadOlder{ID: 67, Until: &untilPos},
 		"restore_chat":     RestoreChat{ID: 68, Action: "01KD5F0A4N7R2VW9QXB6HTM3CE", Agent: "agent-orchard-9"},
 		"continue_chat":    ContinueChat{ID: 69, Action: "01KD5F1B5P8S3WX0RYC7JVN4DF", Chat: pastChat},
-		"hand_over":        HandOver{ID: 70, Action: "01KD5F2C6Q9T4XY1SZD8KWN5EG", Agent: "agent-orchard-1", To: KindAgy},
 	} {
 		msg, err := DecodeClient(readFixture(t, fixture))
 		if err != nil {

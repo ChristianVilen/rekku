@@ -183,8 +183,7 @@ func (r *recorder) continuePast() error {
 // handOver hands the chat over to a new agent, and follows the chat of that one.
 func (r *recorder) handOver(to protocol.AgentKind) func() error {
 	return func() error {
-		id := newULID()
-		action, err := chasm.ActionOf(protocol.HandOver{Action: id, Agent: r.sess, To: to}, nil)
+		action, err := chasm.ActionOf(protocol.HandOver{Action: newULID(), Agent: r.sess, To: to}, nil)
 		if err != nil {
 			return err
 		}

@@ -40,9 +40,10 @@ type index struct {
 	ops map[string]worktreeOp
 	// usage is how much of the owner's plans is used, from the Daemon row.
 	usage []protocol.UsagePlan
-	// phoneActions are the actions of the newAgent messages, and startedBy
-	// gives the action of each agent that they started. Chasm does not mark
-	// such an agent, so both stay when the rows go.
+	// phoneActions are the actions of the phone that can start an agent
+	// (newAgent, continueChat, and handOver), and startedBy gives the action of
+	// each agent that they started. Chasm does not mark such an agent, so both
+	// stay when the rows go.
 	phoneActions *recent[struct{}]
 	startedBy    *recent[string]
 	toolImages   *recent[toolImageRef]

@@ -615,6 +615,9 @@ func (c *Client) Act(ctx context.Context, msg protocol.ClientMessage) (protocol.
 	}
 	if p.namesAgent {
 		ok.Agent = createdAgent(result)
+		if ok.Agent == "" {
+			slog.Warn("Chasm did not name the agent of an action", "action", p.id)
+		}
 	}
 	return ok, nil
 }
@@ -677,7 +680,7 @@ func (c *Client) sendAction(ctx context.Context, p *pending) (variant, error) {
 		c.mu.Unlock()
 		return variant{}, err
 	}
-	if p.on == onProject {
+	if p.on == onProject || p.namesAgent {
 		c.index.phoneActions.put(p.id, struct{}{})
 	}
 	if c.index.opStarted(p.id) {

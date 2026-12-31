@@ -654,30 +654,32 @@ func TestSetAside(t *testing.T) {
 	})
 }
 
-// The recorder follows the chat of the new agent with the IDs of the old one.
+// The recorder uses the same subscription IDs for both chats, so e.phone also
+// gets the items of the new agent.
 func TestHandedOverChat(t *testing.T) {
 	e := play(t, "handover")
+
+	i := slices.IndexFunc(e.acts, func(a recordedAct) bool { return a.name == "HandOver" })
+	if i < 0 || len(e.acts[i].result) == 0 {
+		t.Fatal("no answer to the handover")
+	}
+	answer := <-e.acts[i].result
+	// results reads it again.
+	e.acts[i].result <- answer
 	wantLines(t, "results", e.results(), []string{"Send", "HandOver"})
 
-	p, err := newPending(protocol.HandOver{Action: testAction, Agent: e.chat.agent, To: protocol.KindAgy})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var accepted bool
-	for line := range exampleLines(t, "handover") {
-		accepted = accepted || strings.HasPrefix(line, "> ") && strings.Contains(line, `"action":`+string(p.payload)+`}`)
-	}
-	if !accepted {
-		t.Errorf("the recording does not have the action %s", p.payload)
+	made := createdAgent(answer)
+	if !slices.ContainsFunc(e.client.agents, func(a protocol.Agent) bool {
+		return a.Agent == made && a.Kind == protocol.KindAgy && a.Agent != e.chat.agent
+	}) {
+		t.Errorf("the answer names %q, which is no new agy agent of the list", made)
 	}
 
-	var notices []string
-	for _, item := range e.phone.items {
-		if item.Kind == protocol.ItemNotice {
-			notices = append(notices, item.Text)
-		}
-	}
-	wantLines(t, "notices", notices, []string{"Handed over from “stream 1 1”"})
+	e.wantChat(t,
+		"prompt complete: stream 1 1",
+		"reply complete",
+		"notice complete: Handed over from “stream 1 1”",
+	)
 }
 
 // The recorder stored the image with StoreImage, so this also shows that
