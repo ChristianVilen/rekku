@@ -379,17 +379,21 @@ func TestStartedByAfterAHandOver(t *testing.T) {
 	if _, err := ct.client.Act(context.Background(), protocol.HandOver{Action: testAction, Agent: testAgent, To: protocol.KindAgy}); err != nil {
 		t.Fatal(err)
 	}
-	ct.mu.Lock()
-	defer ct.mu.Unlock()
-	for _, a := range ct.lists[len(ct.lists)-1] {
-		want := ""
-		if a.Agent == otherAgent {
-			want = testAction
+	// The client answers the action before it publishes the list.
+	ct.eventually("startedBy of only the new agent", func() bool {
+		ct.mu.Lock()
+		defer ct.mu.Unlock()
+		for _, a := range ct.lists[len(ct.lists)-1] {
+			want := ""
+			if a.Agent == otherAgent {
+				want = testAction
+			}
+			if a.StartedBy != want {
+				return false
+			}
 		}
-		if a.StartedBy != want {
-			t.Errorf("startedBy of %s = %q, want %q", a.Agent, a.StartedBy, want)
-		}
-	}
+		return true
+	})
 }
 
 func TestRenewedKeyStays(t *testing.T) {
