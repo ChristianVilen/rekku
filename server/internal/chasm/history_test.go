@@ -137,10 +137,38 @@ func recordedAnswers(t *testing.T, name string) map[string]string {
 	return files
 }
 
+// recordedHistorySession returns the first session ID present in the recorded
+// SearchHistory answers, so the test stays independent of how many earlier
+// examples ran before history.jsonl was recorded.
+func recordedHistorySession(t *testing.T, searchLines string) string {
+	t.Helper()
+	for _, line := range strings.Split(searchLines, "\n") {
+		var body struct {
+			Ok struct {
+				SearchHistory struct {
+					Hits []struct {
+						Session string
+					}
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(line), &body); err == nil {
+			for _, hit := range body.Ok.SearchHistory.Hits {
+				if hit.Session != "" {
+					return hit.Session
+				}
+			}
+		}
+	}
+	t.Fatal("no session in recorded SearchHistory")
+	return ""
+}
+
 func TestRecordedHistory(t *testing.T) {
 	const chat = "claude:00000000-0000-4000-8000-000000000001"
-	const agent = "01REKKVTEST000000000000004"
-	ct := connectedHistory(t, recordedAnswers(t, "history"),
+	answers := recordedAnswers(t, "history")
+	agent := recordedHistorySession(t, answers["SearchHistory"])
+	ct := connectedHistory(t, answers,
 		`{"Session":{"id":"`+agent+`","harness":"Claude","cwd":"/Users/dev/proj","status":{"New":{}}}}`)
 	ctx := context.Background()
 
