@@ -135,7 +135,7 @@ func (c *conn) serve() error {
 		return fmt.Errorf("unsupported protocol version %d", hello.Protocol)
 	}
 	err = c.writeNow(protocol.Welcome{
-		Protocol: protocol.Version, Server: Version, Hostname: macName(c.ctx), Features: []string{protocol.FeatureSearch},
+		Protocol: protocol.Version, Server: Version, Hostname: macName(c.ctx), Features: []string{protocol.FeatureSearch, protocol.FeatureHandOver},
 	})
 	if err != nil {
 		return err

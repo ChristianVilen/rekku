@@ -1,6 +1,7 @@
 package chasm
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -61,6 +62,8 @@ func TestActionPayloads(t *testing.T) {
 		{"snooze until needed", protocol.Snooze{Action: testAction, Agent: testAgent}, `{"Snooze":{` + session + `,"until":{"UntilNeeded":{}}}}`},
 		{"wake", protocol.Wake{Action: testAction, Agent: testAgent}, `{"Wake":{` + session + `}}`},
 		{"archive", protocol.Archive{Action: testAction, Agent: testAgent}, `{"Archive":{` + session + `}}`},
+		{"hand over to Antigravity", protocol.HandOver{Action: testAction, Agent: testAgent, To: "agy"}, `{"HandOver":{` + session + `,"to":"Agy"}}`},
+		{"hand over to Claude Code", protocol.HandOver{Action: testAction, Agent: testAgent, To: "claude"}, `{"HandOver":{` + session + `,"to":"Claude"}}`},
 		{"unarchive", protocol.Unarchive{Action: testAction, Agent: testAgent, Archive: testPrompt}, `{"UndoArchive":{` + session + `,"archive":"` + testPrompt + `"}}`},
 		{"rename", protocol.Rename{Action: testAction, Agent: testAgent, Title: strings.Repeat("é", 200)}, `{"RenameSession":{` + session + `,"title":"` + strings.Repeat("é", 200) + `"}}`},
 		{"rename to nothing", protocol.Rename{Action: testAction, Agent: testAgent, Title: " "}, `{"RenameSession":{` + session + `,"title":" "}}`},
@@ -324,6 +327,51 @@ func TestRejectionsOfADraft(t *testing.T) {
 		}
 		if got := p.rejection(parse(t, tt.reason)); *got != tt.want {
 			t.Errorf("%+v: %s gives %+v, want %+v", tt.msg, tt.reason, *got, tt.want)
+		}
+	}
+}
+
+func TestHandOver(t *testing.T) {
+	ct := startSetupTest(t, nil)
+	ct.write("result", createdSession)
+	m := protocol.HandOver{Action: testAction, Agent: testAgent, To: protocol.KindAgy}
+	sent := `"action":{"HandOver":{"session":"` + testAgent + `","to":"Agy"}}`
+	for range 2 {
+		got, err := ct.client.Act(context.Background(), m)
+		if err != nil || got.Agent != otherAgent {
+			t.Fatalf("ok = %+v, %v", got, err)
+		}
+	}
+	if n := ct.count(sent); n != 2 {
+		t.Errorf("%d actions with the same payload, want 2: %q", n, ct.lines("commands"))
+	}
+}
+
+func TestHandOverWithABadMessage(t *testing.T) {
+	for name, m := range map[string]protocol.HandOver{
+		"kind":   {Action: testAction, Agent: testAgent, To: "codex"},
+		"action": {Action: "x", Agent: testAgent, To: protocol.KindAgy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := newPending(m)
+			wantCode(t, err, protocol.ErrorBadMessage)
+		})
+	}
+}
+
+func TestRejectionsOfAHandOver(t *testing.T) {
+	for reason, want := range map[string]Error{
+		`{"Busy":{}}`: {Code: protocol.ErrorRejected, Message: "The agent is busy with a turn, a request, or a prompt. Try again when it is idle."},
+		`{"CannotHandOver":{"reason":"the conversation is empty"}}`: {
+			Code: protocol.ErrorRejected, Message: "Chasm refused this: the conversation is empty", Raw: true,
+		},
+	} {
+		p, err := newPending(protocol.HandOver{Action: testAction, Agent: testAgent, To: protocol.KindAgy})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.rejection(parse(t, reason)); *got != want {
+			t.Errorf("%s gives %+v, want %+v", reason, *got, want)
 		}
 	}
 }

@@ -180,6 +180,23 @@ func (r *recorder) continuePast() error {
 	return r.newSession(chasm.ResumeSession(pastChat, r.repo), 50)
 }
 
+// handOver hands the chat over to a new agent, and follows the chat of that one.
+func (r *recorder) handOver(to protocol.AgentKind) func() error {
+	return func() error {
+		id := newULID()
+		action, err := chasm.ActionOf(protocol.HandOver{Action: id, Agent: r.sess, To: to}, nil)
+		if err != nil {
+			return err
+		}
+		for _, sub := range []uint32{timelineSub, liveSub} {
+			if err := r.send(chasm.Unsubscribe(sub)); err != nil {
+				return err
+			}
+		}
+		return r.newSession(action, 50)
+	}
+}
+
 func (r *recorder) findPrompt() error {
 	return errors.Join(
 		r.expectFetch("SessionPrompts", func(id uint32) json.RawMessage {

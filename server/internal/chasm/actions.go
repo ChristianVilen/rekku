@@ -69,6 +69,8 @@ type pending struct {
 	// savesDraft means that the phone needs the new revision. ofEdit means
 	// that the text is an edit of a queued prompt.
 	savesDraft, ofEdit bool
+	// namesAgent means that the phone needs the agent that the result names.
+	namesAgent bool
 	// unsupported, if set, is the text for Chasm's rejection Unsupported.
 	unsupported string
 }
@@ -187,8 +189,17 @@ func newPending(msg protocol.ClientMessage) (*pending, error) {
 	case protocol.RestoreChat:
 		p = &pending{id: m.Action, agent: m.Agent, payload: action("Restore", target{m.Agent}), archivedToo: true}
 	case protocol.ContinueChat:
-		p = &pending{id: m.Action, on: onHistory}
+		p = &pending{id: m.Action, on: onHistory, namesAgent: true}
 		p.past, err = parsePastChat(m.Chat)
+	case protocol.HandOver:
+		harness, harnessErr := harnessOf(m.To)
+		if harnessErr != nil {
+			return nil, harnessErr
+		}
+		p = &pending{id: m.Action, agent: m.Agent, namesAgent: true, payload: action("HandOver", struct {
+			target
+			To string `json:"to"`
+		}{target{m.Agent}, harness})}
 	case protocol.Rename:
 		if utf8.RuneCountInString(m.Title) > maxTitle {
 			return nil, badMessage(fmt.Sprintf("The title is longer than %d characters.", maxTitle))

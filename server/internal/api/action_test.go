@@ -132,6 +132,7 @@ func TestActionRefusals(t *testing.T) {
 		{name: "disallowed archive", body: []byte(`{"type":"archive","action":"` + actionID + `","agent":"a1"}`)},
 		{name: "disallowed restoreChat", body: []byte(`{"type":"restoreChat","action":"` + actionID + `","agent":"a1"}`)},
 		{name: "disallowed continueChat", body: []byte(`{"type":"continueChat","action":"` + actionID + `","chat":"claude:x"}`)},
+		{name: "disallowed handOver", body: []byte(`{"type":"handOver","action":"` + actionID + `","agent":"a1","to":"agy"}`)},
 		{name: "non-action search", body: []byte(`{"type":"search","id":1,"query":"x"}`)},
 		{name: "disallowed markAutomationSeen", body: []byte(`{"type":"markAutomationSeen","action":"` + actionID + `","run":"` + runID + `"}`)},
 		{name: "disallowed saveDraft", body: []byte(`{"type":"saveDraft","action":"` + actionID + `","agent":"a1","rev":1,"text":"x"}`)},
@@ -383,6 +384,7 @@ func TestClassifyAction(t *testing.T) {
 		{name: "finishEdit", msg: protocol.FinishEdit{ID: 5, Agent: "a1", Text: "x"}, wantID: 5, wantAgent: "a1", wantKind: "finishEdit"},
 		{name: "finishEdit over maxPrompt", msg: protocol.FinishEdit{ID: 5, Agent: "a1", Text: strings.Repeat("a", maxPrompt+1)}, wantID: 5, wantErr: true},
 		{name: "cancelEdit", msg: protocol.CancelEdit{ID: 6, Agent: "a1"}, wantID: 6, wantAgent: "a1", wantKind: "cancelEdit"},
+		{name: "handOver", msg: protocol.HandOver{ID: 8, Agent: "a1", To: protocol.KindAgy}, wantID: 8, wantAgent: "a1", wantKind: "handOver"},
 		{
 			name:      "setupChange resolves setup agent",
 			msg:       protocol.SetupChange{ID: 42, Setup: "s1", Do: protocol.SetupRetry},

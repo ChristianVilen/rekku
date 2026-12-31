@@ -188,6 +188,11 @@ var scenarios = []scenario{
 			r.prompt("later", "queue"), r.queued, r.stranded,
 			r.prompt("go on", "queue"), r.resumeBlocked)
 	}},
+	{"handover", func(r *recorder) error {
+		return r.steps(r.session("Claude", 50),
+			r.prompt("stream 1 1", "steer"), r.idle(1),
+			r.handOver(protocol.KindAgy), r.settle1)
+	}},
 	// The examples from here on make worktrees or repositories, so they come
 	// last.
 	{"sidebar", func(r *recorder) error {

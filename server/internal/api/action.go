@@ -177,6 +177,8 @@ func (h *Hub) classifyAction(msg protocol.ClientMessage) (id int64, agent, kind,
 		return m.ID, m.Agent, "restoreChat", ""
 	case protocol.ContinueChat:
 		return m.ID, "", "continueChat", ""
+	case protocol.HandOver:
+		return m.ID, m.Agent, "handOver", ""
 	case protocol.Rename:
 		return m.ID, m.Agent, "rename", ""
 	case protocol.SetModel:

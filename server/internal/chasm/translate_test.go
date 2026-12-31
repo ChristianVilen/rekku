@@ -654,6 +654,32 @@ func TestSetAside(t *testing.T) {
 	})
 }
 
+// The recorder follows the chat of the new agent with the IDs of the old one.
+func TestHandedOverChat(t *testing.T) {
+	e := play(t, "handover")
+	wantLines(t, "results", e.results(), []string{"Send", "HandOver"})
+
+	p, err := newPending(protocol.HandOver{Action: testAction, Agent: e.chat.agent, To: protocol.KindAgy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepted bool
+	for line := range exampleLines(t, "handover") {
+		accepted = accepted || strings.HasPrefix(line, "> ") && strings.Contains(line, `"action":`+string(p.payload)+`}`)
+	}
+	if !accepted {
+		t.Errorf("the recording does not have the action %s", p.payload)
+	}
+
+	var notices []string
+	for _, item := range e.phone.items {
+		if item.Kind == protocol.ItemNotice {
+			notices = append(notices, item.Text)
+		}
+	}
+	wantLines(t, "notices", notices, []string{"Handed over from “stream 1 1”"})
+}
+
 // The recorder stored the image with StoreImage, so this also shows that
 // Chasm takes what the server writes.
 func TestPromptWithImage(t *testing.T) {

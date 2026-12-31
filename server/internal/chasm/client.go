@@ -561,7 +561,7 @@ func (c *Client) unsubscribeLocked(id uint32) {
 // Act runs an action of the phone and waits for its result. An error for the
 // phone is an *Error. The caller sets Re of the answer. Rev is the new revision
 // after a SaveDraft, or nil if Chasm gives none. Agent is the one that has the
-// chat after a ContinueChat.
+// chat after a ContinueChat, or the new one after a HandOver.
 func (c *Client) Act(ctx context.Context, msg protocol.ClientMessage) (protocol.OK, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.answerTimeout)
 	defer cancel()
@@ -613,7 +613,7 @@ func (c *Client) Act(ctx context.Context, msg protocol.ClientMessage) (protocol.
 	if p.savesDraft {
 		ok.Rev = draftRev(result)
 	}
-	if p.on == onHistory {
+	if p.namesAgent {
 		ok.Agent = createdAgent(result)
 	}
 	return ok, nil
