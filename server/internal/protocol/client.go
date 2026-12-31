@@ -339,6 +339,18 @@ type ContinueChat struct {
 	Chat   string `json:"chat"`
 }
 
+// HandOver continues the conversation of an agent in a new agent of another
+// kind, in the same worktree.
+type HandOver struct {
+	ID     int64     `json:"id"`
+	Action string    `json:"action"`
+	Agent  string    `json:"agent"`
+	To     AgentKind `json:"to"`
+}
+
+func (HandOver) messageType() string { return "handOver" }
+func (HandOver) clientMessage()      {}
+
 func (Search) messageType() string       { return "search" }
 func (LoadHistory) messageType() string  { return "loadHistory" }
 func (LoadPrompts) messageType() string  { return "loadPrompts" }

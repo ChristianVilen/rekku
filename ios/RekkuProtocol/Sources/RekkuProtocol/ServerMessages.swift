@@ -22,6 +22,9 @@ public struct Welcome: Codable, Equatable, Sendable {
   /// `restoreChat`, `continueChat`, and the `until` of `loadOlder`.
   public var hasSearch: Bool { features?.contains("search") ?? false }
 
+  /// `true` when the server takes `handOver`.
+  public var hasHandOver: Bool { features?.contains("handOver") ?? false }
+
   private enum CodingKeys: String, CodingKey {
     case protocolVersion = "protocol"
     case server, hostname, features
@@ -131,7 +134,8 @@ public struct Acknowledgement: Codable, Equatable, Sendable {
   public var re: Int
   /// The new revision after `saveDraft`.
   public var rev: Int?
-  /// The agent of the chat after `continueChat`. `nil` when the server does not know it yet.
+  /// The agent of the chat after `continueChat`, or the new agent after `handOver`. `nil` when
+  /// the server does not know it yet.
   public var agent: AgentID?
 
   public init(re: Int, rev: Int? = nil, agent: AgentID? = nil) {

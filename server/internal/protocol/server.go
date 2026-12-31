@@ -381,7 +381,8 @@ type OK struct {
 	Re int64 `json:"re"`
 	// Rev is the new revision after saveDraft.
 	Rev *int `json:"rev,omitempty"`
-	// Agent is the agent of the chat after continueChat.
+	// Agent is the agent of the chat after continueChat, or the new agent
+	// after handOver.
 	Agent string `json:"agent,omitempty"`
 }
 

@@ -146,6 +146,7 @@ struct Fixture: Sendable, CustomTestStringConvertible {
     Fixture("load_older_until", ClientMessage.self),
     Fixture("restore_chat", ClientMessage.self),
     Fixture("continue_chat", ClientMessage.self),
+    Fixture("hand_over", ClientMessage.self),
     Fixture("welcome_features", ServerMessage.self),
     Fixture("search_results", ServerMessage.self),
     Fixture("search_results_empty", ServerMessage.self),

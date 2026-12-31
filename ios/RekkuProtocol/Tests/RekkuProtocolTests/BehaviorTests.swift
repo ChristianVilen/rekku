@@ -194,6 +194,13 @@ private func encodedObject<T: Encodable>(_ value: T) throws -> [String: Any] {
     #expect(new.hasSearch)
   }
 
+  @Test func `A server without the list of features has no hand over`() throws {
+    let old = try JSONDecoder().decode(Welcome.self, from: loadFixture("welcome"))
+    #expect(!old.hasHandOver)
+    let new = try JSONDecoder().decode(Welcome.self, from: loadFixture("welcome_features"))
+    #expect(new.hasHandOver)
+  }
+
   @Test func `Unknown error code decodes`() throws {
     let error = try decodeServer(#"{"type":"error","code":"new_code","message":"m"}"#)
     #expect(

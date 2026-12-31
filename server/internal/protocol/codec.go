@@ -273,6 +273,8 @@ func DecodeClient(data []byte) (ClientMessage, error) {
 		return decodeInto[RestoreChat](data)
 	case "continueChat":
 		return decodeInto[ContinueChat](data)
+	case "handOver":
+		return decodeInto[HandOver](data)
 	}
 	return nil, fmt.Errorf("%w: %q", ErrUnknownType, typ)
 }

@@ -161,6 +161,7 @@ var fixtureCases = map[string]func(data []byte) ([]byte, error){
 	"load_older_until":     roundTripClient,
 	"restore_chat":         roundTripClient,
 	"continue_chat":        roundTripClient,
+	"hand_over":            roundTripClient,
 	"welcome_features":     roundTripServer,
 	"search_results":       roundTripServer,
 	"search_results_empty": roundTripServer,
@@ -535,6 +536,7 @@ func TestDecodeSearch(t *testing.T) {
 		"load_older_until": LoadOlder{ID: 67, Until: &untilPos},
 		"restore_chat":     RestoreChat{ID: 68, Action: "01KD5F0A4N7R2VW9QXB6HTM3CE", Agent: "agent-orchard-9"},
 		"continue_chat":    ContinueChat{ID: 69, Action: "01KD5F1B5P8S3WX0RYC7JVN4DF", Chat: pastChat},
+		"hand_over":        HandOver{ID: 70, Action: "01KD5F2C6Q9T4XY1SZD8KWN5EG", Agent: "agent-orchard-1", To: KindAgy},
 	} {
 		msg, err := DecodeClient(readFixture(t, fixture))
 		if err != nil {
@@ -577,7 +579,7 @@ func TestDecodeSearch(t *testing.T) {
 	if got, want := decodeServer[Found](t, "found"), (Found{Re: 66, Item: "item-100", Pos: 100}); got != want {
 		t.Errorf("found = %+v, want %+v", got, want)
 	}
-	if got := decodeServer[Welcome](t, "welcome_features").Features; !reflect.DeepEqual(got, []string{FeatureSearch}) {
+	if got := decodeServer[Welcome](t, "welcome_features").Features; !reflect.DeepEqual(got, []string{FeatureSearch, FeatureHandOver}) {
 		t.Errorf("features = %q", got)
 	}
 }

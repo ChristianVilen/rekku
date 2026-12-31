@@ -336,6 +336,8 @@
         runSlowly(request.action, id: request.id, request, mac.restoreChat)
       case .continueChat(let request):
         runSlowly(request.action, id: request.id, request, mac.continueChat)
+      case .handOver(let request):
+        refuse(request.id, .rejected, "The demo cannot hand over yet.")
       }
     }
 

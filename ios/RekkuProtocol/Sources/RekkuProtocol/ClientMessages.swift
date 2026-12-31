@@ -478,6 +478,22 @@ public struct NewAgent: Codable, Equatable, Sendable {
   }
 }
 
+/// Continue the conversation of an agent in a new agent of another kind, in the same worktree.
+/// The `agent` of the `Acknowledgement` is the new agent.
+public struct HandOver: Codable, Equatable, Sendable {
+  public var id: Int
+  public var action: ActionID
+  public var agent: AgentID
+  public var to: AgentKind
+
+  public init(id: Int, action: ActionID, agent: AgentID, to: AgentKind) {
+    self.id = id
+    self.action = action
+    self.agent = agent
+    self.to = to
+  }
+}
+
 /// Change the setup of a new worktree.
 public struct SetupChange: Codable, Equatable, Sendable {
   public var id: Int
@@ -670,6 +686,7 @@ public enum ClientMessage: Equatable, Sendable {
   case findMessage(FindMessage)
   case restoreChat(RestoreChat)
   case continueChat(ContinueChat)
+  case handOver(HandOver)
 }
 
 extension ClientMessage: Codable {
@@ -722,6 +739,7 @@ extension ClientMessage: Codable {
     case "findMessage": self = .findMessage(try FindMessage(from: decoder))
     case "restoreChat": self = .restoreChat(try RestoreChat(from: decoder))
     case "continueChat": self = .continueChat(try ContinueChat(from: decoder))
+    case "handOver": self = .handOver(try HandOver(from: decoder))
     default:
       throw DecodingError.dataCorruptedError(
         forKey: .type, in: container, debugDescription: "Unknown type \(type)")
@@ -853,6 +871,9 @@ extension ClientMessage: Codable {
       try m.encode(to: encoder)
     case .continueChat(let m):
       try container.encode("continueChat", forKey: .type)
+      try m.encode(to: encoder)
+    case .handOver(let m):
+      try container.encode("handOver", forKey: .type)
       try m.encode(to: encoder)
     }
   }
